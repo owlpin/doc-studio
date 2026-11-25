@@ -3,6 +3,7 @@ productName: Doc Studio
 directories:
   app: build/app
   output: release
+  buildResources: resources # icon.icns / icon.png (regenerate: node scripts/make-icon.mjs)
 asar: false # the eve server (.output) is forked as a file and resolves its own modules
 npmRebuild: false
 files:
@@ -12,9 +13,12 @@ files:
   # main.mjs bundles its dependencies and .output is self-contained: ship no node_modules
   - "!node_modules{,/**/*}"
 mac:
+  icon: icon.icns
   category: public.app-category.productivity
   target: [dmg, zip]
 win:
+  icon: icon.png
   target: nsis
 linux:
+  icon: icon.png
   target: AppImage

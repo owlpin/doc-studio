@@ -82,6 +82,8 @@ function createWindow() {
     minWidth: 900,
     minHeight: 560,
     title: APP_NAME,
+    // Window/taskbar icon on Windows & Linux in dev (packaged builds embed it).
+    ...(app.isPackaged || process.platform === "darwin" ? {} : { icon: path.join(projectRoot, "resources", "icon.png") }),
     titleBarStyle: "hiddenInset",
     webPreferences: {
       preload: path.join(import.meta.dirname, "preload.cjs"),
@@ -153,6 +155,8 @@ async function runSmoke(win: BrowserWindow) {
 }
 
 app.whenReady().then(async () => {
+  // Packaged builds get the icon from electron-builder; in dev, replace Electron's default Dock icon.
+  if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(path.join(projectRoot, "resources", "icon.png"));
   registerIpc({ store, isDev: Boolean(devUrl) });
   installMenu({ isDev: Boolean(devUrl) });
   await watchDocs(store);
