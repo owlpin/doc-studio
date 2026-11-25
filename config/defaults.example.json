@@ -1,0 +1,11 @@
+{
+  "activeProvider": "relay-openai",
+  "providers": {
+    "relay-openai": {
+      "baseURL": "https://relay.example.com/v1",
+      "apiKey": "sk-replace-me",
+      "model": "claude-sonnet-5",
+      "contextWindow": 200000
+    }
+  }
+}

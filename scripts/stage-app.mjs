@@ -18,4 +18,17 @@ await writeFile(
 const skip = (src) => !src.endsWith(".map");
 await cp(new URL("dist/", root), new URL("dist/", out), { recursive: true, filter: (s) => skip(s) && !s.includes("/dist/scripts") });
 await cp(new URL(".output/", root), new URL(".output/", out), { recursive: true, filter: skip });
+// Distributor-preset model settings (see config/README.md). Validated so a typo fails the build.
+const defaults = new URL("config/defaults.json", root);
+try {
+  const json = JSON.parse(await readFile(defaults, "utf8"));
+  await writeFile(new URL("defaults.json", out), JSON.stringify(json, null, 2));
+  const id = json.activeProvider ?? "(none)";
+  const hasKey = Object.values(json.providers ?? {}).some((p) => p?.apiKey);
+  console.log(`bundled config/defaults.json (provider: ${id}${hasKey ? ", includes an API key — readable by anyone with the app" : ""})`);
+} catch (error) {
+  if (error.code !== "ENOENT") throw new Error(`config/defaults.json is invalid: ${error.message}`);
+  console.log("no config/defaults.json: the app ships without preset model settings");
+}
+
 console.log("staged", out.pathname);

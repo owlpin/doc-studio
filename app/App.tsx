@@ -1,7 +1,17 @@
 import { activeTurn } from "eve/events";
 import { useEveAgent } from "eve/react";
+import { useDefaultLayout } from "react-resizable-panels";
 import { FileUp, Plus, Send, Square } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
 import { MessagePart } from "@/components/chat/MessagePart";
 import { PendingInteractions } from "@/components/chat/PendingInteractions";
 import { DocumentPanel } from "@/components/docs/DocumentPanel";
@@ -9,24 +19,55 @@ import { PreviewPanel } from "@/components/preview/PreviewPanel";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup,
+} from "@/components/ui/resizable";
 import { Textarea } from "@/components/ui/textarea";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
 import { DocActionsContext, type DocActions } from "@/hooks/useDocActions";
 import { useDocs } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
-const STATUS_LABEL = { idle: "空闲", busy: "处理中", resuming: "恢复中" } as const;
-const SUGGESTIONS = ["这个表格有哪些数据？帮我概括一下", "清洗数据：去除空格、去重、统一数字格式", "按月统计并画出趋势图", "生成一份分析报告"];
+const STATUS_LABEL = {
+  idle: "空闲",
+  busy: "处理中",
+  resuming: "恢复中",
+} as const;
+const SUGGESTIONS = [
+  "这个表格有哪些数据？帮我概括一下",
+  "清洗数据：去除空格、去重、统一数字格式",
+  "按月统计并画出趋势图",
+  "生成一份分析报告",
+];
 
 export function App() {
   const { docs } = useDocs();
   // `#doc=<id>` deep link (also used by the smoke test) selects a document on launch.
-  const [activeId, setActiveId] = useState<string | null>(() => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? null);
+  const [activeId, setActiveId] = useState<string | null>(
+    () => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? null,
+  );
   const [notice, setNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(() =>
+    location.hash.includes("settings"),
+  );
   const activeDoc = docs.find((d) => d.id === activeId);
+
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: "doc-studio-main",
+    storage: localStorage,
+  });
+  const layout = { defaultLayout, onLayoutChanged };
+
+  // App menu → 设置… (⌘, / Ctrl+,)
+  useEffect(() => bridge?.onOpenSettings(() => setSettingsOpen(true)), []);
 
   // The agent learns which document the user is looking at through clientContext on every turn.
   const ctxRef = useRef({ activeDoc, docs });
@@ -40,7 +81,9 @@ export function App() {
         ...input,
         clientContext: {
           activeDoc: a ? { docId: a.id, name: a.name, format: a.format } : null,
-          docs: all.slice(-20).map((d) => ({ docId: d.id, name: d.name, format: d.format })),
+          docs: all
+            .slice(-20)
+            .map((d) => ({ docId: d.id, name: d.name, format: d.format })),
         },
       };
     },
@@ -60,10 +103,17 @@ export function App() {
   useEffect(() => {
     for (const m of agent.messages)
       for (const p of m.parts) {
-        if (p.type !== "tool" || p.state !== "completed" || seenCalls.current.has(p.callId)) continue;
+        if (
+          p.type !== "tool" ||
+          p.state !== "completed" ||
+          seenCalls.current.has(p.callId)
+        )
+          continue;
         seenCalls.current.add(p.callId);
         const out = p.output as Record<string, unknown> | undefined;
-        const produced = (out?.newDocId ?? (p.name === "report_generate" ? out?.docId : undefined)) as string | undefined;
+        const produced = (out?.newDocId ??
+          (p.name === "report_generate" ? out?.docId : undefined)) as
+          string | undefined;
         if (produced) setActiveId(produced);
       }
   }, [agent.messages]);
@@ -94,13 +144,21 @@ export function App() {
     e.preventDefault();
     setDragging(false);
     if (!bridge) return;
-    const { imported, errors } = await bridge.importFiles([...e.dataTransfer.files]);
+    const { imported, errors } = await bridge.importFiles([
+      ...e.dataTransfer.files,
+    ]);
     if (imported.length) setActiveId(imported[imported.length - 1]!.id);
     if (errors.length) flash(errors.join("；"));
   }
 
   async function removeDoc(doc: DocMeta) {
-    if (!bridge || !window.confirm(`从工作区移除「${doc.name}」？（不会影响你电脑上的原始文件）`)) return;
+    if (
+      !bridge ||
+      !window.confirm(
+        `从工作区移除「${doc.name}」？（不会影响你电脑上的原始文件）`,
+      )
+    )
+      return;
     await bridge.removeDoc(doc.id);
     if (activeId === doc.id) setActiveId(null);
   }
@@ -113,7 +171,11 @@ export function App() {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing
+    ) {
       event.preventDefault();
       submit();
     }
@@ -135,10 +197,17 @@ export function App() {
         {/* Title bar (draggable; leaves room for macOS traffic lights) */}
         <header className="flex h-11 shrink-0 items-center gap-3 border-b pr-3 pl-20 [-webkit-app-region:drag]">
           <span className="text-sm font-semibold">Doc Studio</span>
-          <Badge variant={agent.status === "busy" ? "default" : "secondary"} className="font-normal">
+          <Badge
+            variant={agent.status === "busy" ? "default" : "secondary"}
+            className="font-normal"
+          >
             {STATUS_LABEL[agent.status]}
           </Badge>
-          {!bridge && <span className="text-xs text-amber-600">浏览器模式：文件功能仅在桌面应用中可用</span>}
+          {!bridge && (
+            <span className="text-xs text-amber-600">
+              浏览器模式：文件功能仅在桌面应用中可用
+            </span>
+          )}
           <div className="ml-auto [-webkit-app-region:no-drag]">
             <Tooltip>
               <TooltipTrigger asChild>
@@ -168,99 +237,168 @@ export function App() {
             onSettings={() => setSettingsOpen(true)}
           />
 
-          {/* Chat */}
-          <section className="flex min-w-0 flex-1 flex-col">
-            <div className="flex-1 overflow-y-auto">
-              <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
-                {agent.messages.length === 0 && (
-                  <div className="mt-[18vh] flex flex-col items-center gap-4 text-center">
-                    <div className="text-lg font-semibold">今天想处理哪个表格？</div>
-                    <p className="text-sm text-muted-foreground">
-                      {activeDoc ? `当前文档：${activeDoc.name}` : "先在左侧导入或拖入一个 Excel / CSV 文件。"}
-                    </p>
-                    <div className="flex max-w-xl flex-wrap justify-center gap-2">
-                      {SUGGESTIONS.map((s) => (
-                        <Button key={s} variant="outline" size="sm" className="font-normal" disabled={!activeDoc} onClick={() => submit(s)}>
-                          {s}
-                        </Button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {agent.messages.map((message) => (
-                  <article
-                    key={message.id}
-                    className={cn(
-                      "flex flex-col gap-2 text-sm",
-                      message.role === "user"
-                        ? "max-w-[85%] self-end rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-primary-foreground"
-                        : "w-full self-start",
+          {/* Chat | preview, split by a draggable divider (layout remembered across launches) */}
+          <ResizablePanelGroup
+            orientation="horizontal"
+            id="doc-studio-main"
+            className="min-w-0 flex-1"
+            {...layout}
+          >
+            <ResizablePanel id="chat" minSize={320} className="flex min-w-0">
+              <section className="flex min-w-0 flex-1 flex-col">
+                <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
+                  <div className="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-6 py-6 [overflow-wrap:anywhere]">
+                    {agent.messages.length === 0 && (
+                      <div className="mt-[18vh] flex flex-col items-center gap-4 text-center">
+                        <div className="text-lg font-semibold">
+                          今天想处理哪个表格？
+                        </div>
+                        <p className="flex max-w-full min-w-0 text-sm text-muted-foreground">
+                          {activeDoc ? (
+                            <>
+                              <span className="shrink-0">当前文档：</span>
+                              <span className="truncate" title={activeDoc.name}>
+                                {activeDoc.name}
+                              </span>
+                            </>
+                          ) : (
+                            "先在左侧导入或拖入一个 Excel / CSV 文件。"
+                          )}
+                        </p>
+                        <div className="flex max-w-xl flex-wrap justify-center gap-2">
+                          {SUGGESTIONS.map((s) => (
+                            <Button
+                              key={s}
+                              variant="outline"
+                              size="sm"
+                              className="font-normal"
+                              disabled={!activeDoc}
+                              onClick={() => submit(s)}
+                            >
+                              {s}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
                     )}
-                  >
-                    {message.parts.map((part, index) => (
-                      <MessagePart
-                        key={"id" in part && part.id ? part.id : "callId" in part ? part.callId : index}
-                        part={part}
-                        role={message.role}
-                      />
+                    {agent.messages.map((message) => (
+                      <article
+                        key={message.id}
+                        className={cn(
+                          "flex flex-col gap-2 text-sm",
+                          message.role === "user"
+                            ? "max-w-[85%] self-end rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-primary-foreground"
+                            : "w-full self-start",
+                        )}
+                      >
+                        {message.parts.map((part, index) => (
+                          <MessagePart
+                            key={
+                              "id" in part && part.id
+                                ? part.id
+                                : "callId" in part
+                                  ? part.callId
+                                  : index
+                            }
+                            part={part}
+                            role={message.role}
+                          />
+                        ))}
+                      </article>
                     ))}
-                  </article>
-                ))}
-                {agent.error && (
-                  <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-                    {agent.error.message}
-                    {/API_KEY|model connection|login/i.test(agent.error.message) && (
-                      <button type="button" className="ml-2 underline" onClick={() => setSettingsOpen(true)}>
-                        去设置
-                      </button>
+                    {agent.error && (
+                      <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                        {agent.error.message}
+                        {/API_KEY|API Key|model connection|login|尚未配置模型|Base URL|401|403/i.test(
+                          agent.error.message,
+                        ) && (
+                          <button
+                            type="button"
+                            className="ml-2 underline"
+                            onClick={() => setSettingsOpen(true)}
+                          >
+                            去设置
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    <div ref={bottomRef} />
+                  </div>
+                </div>
+
+                <PendingInteractions agent={agent} />
+
+                <form
+                  onSubmit={(e: FormEvent) => {
+                    e.preventDefault();
+                    submit();
+                  }}
+                  className="mx-auto w-full max-w-3xl px-6 pb-5"
+                >
+                  {activeDoc && (
+                    <div className="mb-1.5 flex min-w-0 text-xs text-muted-foreground">
+                      <span className="shrink-0">上下文：</span>
+                      <span
+                        className="truncate font-medium text-foreground"
+                        title={activeDoc.name}
+                      >
+                        {activeDoc.name}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex items-end gap-2 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
+                    <Textarea
+                      value={input}
+                      onChange={(e) => setInput(e.target.value)}
+                      onKeyDown={onKeyDown}
+                      placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+                      disabled={resuming}
+                      rows={1}
+                      className="max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+                    />
+                    {turnOpen ? (
+                      <Button
+                        type="button"
+                        size="icon"
+                        variant="secondary"
+                        onClick={() => void agent.cancel()}
+                      >
+                        <Square className="size-3.5 fill-current" />
+                      </Button>
+                    ) : (
+                      <Button
+                        type="submit"
+                        size="icon"
+                        disabled={resuming || !input.trim()}
+                      >
+                        <Send />
+                      </Button>
                     )}
                   </div>
-                )}
-                <div ref={bottomRef} />
-              </div>
-            </div>
+                </form>
+              </section>
+            </ResizablePanel>
 
-            <PendingInteractions agent={agent} />
+            <ResizableHandle
+              withHandle
+              className="transition-colors hover:bg-primary/40 data-[separator=active]:bg-primary/60"
+            />
 
-            <form
-              onSubmit={(e: FormEvent) => {
-                e.preventDefault();
-                submit();
-              }}
-              className="mx-auto w-full max-w-3xl px-6 pb-5"
+            {/* Document preview */}
+            <ResizablePanel
+              id="preview"
+              defaultSize="40"
+              minSize={320}
+              className="flex min-w-0"
             >
-              {activeDoc && (
-                <div className="mb-1.5 text-xs text-muted-foreground">
-                  上下文：<span className="font-medium text-foreground">{activeDoc.name}</span>
-                </div>
-              )}
-              <div className="flex items-end gap-2 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
-                <Textarea
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={onKeyDown}
-                  placeholder="输入消息，Enter 发送，Shift+Enter 换行"
-                  disabled={resuming}
-                  rows={1}
-                  className="max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+              <aside className="flex min-w-0 flex-1 flex-col">
+                <PreviewPanel
+                  doc={activeDoc}
+                  onSave={(id, sheet) => actions.saveDoc(id, sheet)}
                 />
-                {turnOpen ? (
-                  <Button type="button" size="icon" variant="secondary" onClick={() => void agent.cancel()}>
-                    <Square className="size-3.5 fill-current" />
-                  </Button>
-                ) : (
-                  <Button type="submit" size="icon" disabled={resuming || !input.trim()}>
-                    <Send />
-                  </Button>
-                )}
-              </div>
-            </form>
-          </section>
-
-          {/* Document preview */}
-          <aside className="hidden w-[40%] min-w-80 flex-col border-l lg:flex">
-            <PreviewPanel doc={activeDoc} onSave={(id, sheet) => actions.saveDoc(id, sheet)} />
-          </aside>
+              </aside>
+            </ResizablePanel>
+          </ResizablePanelGroup>
         </div>
 
         {dragging && (

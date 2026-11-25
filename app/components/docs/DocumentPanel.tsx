@@ -67,6 +67,7 @@ export function DocumentPanel({ docs, activeId, onSelect, onImport, onRemove, on
       <div className="flex items-center gap-1 border-t p-2">
         <Button variant="ghost" size="sm" className="flex-1 justify-start text-muted-foreground" onClick={onSettings}>
           <Settings /> 设置
+          <kbd className="ml-auto text-[10px] text-muted-foreground/70">{bridge?.platform === "darwin" ? "⌘," : "Ctrl+,"}</kbd>
         </Button>
         <Tooltip>
           <TooltipTrigger asChild>

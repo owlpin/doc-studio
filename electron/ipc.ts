@@ -6,16 +6,12 @@ import { DocumentStore } from "../agent/lib/document-store";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { IMPORTABLE_EXTENSIONS } from "../agent/lib/formats/registry";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
-import type { DocPreview, SettingsView } from "./bridge-types";
-import { readSettings, storedApiKey, writeSettings } from "./settings";
+import type { DocPreview, ProviderPatch } from "./bridge-types";
+import { resetToPreset, saveProvider, settingsView, testProvider } from "./settings";
 
 const PREVIEW_MAX_ROWS = 100_000;
 
-export function registerIpc(opts: {
-  store: DocumentStore;
-  isDev: boolean;
-  onSettingsChanged: () => Promise<void>;
-}) {
+export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   const { store } = opts;
 
   ipcMain.handle("docs:list", () => store.list());
@@ -90,21 +86,16 @@ export function registerIpc(opts: {
     await shell.openPath(store.root);
   });
 
-  const settingsView = (): SettingsView => {
-    const fromSettings = storedApiKey();
-    return {
-      hasApiKey: Boolean(fromSettings ?? process.env.ANTHROPIC_API_KEY),
-      apiKeySource: fromSettings ? "settings" : process.env.ANTHROPIC_API_KEY ? "environment" : "none",
-      model: readSettings().model ?? process.env.DOC_STUDIO_MODEL ?? "",
-      isDev: opts.isDev,
-      workspace: store.root,
-    };
-  };
-  ipcMain.handle("settings:get", () => settingsView());
-  ipcMain.handle("settings:save", async (_e, patch: { apiKey?: string | null; model?: string }) => {
-    await writeSettings(patch);
-    await opts.onSettingsChanged();
-    return settingsView();
+  const view = () => settingsView({ isDev: opts.isDev, workspace: store.root });
+  ipcMain.handle("settings:get", () => view());
+  ipcMain.handle("settings:saveProvider", (_e, id: string, patch: ProviderPatch, activate: boolean) => {
+    saveProvider(id, patch, activate);
+    return view();
+  });
+  ipcMain.handle("settings:testProvider", (_e, id: string, patch: ProviderPatch) => testProvider(id, patch));
+  ipcMain.handle("settings:resetToPreset", () => {
+    resetToPreset();
+    return view();
   });
 }
 

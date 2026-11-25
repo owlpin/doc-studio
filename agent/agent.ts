@@ -1,10 +1,17 @@
 import { defineAgent } from "eve";
-import { anthropic } from "eve/models/anthropic";
+import { defineDynamic } from "eve/models";
+import { createLanguageModel, resolveActiveModel } from "./lib/model-config";
 
 export default defineAgent({
-  // Reads ANTHROPIC_API_KEY. Desktop: the Electron main process injects the key and
-  // DOC_STUDIO_MODEL from Settings into the eve server environment.
-  model: anthropic(process.env.DOC_STUDIO_MODEL || undefined),
+  // Resolved before every model call from the Settings file (provider, Base URL for
+  // relays, API key, model), so changes apply on the next message in dev and production.
+  model: defineDynamic(async () => {
+    const resolved = resolveActiveModel();
+    return {
+      model: await createLanguageModel(resolved),
+      modelContextWindowTokens: resolved.contextWindow,
+    };
+  }),
   // Spreadsheet content fills context quickly; compact earlier than the 0.9 default.
   compaction: { threshold: 0.75 },
 });

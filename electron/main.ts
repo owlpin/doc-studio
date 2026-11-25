@@ -1,11 +1,11 @@
-import { app, BrowserWindow, net, protocol, shell } from "electron";
+import { app, BrowserWindow, Menu, net, protocol, shell } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DocumentStore } from "../agent/lib/document-store";
 import { APP_NAME, workspaceRoot } from "../agent/lib/paths";
 import { startEve, type EveServer } from "./eve-process";
 import { registerIpc, watchDocs } from "./ipc";
-import { eveEnv } from "./settings";
+import { installMenu } from "./menu";
 
 app.setName(APP_NAME);
 
@@ -13,6 +13,12 @@ app.setName(APP_NAME);
 const projectRoot = path.resolve(import.meta.dirname, "..", "..");
 const rendererDir = path.join(projectRoot, "dist", "renderer");
 const devUrl = process.env.DOC_STUDIO_DEV_URL; // set by `npm run dev`
+
+// Distributor-preset model settings (endpoint / key / model). Packaged: <app>/defaults.json,
+// staged from config/defaults.json at build time. The eve server inherits this env var.
+process.env.DOC_STUDIO_DEFAULTS ??= app.isPackaged
+  ? path.join(app.getAppPath(), "defaults.json")
+  : path.join(projectRoot, "config", "defaults.json");
 const smoke = process.env.DOC_STUDIO_SMOKE === "1"; // `npm run smoke`: headless end-to-end check
 
 // One workspace for both processes. In dev, `eve dev` (started by Vite) computes the
@@ -36,16 +42,9 @@ let eve: EveServer | null = null;
 let eveStarting: Promise<EveServer> | null = null;
 
 function launchEve() {
-  eveStarting = startEve({ projectRoot, cwd: eveCwd, env: eveEnv(workspace) });
+  // Model settings are read by the agent itself (agent/lib/model-config.ts), so no restart on change.
+  eveStarting = startEve({ projectRoot, cwd: eveCwd, env: { DOC_STUDIO_WORKSPACE: workspace } });
   return eveStarting.then((s) => (eve = s));
-}
-
-async function restartEve() {
-  if (devUrl) return; // `eve dev` is owned by Vite; it reads .env.local
-  const old = eve;
-  eve = null;
-  await old?.stop();
-  await launchEve();
 }
 
 function registerAppProtocol() {
@@ -138,6 +137,13 @@ async function runSmoke(win: BrowserWindow) {
     )
     .catch((e: unknown) => ({ error: String(e) }));
   console.log("[SMOKE]", JSON.stringify(result));
+  // DOC_STUDIO_SMOKE_MENU=<menu item id>: click a menu item (e.g. "settings", the ⌘, item) before the screenshot.
+  const menuId = process.env.DOC_STUDIO_SMOKE_MENU;
+  if (menuId) {
+    win.focus();
+    Menu.getApplicationMenu()?.getMenuItemById(menuId)?.click();
+    await new Promise((r) => setTimeout(r, 800));
+  }
   if (process.env.DOC_STUDIO_SMOKE_SHOT) {
     const { writeFile } = await import("node:fs/promises");
     await writeFile(process.env.DOC_STUDIO_SMOKE_SHOT, (await win.webContents.capturePage()).toPNG());
@@ -147,7 +153,8 @@ async function runSmoke(win: BrowserWindow) {
 }
 
 app.whenReady().then(async () => {
-  registerIpc({ store, isDev: Boolean(devUrl), onSettingsChanged: restartEve });
+  registerIpc({ store, isDev: Boolean(devUrl) });
+  installMenu({ isDev: Boolean(devUrl) });
   await watchDocs(store);
   if (!devUrl) {
     registerAppProtocol();

@@ -16,8 +16,15 @@ const bridge: DocStudioBridge = {
     ipcRenderer.on("docs:changed", listener);
     return () => ipcRenderer.removeListener("docs:changed", listener);
   },
+  onOpenSettings: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on("settings:open", listener);
+    return () => ipcRenderer.removeListener("settings:open", listener);
+  },
   getSettings: () => ipcRenderer.invoke("settings:get"),
-  saveSettings: (patch) => ipcRenderer.invoke("settings:save", patch),
+  saveProvider: (id, patch, activate) => ipcRenderer.invoke("settings:saveProvider", id, patch, activate),
+  testProvider: (id, patch) => ipcRenderer.invoke("settings:testProvider", id, patch),
+  resetToPreset: () => ipcRenderer.invoke("settings:resetToPreset"),
 };
 
 contextBridge.exposeInMainWorld("docStudio", bridge);

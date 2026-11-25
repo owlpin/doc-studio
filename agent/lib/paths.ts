@@ -16,10 +16,17 @@ export function appDataDir(): string {
   }
 }
 
-/**
- * Root of the document workspace shared by the Electron main process (imports,
- * previews, save-as) and the eve server (tools). Override with DOC_STUDIO_WORKSPACE.
- */
+/** App state shared by the Electron main process and the eve server (== Electron userData). */
+export function appStateDir(): string {
+  return process.env.DOC_STUDIO_HOME ?? path.join(appDataDir(), APP_NAME);
+}
+
+/** Document workspace. Override with DOC_STUDIO_WORKSPACE. */
 export function workspaceRoot(): string {
-  return process.env.DOC_STUDIO_WORKSPACE ?? path.join(appDataDir(), APP_NAME, "workspace");
+  return process.env.DOC_STUDIO_WORKSPACE ?? path.join(appStateDir(), "workspace");
+}
+
+/** Model/provider settings written by the Settings dialog and read by the agent before each model call. */
+export function settingsFile(): string {
+  return process.env.DOC_STUDIO_SETTINGS ?? path.join(appStateDir(), "settings.json");
 }
