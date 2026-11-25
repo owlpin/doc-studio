@@ -19,8 +19,10 @@ const skip = (src) => !src.endsWith(".map");
 await cp(new URL("dist/", root), new URL("dist/", out), { recursive: true, filter: (s) => skip(s) && !/[\\/]dist[\\/]scripts([\\/]|$)/.test(s) });
 await cp(new URL(".output/", root), new URL(".output/", out), { recursive: true, filter: skip });
 // Distributor-preset model settings (see config/README.md). Validated so a typo fails the build.
+// DOC_STUDIO_NO_DEFAULTS=1 (public releases): ship no presets, so no API key leaves this machine.
 const defaults = new URL("config/defaults.json", root);
 try {
+  if (process.env.DOC_STUDIO_NO_DEFAULTS === "1") throw Object.assign(new Error("skipped"), { code: "SKIP" });
   const json = JSON.parse(await readFile(defaults, "utf8"));
   const { PRESETS } = await import("../agent/lib/model-presets.ts");
   const ids = new Set(PRESETS.map((p) => p.id));
@@ -32,8 +34,9 @@ try {
   const hasKey = Object.values(json.providers ?? {}).some((p) => p?.apiKey);
   console.log(`bundled config/defaults.json (provider: ${id}${hasKey ? ", includes an API key — readable by anyone with the app" : ""})`);
 } catch (error) {
-  if (error.code !== "ENOENT") throw new Error(`config/defaults.json is invalid: ${error.message}`);
-  console.log("no config/defaults.json: the app ships without preset model settings");
+  if (error.code === "SKIP") console.log("DOC_STUDIO_NO_DEFAULTS=1: config/defaults.json not bundled");
+  else if (error.code !== "ENOENT") throw new Error(`config/defaults.json is invalid: ${error.message}`);
+  else console.log("no config/defaults.json: the app ships without preset model settings");
 }
 
 console.log("staged", out.pathname);

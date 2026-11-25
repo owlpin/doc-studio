@@ -6,6 +6,16 @@
 
 *真实录制（等待模型的部分已加速）：Agent 先分析表格结构，发现区域名带空格后先去空格再统计出图；清洗时去重并统一数字格式，生成新版本，原文件不变。用 `npm run demo` 重新录制。*
 
+## 下载
+
+到 [Releases](https://github.com/cedcn/doc-studio/releases) 下载 macOS 通用版（Apple Silicon / Intel）`Doc Studio-<版本>-universal.dmg`。安装包不带任何 API Key，首次打开后按 `⌘,` 在设置里选择模型提供商，并填写 Key 和端点。
+
+安装包没有经过 Apple 公证，第一次打开时系统会提示"无法验证开发者"。可以在 Finder 里右键 → 打开，或者执行：
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
+```
+
 ## 架构
 
 ```
@@ -50,6 +60,7 @@ npm start          # 生产模式启动
 npm run smoke      # 无界面端到端检查：app:// 代理 + token 鉴权 + 流式事件
 npm run eval       # eve evals（需要 ANTHROPIC_API_KEY）
 npm run dist:dir   # 打包未签名的 .app 到 release/（npm run dist 生成 dmg/zip，需配置签名）
+npm run dist:mac   # 公开发布用：macOS 通用版 dmg/zip，ad-hoc 签名，不打包 config/defaults.json
 ```
 
 调试辅助：

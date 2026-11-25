@@ -19,6 +19,7 @@
     "dist": "npm run build && node scripts/stage-app.mjs && electron-builder",
     "dist:dir": "npm run build && node scripts/stage-app.mjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --dir",
     "icon": "node scripts/make-icon.mjs",
+    "dist:mac": "npm run build && cross-env DOC_STUDIO_NO_DEFAULTS=1 node scripts/stage-app.mjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --universal -c.mac.identity=- -c.mac.hardenedRuntime=false",
     "dist:win": "npm run build && node scripts/stage-app.mjs && electron-builder --win",
     "dist:win32": "npm run build && node scripts/stage-app.mjs && electron-builder --win --ia32 -c.win.target=nsis -c.electronVersion=43.8.13",
     "demo": "bash scripts/demo/make-demo.sh"
