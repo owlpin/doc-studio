@@ -16,6 +16,8 @@
 xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
 ```
 
+Windows（10 及以上）：下载 `Doc.Studio-Setup-<版本>-x64.exe`（32 位系统用 `-ia32.exe`）。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 配置模型。
+
 ## 架构
 
 ```
@@ -61,6 +63,7 @@ npm run smoke      # 无界面端到端检查：app:// 代理 + token 鉴权 + �
 npm run eval       # eve evals（需要 ANTHROPIC_API_KEY）
 npm run dist:dir   # 打包未签名的 .app 到 release/（npm run dist 生成 dmg/zip，需配置签名）
 npm run dist:mac   # 公开发布用：macOS 通用版 dmg/zip，ad-hoc 签名，不打包 config/defaults.json
+npm run dist:win:public  # 公开发布用：Windows x64 + 32 位安装包，不打包 config/defaults.json
 ```
 
 调试辅助：
