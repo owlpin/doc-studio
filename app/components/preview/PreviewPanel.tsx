@@ -20,7 +20,16 @@ function colLetter(i: number) {
 }
 
 /** Right-hand panel: renders the active document by format (excel grid / report markdown). */
-export function PreviewPanel({ doc, onSave }: { doc: DocMeta | undefined; onSave: (docId: string, sheet?: string) => void }) {
+export function PreviewPanel({
+  doc,
+  opening = false,
+  onSave,
+}: {
+  doc: DocMeta | undefined;
+  /** A document was selected but isn't in the list yet (just produced by a tool). */
+  opening?: boolean;
+  onSave: (docId: string, sheet?: string) => void;
+}) {
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [sheet, setSheet] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
@@ -55,8 +64,8 @@ export function PreviewPanel({ doc, onSave }: { doc: DocMeta | undefined; onSave
   if (!doc) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
-        <FileSpreadsheet className="size-8 opacity-40" />
-        在左侧选择或导入一个文档
+        {opening ? <Loader2 className="size-6 animate-spin opacity-60" /> : <FileSpreadsheet className="size-8 opacity-40" />}
+        {opening ? "正在打开…" : "在左侧选择或导入一个文档"}
       </div>
     );
   }

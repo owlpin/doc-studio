@@ -50,7 +50,7 @@ const SUGGESTIONS = [
 ];
 
 export function App() {
-  const { docs } = useDocs();
+  const { docs, refresh: refreshDocs } = useDocs();
   // `#doc=<id>` deep link (also used by the smoke test) selects a document on launch.
   const [activeId, setActiveId] = useState<string | null>(
     () => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? null,
@@ -61,6 +61,19 @@ export function App() {
     location.hash.includes("settings"),
   );
   const activeDoc = docs.find((d) => d.id === activeId);
+
+  // A tool can open a document before the workspace watcher has refreshed the list. Refresh
+  // once and show "opening" meanwhile instead of flashing the empty state.
+  const [missingChecked, setMissingChecked] = useState<string | null>(null);
+  useEffect(() => {
+    if (!activeId || activeDoc || missingChecked === activeId) return;
+    let cancelled = false;
+    void refreshDocs().finally(() => !cancelled && setMissingChecked(activeId));
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId, activeDoc, missingChecked, refreshDocs]);
+  const opening = Boolean(activeId && !activeDoc && missingChecked !== activeId);
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "doc-studio-main",
@@ -402,6 +415,7 @@ export function App() {
               <aside className="flex min-w-0 flex-1 flex-col">
                 <PreviewPanel
                   doc={activeDoc}
+                  opening={opening}
                   onSave={(id, sheet) => actions.saveDoc(id, sheet)}
                 />
               </aside>

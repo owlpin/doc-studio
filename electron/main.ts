@@ -76,7 +76,7 @@ function registerAppProtocol() {
 
 function createWindow() {
   const win = new BrowserWindow({
-    show: !smoke,
+    show: !smoke && process.env.DOC_STUDIO_HIDDEN !== "1", // hidden: smoke test / demo recording
     width: 1360,
     height: 860,
     minWidth: 900,

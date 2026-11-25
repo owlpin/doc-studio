@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 export type ToolPart = {
   callId: string;
   name: string;
+  kind?: string;
   label?: string;
   state: string;
   output?: unknown;
@@ -18,6 +19,22 @@ export type ToolPart = {
 
 const RUNNING = new Set(["streaming", "requested", "running", "blocked", "approval"]);
 const FAILED = new Set(["failed", "rejected", "cancelled"]);
+const SKILL_LABEL: Record<string, string> = {
+  "excel-analysis": "表格分析",
+  "data-cleaning": "数据清洗",
+  "report-writing": "报告撰写",
+};
+
+/** eve labels skill loads in English ("Loaded skill data-cleaning"); show them in Chinese. */
+function displayLabel(part: ToolPart): string {
+  const skill = /^(?:Load(?:ed|ing)?|Use[ds]?) skill[:\s]+(.+)$/i.exec(part.label ?? "")?.[1]?.trim();
+  if (part.kind === "skill" || skill) {
+    const name = skill ?? part.name;
+    return `加载技能：${SKILL_LABEL[name] ?? name}`;
+  }
+  return part.label ?? part.name;
+}
+
 const STATE_LABEL: Record<string, string> = {
   streaming: "准备中",
   requested: "等待中",
@@ -42,7 +59,7 @@ export function ToolCard({ part }: { part: ToolPart }) {
   const header = (
     <>
       <Wrench className="size-3.5 shrink-0 text-muted-foreground" />
-      <span className="truncate font-medium">{part.label ?? part.name}</span>
+      <span className="truncate font-medium">{displayLabel(part)}</span>
       <Badge variant="outline" className="ml-auto shrink-0 gap-1 font-normal">
         {running && <Loader2 className="size-3 animate-spin" />}
         {part.state === "completed" && <CheckCircle2 className="size-3 text-emerald-500" />}
