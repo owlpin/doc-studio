@@ -1,0 +1,283 @@
+import { activeTurn } from "eve/events";
+import { useEveAgent } from "eve/react";
+import { FileUp, Plus, Send, Square } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent, type KeyboardEvent } from "react";
+import { MessagePart } from "@/components/chat/MessagePart";
+import { PendingInteractions } from "@/components/chat/PendingInteractions";
+import { DocumentPanel } from "@/components/docs/DocumentPanel";
+import { PreviewPanel } from "@/components/preview/PreviewPanel";
+import { SettingsDialog } from "@/components/SettingsDialog";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { DocActionsContext, type DocActions } from "@/hooks/useDocActions";
+import { useDocs } from "@/hooks/useDocs";
+import { bridge, type DocMeta } from "@/lib/bridge";
+import { cn } from "@/lib/utils";
+
+const STATUS_LABEL = { idle: "空闲", busy: "处理中", resuming: "恢复中" } as const;
+const SUGGESTIONS = ["这个表格有哪些数据？帮我概括一下", "清洗数据：去除空格、去重、统一数字格式", "按月统计并画出趋势图", "生成一份分析报告"];
+
+export function App() {
+  const { docs } = useDocs();
+  // `#doc=<id>` deep link (also used by the smoke test) selects a document on launch.
+  const [activeId, setActiveId] = useState<string | null>(() => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const activeDoc = docs.find((d) => d.id === activeId);
+
+  // The agent learns which document the user is looking at through clientContext on every turn.
+  const ctxRef = useRef({ activeDoc, docs });
+  ctxRef.current = { activeDoc, docs };
+
+  // Same-origin in both modes: Vite proxies /eve/v1 in dev, the app:// protocol in production.
+  const agent = useEveAgent({
+    prepareSend: (input) => {
+      const { activeDoc: a, docs: all } = ctxRef.current;
+      return {
+        ...input,
+        clientContext: {
+          activeDoc: a ? { docId: a.id, name: a.name, format: a.format } : null,
+          docs: all.slice(-20).map((d) => ({ docId: d.id, name: d.name, format: d.format })),
+        },
+      };
+    },
+  });
+
+  const [input, setInput] = useState("");
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const resuming = agent.status === "resuming";
+  const turnOpen = activeTurn(agent.view) !== undefined;
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ block: "end" });
+  }, [agent.messages]);
+
+  // Auto-open documents produced by tools (new versions, workbooks, reports).
+  const seenCalls = useRef(new Set<string>());
+  useEffect(() => {
+    for (const m of agent.messages)
+      for (const p of m.parts) {
+        if (p.type !== "tool" || p.state !== "completed" || seenCalls.current.has(p.callId)) continue;
+        seenCalls.current.add(p.callId);
+        const out = p.output as Record<string, unknown> | undefined;
+        const produced = (out?.newDocId ?? (p.name === "report_generate" ? out?.docId : undefined)) as string | undefined;
+        if (produced) setActiveId(produced);
+      }
+  }, [agent.messages]);
+
+  const flash = useCallback((msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 4000);
+  }, []);
+
+  const actions = useMemo<DocActions>(
+    () => ({
+      openDoc: (id) => setActiveId(id),
+      saveDoc: (id, sheet?: string) =>
+        void bridge
+          ?.saveAs(id, sheet)
+          .then((p) => p && flash(`已保存到 ${p}`))
+          .catch((e: Error) => flash(e.message)),
+    }),
+    [flash],
+  );
+
+  async function importDialog() {
+    const imported = (await bridge?.importDialog()) ?? [];
+    if (imported[0]) setActiveId(imported[imported.length - 1]!.id);
+  }
+
+  async function onDrop(e: DragEvent) {
+    e.preventDefault();
+    setDragging(false);
+    if (!bridge) return;
+    const { imported, errors } = await bridge.importFiles([...e.dataTransfer.files]);
+    if (imported.length) setActiveId(imported[imported.length - 1]!.id);
+    if (errors.length) flash(errors.join("；"));
+  }
+
+  async function removeDoc(doc: DocMeta) {
+    if (!bridge || !window.confirm(`从工作区移除「${doc.name}」？（不会影响你电脑上的原始文件）`)) return;
+    await bridge.removeDoc(doc.id);
+    if (activeId === doc.id) setActiveId(null);
+  }
+
+  function submit(text = input) {
+    const t = text.trim();
+    if (!t || resuming) return;
+    setInput("");
+    void agent.send(t);
+  }
+
+  function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      submit();
+    }
+  }
+
+  return (
+    <DocActionsContext.Provider value={actions}>
+      <div
+        className="relative flex h-screen flex-col"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+        onDrop={onDrop}
+      >
+        {/* Title bar (draggable; leaves room for macOS traffic lights) */}
+        <header className="flex h-11 shrink-0 items-center gap-3 border-b pr-3 pl-20 [-webkit-app-region:drag]">
+          <span className="text-sm font-semibold">Doc Studio</span>
+          <Badge variant={agent.status === "busy" ? "default" : "secondary"} className="font-normal">
+            {STATUS_LABEL[agent.status]}
+          </Badge>
+          {!bridge && <span className="text-xs text-amber-600">浏览器模式：文件功能仅在桌面应用中可用</span>}
+          <div className="ml-auto [-webkit-app-region:no-drag]">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => {
+                    seenCalls.current.clear();
+                    agent.newSession();
+                  }}
+                >
+                  <Plus />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>新会话</TooltipContent>
+            </Tooltip>
+          </div>
+        </header>
+
+        <div className="flex min-h-0 flex-1">
+          <DocumentPanel
+            docs={docs}
+            activeId={activeId}
+            onSelect={setActiveId}
+            onImport={() => void importDialog()}
+            onRemove={(d) => void removeDoc(d)}
+            onSettings={() => setSettingsOpen(true)}
+          />
+
+          {/* Chat */}
+          <section className="flex min-w-0 flex-1 flex-col">
+            <div className="flex-1 overflow-y-auto">
+              <div className="mx-auto flex max-w-3xl flex-col gap-4 px-6 py-6">
+                {agent.messages.length === 0 && (
+                  <div className="mt-[18vh] flex flex-col items-center gap-4 text-center">
+                    <div className="text-lg font-semibold">今天想处理哪个表格？</div>
+                    <p className="text-sm text-muted-foreground">
+                      {activeDoc ? `当前文档：${activeDoc.name}` : "先在左侧导入或拖入一个 Excel / CSV 文件。"}
+                    </p>
+                    <div className="flex max-w-xl flex-wrap justify-center gap-2">
+                      {SUGGESTIONS.map((s) => (
+                        <Button key={s} variant="outline" size="sm" className="font-normal" disabled={!activeDoc} onClick={() => submit(s)}>
+                          {s}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {agent.messages.map((message) => (
+                  <article
+                    key={message.id}
+                    className={cn(
+                      "flex flex-col gap-2 text-sm",
+                      message.role === "user"
+                        ? "max-w-[85%] self-end rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-primary-foreground"
+                        : "w-full self-start",
+                    )}
+                  >
+                    {message.parts.map((part, index) => (
+                      <MessagePart
+                        key={"id" in part && part.id ? part.id : "callId" in part ? part.callId : index}
+                        part={part}
+                        role={message.role}
+                      />
+                    ))}
+                  </article>
+                ))}
+                {agent.error && (
+                  <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
+                    {agent.error.message}
+                    {/API_KEY|model connection|login/i.test(agent.error.message) && (
+                      <button type="button" className="ml-2 underline" onClick={() => setSettingsOpen(true)}>
+                        去设置
+                      </button>
+                    )}
+                  </div>
+                )}
+                <div ref={bottomRef} />
+              </div>
+            </div>
+
+            <PendingInteractions agent={agent} />
+
+            <form
+              onSubmit={(e: FormEvent) => {
+                e.preventDefault();
+                submit();
+              }}
+              className="mx-auto w-full max-w-3xl px-6 pb-5"
+            >
+              {activeDoc && (
+                <div className="mb-1.5 text-xs text-muted-foreground">
+                  上下文：<span className="font-medium text-foreground">{activeDoc.name}</span>
+                </div>
+              )}
+              <div className="flex items-end gap-2 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
+                <Textarea
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={onKeyDown}
+                  placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+                  disabled={resuming}
+                  rows={1}
+                  className="max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+                />
+                {turnOpen ? (
+                  <Button type="button" size="icon" variant="secondary" onClick={() => void agent.cancel()}>
+                    <Square className="size-3.5 fill-current" />
+                  </Button>
+                ) : (
+                  <Button type="submit" size="icon" disabled={resuming || !input.trim()}>
+                    <Send />
+                  </Button>
+                )}
+              </div>
+            </form>
+          </section>
+
+          {/* Document preview */}
+          <aside className="hidden w-[40%] min-w-80 flex-col border-l lg:flex">
+            <PreviewPanel doc={activeDoc} onSave={(id, sheet) => actions.saveDoc(id, sheet)} />
+          </aside>
+        </div>
+
+        {dragging && (
+          <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+            <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-primary/50 px-16 py-12 text-sm">
+              <FileUp className="size-8" />
+              松开以导入 Excel / CSV
+            </div>
+          </div>
+        )}
+        {notice && (
+          <div className="absolute bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg border bg-popover px-4 py-2 text-sm shadow-lg">
+            {notice}
+          </div>
+        )}
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+      </div>
+    </DocActionsContext.Provider>
+  );
+}

@@ -1,0 +1,29 @@
+import { call } from "eve/events";
+import { defineHook } from "eve/hooks";
+import { store } from "../lib/excel-context";
+
+const WRITING_TOOLS = new Set(["excel_transform", "excel_write", "report_generate"]);
+
+/** Append every document-producing tool call to <workspace>/audit.jsonl. */
+export default defineHook({
+  events: {
+    async "call.settled"(event, ctx) {
+      const observed = call(ctx.view, event.data.callId);
+      if (!observed || !WRITING_TOOLS.has(observed.name)) return;
+      const output = (observed.output ?? {}) as Record<string, unknown>;
+      try {
+        await store().audit({
+          sessionId: ctx.session.id,
+          callId: event.data.callId,
+          tool: observed.name,
+          state: observed.state,
+          input: observed.input,
+          producedDocIds: [output.newDocId, output.docId, output.workbookDocId].filter(Boolean),
+        });
+      } catch (error) {
+        // Auditing must never fail the user's turn.
+        console.warn("[doc-studio] audit write failed", error);
+      }
+    },
+  },
+});

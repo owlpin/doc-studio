@@ -1,15 +1,12 @@
 import { eveChannel } from "eve/channels/eve";
-import { localDev, placeholderAuth, vercelOidc } from "eve/channels/auth";
+import { localDev } from "eve/channels/auth";
+import { desktopToken } from "../lib/desktop-auth";
 
 export default eveChannel({
   auth: [
-    // Lets the eve TUI and your Vercel deployments reach the deployed agent.
-    vercelOidc(),
-    // Open on localhost for `eve dev` and the REPL; ignored in production.
+    // Production (`eve start` spawned by Electron): per-launch bearer token.
+    desktopToken(),
+    // `eve dev` only; loopback callers. Ignored by `eve start`.
     localDev(),
-    // This placeholder will not allow browser requests in production.
-    // Replace it with your app's auth provider, like Auth.js or Clerk,
-    // or use none() for a public demo.
-    placeholderAuth(),
   ],
 });

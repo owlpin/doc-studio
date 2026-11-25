@@ -1,34 +1,58 @@
-# doc-studio
+# Doc Studio
 
-This is an [eve](https://eve.dev) agent bootstrapped with [`eve init`](https://eve.dev/docs/reference/cli#eve-init).
+基于 [eve](https://eve.dev) harness 的办公文档桌面客户端。首期支持 Excel（xlsx / xlsm / xls / csv）：分析问答、清洗改写、合并拆分、图表、报告。架构按格式分层，后续可扩展 Word 等。
 
-## Getting started
+## 架构
 
-First, run the development server:
-
-```bash
-eve dev
+```
+Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind v4)
+  │  导入/预览/另存为            useEveAgent() ──同源 /eve/v1──┐
+  │  设置 (safeStorage)                                        │
+  └─ fork ─▶ eve 服务 (.output) ◀── app:// 协议代理 + token ──┘
+              默认 harness：模型循环 · 压缩 · 工具执行 · 审批
+              tools/ skills/ hooks/ ──▶ 工作区 (userData/workspace)
 ```
 
-The development TUI opens an interactive session where you can send messages to your agent.
+| 目录 | 内容 |
+|---|---|
+| `agent/` | eve agent：`instructions.md`、`agent.ts`（模型、压缩阈值）、`channels/eve.ts`（token 鉴权） |
+| `agent/tools/` | `doc_list`、`excel_inspect`、`excel_read_range`、`excel_query`、`excel_transform`、`excel_write`、`excel_chart`、`report_generate`；`bash`/`read_file`/`web_*` 等默认工具已禁用 |
+| `agent/skills/` | `excel-analysis`、`data-cleaning`、`report-writing` |
+| `agent/hooks/audit.ts` | 生成文档的工具调用写入 `<workspace>/audit.jsonl` |
+| `agent/lib/` | `document-store`（工作区与版本血缘）、`formats/registry`（扩展名 → 格式）、`formats/excel/`（SheetJS 读、ExcelJS 写、表格模型、查询/变换引擎、图表） |
+| `electron/` | 主进程、eve 进程管理、IPC、设置、preload；`build.mjs` 用 esbuild 打包 |
+| `app/` | 渲染层：文档面板、聊天（工具卡片、审批）、按格式分发的预览（Glide Data Grid / Markdown + ECharts） |
+| `tests/` | vitest：库与工具的单元/集成测试（不需要模型） |
+| `evals/` | eve evals：真实模型端到端行为测试（需要 API Key） |
 
-Start by editing `agent/instructions.md` to define the agent's identity, purpose, tone, and response guidelines. Configure its model and runtime behavior in `agent/agent.ts`.
+### 关键设计
+- **文件不进模型上下文**：用户导入的文件复制到工作区，按 `docId` 引用；界面通过 `clientContext` 告诉 agent 当前打开的文档。
+- **原件只读**：所有修改生成新版本文档（`source.parentIds` 记录血缘），界面以树形展示。删除行较多（≥100 行或 ≥30%）的变换需要用户在界面审批。
+- **确定性计算**：统计全部经 `excel_query`（筛选/分组/聚合/排序 DSL），模型不心算。
+- **扩展新格式**（如 Word）：在 `formats/registry.ts` 注册扩展名，新增 `agent/lib/formats/word/`、`word_*` 工具、`app/components/preview/` 下的预览组件；壳、harness、工作区不变。
 
-Add capabilities under `agent/`, including tools, connections, channels, skills, subagents, and schedules. eve reloads your changes as you work.
+## 使用
 
-## Learn more
+需要 Node ≥ 24（Electron 45 内置 Node 24.22）。
 
-To learn more about eve, explore these resources:
-
-- [eve documentation](https://eve.dev/docs) — learn about eve's features and authoring APIs.
-- [eve on GitHub](https://github.com/vercel/eve) — view the source and contribute.
-
-## Deploy on Vercel
-
-Deploy your agent to [Vercel](https://vercel.com) from the project root:
-
-```bash
-eve deploy
+```sh
+npm install
+npm run dev        # Vite + eve dev + Electron（API Key 写在 .env.local：ANTHROPIC_API_KEY=...）
+npm test           # vitest（不需要模型）
+npm run typecheck
+npm run build      # eve build + vite build + 打包 electron 主进程
+npm start          # 生产模式启动；API Key / 模型在应用内「设置」中配置（钥匙串加密）
+npm run smoke      # 无界面端到端检查：app:// 代理 + token 鉴权 + 流式事件
+npm run eval       # eve evals（需要 ANTHROPIC_API_KEY）
+npm run dist:dir   # 打包未签名的 .app 到 release/（npm run dist 生成 dmg/zip，需配置签名）
 ```
 
-`eve deploy` links a Vercel project if needed and deploys the agent to production. See the [eve deployment documentation](https://eve.dev/docs/guides/deployment/vercel) for authentication, environment variables, and deployment options.
+调试辅助：
+- `DOC_STUDIO_WORKSPACE=<dir>`：指定工作区目录（默认 `~/Library/Application Support/Doc Studio/workspace`）。
+- `DOC_STUDIO_HASH='#doc=<docId>'`：启动时打开某个文档；配合 `DOC_STUDIO_SMOKE_SHOT=<png>` 在冒烟测试中截图。
+- `npx esbuild scripts/seed-workspace.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/scripts/seed-workspace.mjs && node dist/scripts/seed-workspace.mjs <dir>/ws`：用真实工具生成示例工作区。
+
+### 实现备注
+- 生产模式不直接调用 `eve start`：它会 spawn `process.execPath`，在 Electron utility process 中那是 Electron Helper 而非 node。改为直接 fork `.output/server/index.mjs`，环境变量与 `eve start` 一致。打包后 eve 的工作目录（`.eve` 状态）在 `userData/eve-runtime`。
+- Glide Data Grid 的 peer 只声明到 React 18，`package.json` 的 `overrides` 让它使用 React 19。
+- `npx shadcn add` 生成的组件 `cn` import 可能是 `"cn"`，需改为 `@/lib/utils`。

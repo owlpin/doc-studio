@@ -1,0 +1,170 @@
+import { colLetter } from "./a1";
+import type { Cell, SheetGrid } from "./read";
+import { columnType, resolveFormula, type Table } from "./table";
+
+type ExcelJS = typeof import("exceljs");
+type Worksheet = import("exceljs").Worksheet;
+type Workbook = import("exceljs").Workbook;
+
+export type SheetOut =
+  | { name: string; table: Table }
+  /** Copy a sheet's raw grid unchanged (used when the base isn't an .xlsx we can preserve). */
+  | { name: string; grid: SheetGrid };
+
+async function loadExcelJS(): Promise<ExcelJS> {
+  const mod = (await import("exceljs")) as unknown as { default?: ExcelJS } & ExcelJS;
+  return mod.default ?? mod;
+}
+
+/** Write a brand-new .xlsx with one styled sheet per table. */
+export async function writeNewWorkbook(outPath: string, sheets: SheetOut[]): Promise<void> {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  wb.creator = "Doc Studio";
+  for (const s of sheets) {
+    const ws = wb.addWorksheet(safeSheetName(s.name));
+    if ("table" in s) fillTable(ws, s.table);
+    else fillGrid(ws, s.grid);
+  }
+  await wb.xlsx.writeFile(outPath);
+}
+
+/**
+ * Copy an existing .xlsx and replace one sheet's contents with `table`, keeping the
+ * other sheets (styles, formulas, charts ExcelJS understands) as they were. The
+ * replaced sheet keeps its position, tab color, and column widths by header name.
+ */
+export async function writeReplacingSheet(basePath: string, outPath: string, sheetName: string, table: Table) {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(basePath);
+  const old = wb.getWorksheet(sheetName);
+  if (!old) throw new Error(`工作表「${sheetName}」不存在`);
+
+  const widthsByHeader = new Map<string, number>();
+  const headerRowNo = findHeaderRow(old);
+  old.getRow(headerRowNo).eachCell((cell, col) => {
+    const w = old.getColumn(col).width;
+    if (w) widthsByHeader.set(String(cell.value ?? "").trim(), w);
+  });
+  const props = { tabColor: old.properties.tabColor };
+  const orderNo = (old as unknown as { orderNo: number }).orderNo;
+  wb.removeWorksheet(old.id);
+
+  const ws = wb.addWorksheet(sheetName, { properties: props });
+  (ws as unknown as { orderNo: number }).orderNo = orderNo;
+  fillTable(ws, table, widthsByHeader);
+  await wb.xlsx.writeFile(outPath);
+}
+
+/** Add sheets to a copy of an existing .xlsx (e.g. a report sheet). */
+export async function writeAppendingSheets(basePath: string, outPath: string, sheets: SheetOut[]) {
+  const ExcelJS = await loadExcelJS();
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.readFile(basePath);
+  for (const s of sheets) {
+    let name = safeSheetName(s.name);
+    for (let i = 2; wb.getWorksheet(name); i++) name = safeSheetName(`${s.name} ${i}`);
+    const ws = wb.addWorksheet(name);
+    if ("table" in s) fillTable(ws, s.table);
+    else fillGrid(ws, s.grid);
+  }
+  await wb.xlsx.writeFile(outPath);
+}
+
+function findHeaderRow(ws: Worksheet): number {
+  for (let r = 1; r <= Math.min(ws.rowCount, 20); r++) {
+    if (ws.getRow(r).actualCellCount > 0) return r;
+  }
+  return 1;
+}
+
+function fillTable(ws: Worksheet, table: Table, widths = new Map<string, number>()) {
+  const header = ws.addRow(table.columns);
+  header.font = { bold: true };
+  header.alignment = { vertical: "middle" };
+  header.eachCell((cell) => {
+    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF2F2F2" } };
+    cell.border = { bottom: { style: "thin", color: { argb: "FFBFBFBF" } } };
+  });
+  ws.views = [{ state: "frozen", ySplit: 1 }];
+
+  const types = table.columns.map((_, c) => columnType(table.rows, c));
+  const formulas = table.columns.map((_, c) => {
+    const tpl = table.formulas?.[c];
+    if (!tpl) return undefined;
+    try {
+      return resolveFormula(tpl, table.columns);
+    } catch {
+      return undefined; // referenced column was dropped -> keep computed values only
+    }
+  });
+
+  table.rows.forEach((r, i) => {
+    const excelRow = i + 2;
+    ws.addRow(
+      table.columns.map((_, c) => {
+        const v = r[c] ?? null;
+        const f = formulas[c];
+        if (f) return { formula: f.replaceAll("{row}", String(excelRow)), result: v ?? undefined };
+        if (types[c] === "date" && typeof v === "string") return toDate(v) ?? v;
+        return v;
+      }),
+    );
+  });
+
+  table.columns.forEach((name, c) => {
+    const col = ws.getColumn(c + 1);
+    col.width = widths.get(name) ?? autoWidth(name, table.rows, c);
+    if (types[c] === "date") {
+      const hasTime = table.rows.some((r) => typeof r[c] === "string" && (r[c] as string).length > 10);
+      col.numFmt = hasTime ? "yyyy-mm-dd hh:mm:ss" : "yyyy-mm-dd";
+    }
+  });
+  if (table.rows.length > 0 && table.columns.length > 0) {
+    ws.autoFilter = { from: "A1", to: `${colLetter(table.columns.length - 1)}1` };
+  }
+}
+
+function fillGrid(ws: Worksheet, grid: SheetGrid) {
+  for (const r of grid.rows) ws.addRow(r.map((v) => v ?? null));
+  for (const m of grid.merges) {
+    try {
+      ws.mergeCells(m);
+    } catch {
+      /* overlapping merges in odd files — skip */
+    }
+  }
+}
+
+function autoWidth(name: string, rows: Cell[][], c: number): number {
+  const len = (s: string) => [...s].reduce((n, ch) => n + (ch.charCodeAt(0) > 255 ? 2 : 1), 0);
+  let w = len(name);
+  for (let i = 0; i < Math.min(rows.length, 500); i++) {
+    const v = rows[i]![c];
+    if (v != null) w = Math.max(w, len(String(v)));
+  }
+  return Math.min(Math.max(w + 2, 8), 60);
+}
+
+function toDate(s: string): Date | undefined {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
+  if (!m) return undefined;
+  // ExcelJS writes Dates as UTC serials; build in UTC so the cell shows the same wall time.
+  return new Date(Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0)));
+}
+
+export function safeSheetName(name: string): string {
+  const cleaned = name.replace(/[\\/*?:[\]]/g, "_").trim() || "Sheet";
+  return cleaned.slice(0, 31);
+}
+
+/** Grid -> CSV text (UTF-8 with BOM so Excel opens Chinese correctly). */
+export function gridToCsv(rows: Cell[][]): string {
+  const esc = (v: Cell) => {
+    if (v === null) return "";
+    const s = String(v);
+    return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+  };
+  return "﻿" + rows.map((r) => r.map(esc).join(",")).join("\r\n");
+}

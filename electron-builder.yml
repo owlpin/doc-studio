@@ -1,0 +1,20 @@
+appId: dev.docstudio.app
+productName: Doc Studio
+directories:
+  app: build/app
+  output: release
+asar: false # the eve server (.output) is forked as a file and resolves its own modules
+npmRebuild: false
+files:
+  - "**/*"
+  - ".output/**/*"
+  - ".output/.eve/**/*"
+  # main.mjs bundles its dependencies and .output is self-contained: ship no node_modules
+  - "!node_modules{,/**/*}"
+mac:
+  category: public.app-category.productivity
+  target: [dmg, zip]
+win:
+  target: nsis
+linux:
+  target: AppImage
