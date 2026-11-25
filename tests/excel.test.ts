@@ -34,7 +34,7 @@ describe("expr", () => {
     const e = compileExpr("[销量] * [单价] - 10");
     expect(e.columns).toEqual(["销量", "单价"]);
     expect(e.evaluate((c) => ({ 销量: "1,000", 单价: 2 })[c])).toBe(1990);
-    expect(e.evaluate(() => null)).toBeNull();
+    expect(e.evaluate(() => null)).toBe(-10); // blanks count as 0, like Excel
     expect(e.toFormula((c) => (c === "销量" ? "D" : "E"))).toBe("(D{row}*E{row})-10");
     expect(() => compileExpr("[a] + ")).toThrow();
     expect(toNumber("45%")).toBeCloseTo(0.45);

@@ -3,7 +3,7 @@ import { z } from "zod";
 import { loadSheet, store } from "../lib/excel-context";
 import type { Cell } from "../lib/formats/excel/read";
 import { docIdSchema, querySchema, sheetSchema } from "../lib/formats/excel/schemas";
-import { compileFilters, queryTable, resolveColumn, type Table } from "../lib/formats/excel/table";
+import { queryTable, resolveColumn, valueKey, type Table } from "../lib/formats/excel/table";
 import { safeSheetName, writeNewWorkbook } from "../lib/formats/excel/write";
 
 const sourceSchema = z.object({
@@ -51,14 +51,21 @@ export default defineTool({
       parents.add(split.docId);
       const { table } = await loadSheet(split.docId, split.sheet, split.headerRow);
       const c = resolveColumn(table, split.column);
-      const values = [...new Set(table.rows.map((r) => r[c] ?? null))];
-      if (values.length > MAX_SPLIT_SHEETS)
-        throw new Error(`「${split.column}」有 ${values.length} 个不同取值，超过 ${MAX_SPLIT_SHEETS} 个工作表上限`);
-      for (const v of values) {
-        const pass = compileFilters(table, [{ column: split.column, op: v === null ? "isNull" : "eq", value: v }]);
-        const rows = table.rows.filter(pass);
-        outSheets.push({ name: v === null ? "(空)" : String(v), table: { columns: table.columns, rows } });
-        notes.push(`「${v ?? "(空)"}」${rows.length} 行`);
+      // Group in one pass by the same normalized key filters use, so 1 / "1" or
+      // "华东" / "华东 " land in one sheet and every row lands in exactly one sheet.
+      const groups = new Map<string, { label: string; rows: Cell[][] }>();
+      for (const r of table.rows) {
+        const key = valueKey(r[c]);
+        const k = JSON.stringify(key);
+        let g = groups.get(k);
+        if (!g) groups.set(k, (g = { label: key === null ? "(空)" : String(key), rows: [] }));
+        g.rows.push(r);
+      }
+      if (groups.size > MAX_SPLIT_SHEETS)
+        throw new Error(`「${split.column}」有 ${groups.size} 个不同取值，超过 ${MAX_SPLIT_SHEETS} 个工作表上限`);
+      for (const g of groups.values()) {
+        outSheets.push({ name: g.label, table: { columns: table.columns, rows: g.rows } });
+        notes.push(`「${g.label}」${g.rows.length} 行`);
       }
     }
 

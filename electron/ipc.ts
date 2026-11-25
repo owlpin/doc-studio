@@ -64,7 +64,8 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
       meta.format === "report"
         ? [{ name: "Markdown", extensions: ["md"] }]
         : [
-            { name: "Excel 工作簿", extensions: [meta.ext === "xls" ? "xls" : meta.ext === "csv" ? "csv" : "xlsx"] },
+            // Keep the document's own format: .xlsm bytes saved as .xlsx won't open in Excel.
+            { name: "Excel 工作簿", extensions: [["xls", "xlsm", "csv"].includes(meta.ext) ? meta.ext : "xlsx"] },
             { name: "CSV（当前工作表）", extensions: ["csv"] },
           ];
     const res = await dialog.showSaveDialog(win, { title: "另存为", defaultPath: meta.name, filters });

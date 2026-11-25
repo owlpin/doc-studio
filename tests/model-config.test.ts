@@ -7,7 +7,9 @@ import { tmpDir } from "./helpers";
 
 const dir = await tmpDir();
 process.env.DOC_STUDIO_SETTINGS = path.join(dir, "settings.json");
-delete process.env.ANTHROPIC_API_KEY;
+// Isolate from a real config/defaults.json in the project (resolved from cwd otherwise).
+process.env.DOC_STUDIO_DEFAULTS = path.join(dir, "no-defaults.json");
+for (const k of ["ANTHROPIC_API_KEY", "DOC_STUDIO_PROVIDER", "DOC_STUDIO_BASE_URL", "DOC_STUDIO_API_KEY", "DOC_STUDIO_MODEL"]) delete process.env[k];
 
 const { createLanguageModel, readSettings, resolveActiveModel, resolveProvider, writeSettings } = await import(
   "../agent/lib/model-config"

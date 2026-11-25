@@ -35,6 +35,8 @@ import { useDocs } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
+const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
+
 const STATUS_LABEL = {
   idle: "空闲",
   busy: "处理中",
@@ -195,7 +197,13 @@ export function App() {
         onDrop={onDrop}
       >
         {/* Title bar (draggable; leaves room for macOS traffic lights) */}
-        <header className="flex h-11 shrink-0 items-center gap-3 border-b pr-3 pl-20 [-webkit-app-region:drag]">
+        <header
+          className={cn(
+            "flex h-11 shrink-0 items-center gap-3 border-b pr-3",
+            // macOS draws the traffic lights over this bar; elsewhere the OS frame has its own title bar.
+            isMac ? "pl-20 [-webkit-app-region:drag]" : "pl-4",
+          )}
+        >
           <span className="text-sm font-semibold">Doc Studio</span>
           <Badge
             variant={agent.status === "busy" ? "default" : "secondary"}

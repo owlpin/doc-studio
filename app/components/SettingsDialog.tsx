@@ -23,11 +23,11 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     if (!open || !bridge) return;
     void bridge.getSettings().then((v) => {
       setView(v);
-      setSelected(v.activeProvider ?? "anthropic");
+      setSelected(knownProvider(v.activeProvider));
     });
   }, [open]);
 
-  const preset = presetById(selected)!;
+  const preset = presetById(selected) ?? presetById("anthropic")!;
   const saved = view?.providers[selected];
   // Placeholders show what applies when a field is left empty: distributor preset, else built-in default.
   const fallbackBaseURL = saved?.preset.baseURL ?? preset.baseURL;
@@ -81,7 +81,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     if (!bridge) return;
     const v = await bridge.resetToPreset();
     setView(v);
-    setSelected(v.activeProvider ?? "anthropic");
+    setSelected(knownProvider(v.activeProvider));
     setResult({ ok: true, message: "已恢复为预置配置" });
   }
 
@@ -268,6 +268,11 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
       </DialogContent>
     </Dialog>
   );
+}
+
+/** A provider id from settings/defaults that may be stale or mistyped -> a selectable one. */
+function knownProvider(id: string | undefined): string {
+  return id && presetById(id) ? id : "anthropic";
 }
 
 function Field({ label, htmlFor, children }: { label: string; htmlFor: string; children: React.ReactNode }) {

@@ -12,9 +12,15 @@ export type SheetGrid = {
   colCount: number;
   merges: string[];
   formulaCount: number;
+  /** Names of other sheets that this sheet's formulas reference (e.g. =SUM(明细!D2:D9)). */
+  referencedSheets: string[];
 };
 
-export type WorkbookGrid = { sheets: SheetGrid[] };
+export type WorkbookGrid = {
+  sheets: SheetGrid[];
+  /** Workbook-level defined names and what they refer to (e.g. 销售额 -> 明细!$D$2:$D$9). */
+  definedNames: { name: string; ref: string }[];
+};
 
 const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid }>();
 const CACHE_LIMIT = 6;
@@ -52,6 +58,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
       const colCount = range.e.c + 1;
       const data = (ws["!data"] ?? []) as (XlsxCell | undefined)[][];
       let formulaCount = 0;
+      const refs = new Set<string>();
       const rows: Cell[][] = [];
       for (let r = 0; r < rowCount; r++) {
         const src = data[r];
@@ -60,7 +67,10 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
           for (let c = 0; c < colCount; c++) {
             const cell = src[c];
             if (!cell) continue;
-            if (cell.f) formulaCount++;
+            if (cell.f) {
+              formulaCount++;
+              for (const ref of sheetRefs(cell.f)) refs.add(ref);
+            }
             row[c] = cellValue(cell, XLSX.SSF);
           }
         }
@@ -77,9 +87,24 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         colCount,
         merges,
         formulaCount,
+        referencedSheets: [...refs].filter((r) => r.toLowerCase() !== name.toLowerCase()),
       };
     }),
+    definedNames: ((wb.Workbook?.Names ?? []) as { Name: string; Ref: string }[]).map((n) => ({ name: n.Name, ref: n.Ref })),
   };
+}
+
+/** Sheet names referenced in a formula: 'My Sheet'!A1, 明细!D2:D9, [ext.xlsx]Sheet1!A1 (external refs skipped). */
+export function sheetRefs(formula: string): string[] {
+  const out: string[] = [];
+  const re = /(?:'((?:[^']|'')+)'|([^\s!'"(),:=+\-*/^&<>{};%[\]]+))!/g;
+  for (let m = re.exec(formula); m; m = re.exec(formula)) {
+    // External workbook references ([book.xlsx]Sheet!A1 or '[book.xlsx]Sheet'!A1) don't point into this file.
+    if (m.index > 0 && formula[m.index - 1] === "]") continue;
+    const name = m[1] !== undefined ? m[1].replace(/''/g, "'") : m[2]!;
+    if (!name.startsWith("[")) out.push(name);
+  }
+  return out;
 }
 
 type XlsxCell = { t: string; v?: unknown; w?: string; z?: string | number; f?: string };

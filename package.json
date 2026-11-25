@@ -7,18 +7,20 @@
     "#evals/*": "./evals/*"
   },
   "scripts": {
-    "dev": "node scripts/dev-app-name.mjs && node electron/build.mjs && concurrently -k -n vite,electron \"vite\" \"wait-on -t 240000 http-get://localhost:5173/eve/v1/health && DOC_STUDIO_DEV_URL=http://localhost:5173 electron .\"",
+    "dev": "node scripts/dev-app-name.mjs && node electron/build.mjs && concurrently -k -n vite,electron \"vite\" \"wait-on -t 240000 http-get://localhost:5173/eve/v1/health && cross-env DOC_STUDIO_DEV_URL=http://localhost:5173 electron .\"",
     "dev:agent": "eve dev",
     "build": "eve build && vite build && node electron/build.mjs",
     "build:electron": "node electron/build.mjs",
     "start": "electron .",
-    "smoke": "DOC_STUDIO_SMOKE=1 electron .",
+    "smoke": "cross-env DOC_STUDIO_SMOKE=1 electron .",
     "test": "vitest run",
     "eval": "eve eval",
     "typecheck": "tsc",
     "dist": "npm run build && node scripts/stage-app.mjs && electron-builder",
-    "dist:dir": "npm run build && node scripts/stage-app.mjs && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --dir",
-    "icon": "node scripts/make-icon.mjs"
+    "dist:dir": "npm run build && node scripts/stage-app.mjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --dir",
+    "icon": "node scripts/make-icon.mjs",
+    "dist:win": "npm run build && node scripts/stage-app.mjs && electron-builder --win",
+    "dist:win32": "npm run build && node scripts/stage-app.mjs && electron-builder --win --ia32 -c.win.target=nsis -c.electronVersion=43.8.13"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.108",
@@ -45,6 +47,7 @@
     "clsx": "^2.1.1",
     "cn": "^0.5.2",
     "concurrently": "^10.0.7",
+    "cross-env": "^10.1.0",
     "dompurify": "^3.5.0",
     "echarts": "^6.1.0",
     "electron": "^45.5.0",

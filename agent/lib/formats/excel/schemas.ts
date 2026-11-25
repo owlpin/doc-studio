@@ -83,9 +83,17 @@ export const transformOpSchema = z.discriminatedUnion("op", [
   z.object({
     op: z.literal("replace"),
     column: z.string().optional().describe("省略=所有文本列"),
-    find: z.string(),
+    find: z.string().min(1).describe("要查找的文本（不能为空；清空单元格请用 deleteRows / fillNull）"),
     replaceWith: z.string(),
     regex: z.boolean().default(false),
+  }).superRefine((op, ctx) => {
+    if (!op.regex) return;
+    try {
+      // A pattern that matches "" would insert replaceWith between every character.
+      if (new RegExp(op.find).test("")) ctx.addIssue({ code: "custom", path: ["find"], message: "正则不能匹配空字符串" });
+    } catch (e) {
+      ctx.addIssue({ code: "custom", path: ["find"], message: `无效的正则表达式：${(e as Error).message}` });
+    }
   }),
 ]);
 

@@ -152,6 +152,20 @@ function eq(a: Cell, b: unknown): boolean {
   return String(a).trim() === String(b ?? "").trim();
 }
 
+/**
+ * Canonical key for "same value" under `eq` semantics: blank -> null, numeric-looking
+ * values -> number ("1", 1 and "1,0" style text agree), other text trimmed.
+ * Use it wherever values are grouped or de-duplicated so grouping matches filtering.
+ */
+export function valueKey(v: unknown): number | string | boolean | null {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "boolean") return v;
+  const n = toNumber(v);
+  if (n !== null) return n;
+  const t = String(v).trim();
+  return t === "" ? null : t;
+}
+
 export function compileFilters(table: Pick<Table, "columns">, filters: Filter[] = []): (row: Cell[]) => boolean {
   const preds = filters.map((f) => {
     const c = resolveColumn(table, f.column);
@@ -401,15 +415,21 @@ export function applyTransforms(input: Table, ops: TransformOp[]): TransformResu
         if (t.columns.includes(op.name)) throw new Error(`列「${op.name}」已存在`);
         const expr = compileExpr(op.expr);
         const idx = Object.fromEntries(expr.columns.map((n) => [n, resolveColumn(t, n)]));
-        let nulls = 0;
+        const errors = new Map<string, number>();
+        let blanks = 0;
         for (const r of t.rows) {
+          if (expr.columns.some((n) => r[idx[n]!] == null || r[idx[n]!] === "")) blanks++;
           const v = expr.evaluate((n) => r[idx[n]!] ?? null);
-          if (v === null) nulls++;
+          if (typeof v === "string") errors.set(v, (errors.get(v) ?? 0) + 1);
           r.push(v);
         }
         t.columns.push(op.name);
         formulas().push(op.asFormula ? expr.toFormula((n) => `{col:${t.columns[idx[n]!]}}`) : undefined);
-        log.push(`新增计算列「${op.name}」= ${op.expr}${nulls ? `（${nulls} 行因非数值为空）` : ""}`);
+        const notes = [
+          ...(blanks ? [`${blanks} 行引用了空单元格（按 Excel 规则计为 0）`] : []),
+          ...[...errors].map(([e, n]) => `${n} 行结果为 ${e}`),
+        ];
+        log.push(`新增计算列「${op.name}」= ${op.expr}${notes.length ? `（${notes.join("，")}）` : ""}`);
         break;
       }
       case "deleteRows":

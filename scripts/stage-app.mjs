@@ -16,12 +16,17 @@ await writeFile(
   ),
 );
 const skip = (src) => !src.endsWith(".map");
-await cp(new URL("dist/", root), new URL("dist/", out), { recursive: true, filter: (s) => skip(s) && !s.includes("/dist/scripts") });
+await cp(new URL("dist/", root), new URL("dist/", out), { recursive: true, filter: (s) => skip(s) && !/[\\/]dist[\\/]scripts([\\/]|$)/.test(s) });
 await cp(new URL(".output/", root), new URL(".output/", out), { recursive: true, filter: skip });
 // Distributor-preset model settings (see config/README.md). Validated so a typo fails the build.
 const defaults = new URL("config/defaults.json", root);
 try {
   const json = JSON.parse(await readFile(defaults, "utf8"));
+  const { PRESETS } = await import("../agent/lib/model-presets.ts");
+  const ids = new Set(PRESETS.map((p) => p.id));
+  for (const id of [json.activeProvider, ...Object.keys(json.providers ?? {})].filter(Boolean)) {
+    if (!ids.has(id)) throw new Error(`unknown provider "${id}" (valid: ${[...ids].join(", ")})`);
+  }
   await writeFile(new URL("defaults.json", out), JSON.stringify(json, null, 2));
   const id = json.activeProvider ?? "(none)";
   const hasKey = Object.values(json.providers ?? {}).some((p) => p?.apiKey);

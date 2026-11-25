@@ -63,6 +63,19 @@ export default defineTool({
     if (loaded.headerRow > 1) warnings.push(`表头上方的 ${loaded.headerRow - 1} 行（如标题行）未保留`);
     if (loaded.grid.merges.length) warnings.push(`该工作表的 ${loaded.grid.merges.length} 处合并单元格未保留`);
     if (loaded.meta.ext === "xlsm") warnings.push("宏（VBA）不会保留，输出为 .xlsx");
+    // Other sheets keep their formulas/names, which address cells by position. The rebuilt
+    // sheet starts at row 1 with different rows, so those references may now point elsewhere.
+    const target = loaded.grid.name.toLowerCase();
+    const dependents = loaded.wb.sheets
+      .filter((g) => g.referencedSheets.some((r) => r.toLowerCase() === target))
+      .map((g) => g.name);
+    const names = loaded.wb.definedNames.filter((n) => n.ref.toLowerCase().includes(`${target}!`) || n.ref.toLowerCase().includes(`'${target}'!`));
+    if (dependents.length)
+      warnings.push(
+        `工作表「${dependents.join("」「")}」中有公式引用了「${loaded.grid.name}」。该表的行位置已变化，这些公式可能指向错误的单元格，请在 Excel 中核对`,
+      );
+    if (names.length)
+      warnings.push(`命名区域 ${names.map((n) => n.name).join("、")} 指向「${loaded.grid.name}」，行位置变化后可能不再准确`);
 
     const meta = await s.create({
       name: name ? ensureXlsx(name) : derivedName(loaded.meta.name, "修改"),

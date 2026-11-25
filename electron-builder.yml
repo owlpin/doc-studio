@@ -18,7 +18,18 @@ mac:
   target: [dmg, zip]
 win:
   icon: icon.png
-  target: nsis
+  target:
+    - target: nsis
+      arch: [x64] # 32-bit: `npm run dist:win32` (Electron 45 has no ia32 build; uses Electron 43, same Node 24.22)
+nsis:
+  oneClick: false # wizard: choose per-user/all users and install directory
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Doc Studio
+  installerLanguages: [zh_CN]
+  language: "2052"
+  artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
 linux:
   icon: icon.png
   target: AppImage

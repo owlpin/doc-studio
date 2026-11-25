@@ -1,4 +1,5 @@
 import { colLetter } from "./a1";
+import { isExcelError } from "./expr";
 import type { Cell, SheetGrid } from "./read";
 import { columnType, resolveFormula, type Table } from "./table";
 
@@ -106,7 +107,11 @@ function fillTable(ws: Worksheet, table: Table, widths = new Map<string, number>
       table.columns.map((_, c) => {
         const v = r[c] ?? null;
         const f = formulas[c];
-        if (f) return { formula: f.replaceAll("{row}", String(excelRow)), result: v ?? undefined };
+        if (f) {
+          const formula = f.replaceAll("{row}", String(excelRow));
+          // Cached result: Excel errors are stored as error values, not text.
+          return { formula, result: isExcelError(v) ? { error: v } : (v ?? undefined) };
+        }
         if (types[c] === "date" && typeof v === "string") return toDate(v) ?? v;
         return v;
       }),

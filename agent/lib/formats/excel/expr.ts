@@ -1,9 +1,16 @@
 /**
  * Tiny arithmetic expression language for computed columns:
  *   number literals, [列名] references, + - * /, parentheses, unary minus.
- * Evaluates per row (null if any operand isn't numeric) and converts to an
- * Excel formula template by mapping [列名] -> column letter + {row}.
+ * Evaluates per row with Excel's semantics, so the cached value matches what Excel
+ * recalculates from the written formula: blank cells count as 0, numeric text
+ * ("1,200", "45%") is coerced, other text gives #VALUE!, division by zero #DIV/0!,
+ * and errors in referenced cells propagate. Converts to an Excel formula template by
+ * mapping [列名] -> column letter + {row}.
  */
+
+export type ExcelError = "#VALUE!" | "#DIV/0!" | "#N/A" | "#REF!" | "#NAME?" | "#NUM!" | "#NULL!";
+const EXCEL_ERRORS = new Set<string>(["#VALUE!", "#DIV/0!", "#N/A", "#REF!", "#NAME?", "#NUM!", "#NULL!"]);
+export const isExcelError = (v: unknown): v is ExcelError => typeof v === "string" && EXCEL_ERRORS.has(v);
 
 type Node =
   | { k: "num"; v: number }
@@ -13,7 +20,7 @@ type Node =
 
 export type CompiledExpr = {
   columns: string[];
-  evaluate: (get: (column: string) => unknown) => number | null;
+  evaluate: (get: (column: string) => unknown) => number | ExcelError;
   toFormula: (letterOf: (column: string) => string) => string;
 };
 
@@ -64,26 +71,29 @@ export function compileExpr(src: string): CompiledExpr {
     else if (n.k === "bin") (walk(n.a), walk(n.b));
   })(ast);
 
-  function evalNode(n: Node, get: (c: string) => unknown): number | null {
+  function evalNode(n: Node, get: (c: string) => unknown): number | ExcelError {
     switch (n.k) {
       case "num":
         return n.v;
       case "col": {
-        const v = toNumber(get(n.name));
-        return v;
+        const v = get(n.name);
+        if (v === null || v === undefined || v === "") return 0; // Excel: blank cell = 0
+        if (isExcelError(v)) return v;
+        return toNumber(v) ?? "#VALUE!";
       }
       case "neg": {
         const a = evalNode(n.a, get);
-        return a === null ? null : -a;
+        return typeof a === "string" ? a : -a;
       }
       case "bin": {
         const a = evalNode(n.a, get);
+        if (typeof a === "string") return a;
         const b = evalNode(n.b, get);
-        if (a === null || b === null) return null;
+        if (typeof b === "string") return b;
         if (n.op === "+") return a + b;
         if (n.op === "-") return a - b;
         if (n.op === "*") return a * b;
-        return b === 0 ? null : a / b;
+        return b === 0 ? "#DIV/0!" : a / b;
       }
     }
   }
@@ -104,7 +114,8 @@ export function compileExpr(src: string): CompiledExpr {
     columns: [...columns],
     evaluate: (get) => {
       const v = evalNode(ast, get);
-      return v === null || !Number.isFinite(v) ? null : Math.round(v * 1e10) / 1e10;
+      if (typeof v === "string") return v;
+      return Number.isFinite(v) ? Math.round(v * 1e10) / 1e10 : "#NUM!";
     },
     toFormula: (letterOf) => formulaNode(ast, letterOf).replace(/^\((.*)\)$/, "$1"),
   };

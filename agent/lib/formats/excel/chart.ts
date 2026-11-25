@@ -3,7 +3,7 @@ import type { ChartData } from "../../chart-spec";
 import { toNumber } from "./expr";
 import type { Cell } from "./read";
 import { docIdSchema, filterSchema, sheetSchema } from "./schemas";
-import { columnType, compileFilters, queryTable, resolveColumn, type Table } from "./table";
+import { columnType, compileFilters, queryTable, resolveColumn, valueKey, type Table } from "./table";
 
 export const chartSpecSchema = z.object({
   type: z.enum(["bar", "line", "area", "pie", "scatter"]),
@@ -55,8 +55,15 @@ export function buildChart(table: Table, spec: ChartSpec): ChartData {
   const xType = columnType(table.rows, xc);
   const sortMode = spec.sort ?? (xType === "date" || xType === "number" ? "x" : "value-desc");
   const aggs = spec.y.map((y, i) => ({ fn: y.fn, column: y.column, as: `__y${i}` }));
+  // Normalize the category (and series) columns first so 2024 / "2024" or "华东" / "华东 "
+  // form one group; otherwise two groups would share a label and overwrite each other.
+  const sc = spec.seriesBy ? resolveColumn(table, spec.seriesBy) : -1;
+  const normalized: Table = {
+    columns: table.columns,
+    rows: table.rows.map((r) => r.map((v, i) => (i === xc || i === sc ? (valueKey(v) as Cell) : v))),
+  };
   const grouped = queryTable(
-    table,
+    normalized,
     { filters: spec.filters, groupBy: spec.seriesBy ? [spec.x, spec.seriesBy] : [spec.x], aggregates: aggs },
     Number.MAX_SAFE_INTEGER,
   );

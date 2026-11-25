@@ -8,6 +8,7 @@ import { buildChart, chartSpecSchema, chartToTable } from "../lib/formats/excel/
 import type { Cell } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { writeAppendingSheets } from "../lib/formats/excel/write";
+import { stripMarkdownMarker } from "../lib/markdown-text";
 
 const sectionSchema = z.object({
   heading: z.string(),
@@ -60,6 +61,31 @@ export default defineTool({
     md.push(`---`, `*由 Doc Studio 生成于 ${new Date().toLocaleString("zh-CN")}*`);
     const markdown = md.join("\n");
 
+    // Validate the append target and build its sheet BEFORE saving anything, so a bad
+    // appendToDocId fails the call without leaving an orphan report behind.
+    let appendBase: Awaited<ReturnType<typeof s.get>> | undefined;
+    let sheetRows: Cell[][] = [];
+    if (appendToDocId) {
+      appendBase = await s.get(appendToDocId);
+      if (appendBase.format !== "excel" || !["xlsx", "xlsm"].includes(appendBase.ext))
+        throw new Error(`appendToDocId 需要是 .xlsx 工作簿（「${appendBase.name}」是 .${appendBase.ext}）`);
+      sheetRows = [[title], []];
+      if (summary) sheetRows.push([summary], []);
+      sections.forEach((sec, i) => {
+        sheetRows.push([sec.heading]);
+        for (const line of sec.markdown.split("\n")) {
+          const text = stripMarkdownMarker(line);
+          if (text) sheetRows.push([text]);
+        }
+        const chart = charts[i];
+        if (chart) {
+          const t = chartToTable(chart);
+          sheetRows.push([], t.columns, ...t.rows);
+        }
+        sheetRows.push([]);
+      });
+    }
+
     const report = await s.create({
       name: `${title.replace(/[\\/:*?"<>|]/g, "_")}.md`,
       ext: "md",
@@ -70,31 +96,29 @@ export default defineTool({
     });
 
     let workbookDocId: string | undefined;
-    if (appendToDocId) {
-      const base = await s.get(appendToDocId);
-      if (base.format !== "excel" || !["xlsx", "xlsm"].includes(base.ext))
-        throw new Error("appendToDocId 需要是 .xlsx 工作簿");
-      const rows: Cell[][] = [[title], []];
-      if (summary) rows.push([summary], []);
-      sections.forEach((sec, i) => {
-        rows.push([sec.heading]);
-        for (const line of sec.markdown.split("\n")) if (line.trim()) rows.push([line.replace(/^[#>*\-\s]+/, "")]);
-        const chart = charts[i];
-        if (chart) {
-          const t = chartToTable(chart);
-          rows.push([], t.columns, ...t.rows);
-        }
-        rows.push([]);
-      });
+    if (appendBase) {
+      const base = appendBase;
       const wb = await s.create({
         name: derivedName(base.name, "含报告"),
         ext: "xlsx",
-        parentIds: [appendToDocId],
+        parentIds: [base.id],
         tool: "report_generate",
         summary: `追加报告工作表：${title}`,
         write: (out) =>
           writeAppendingSheets(s.filePath(base), out, [
-            { name: "报告", grid: { name: "报告", hidden: false, rows, rowCount: rows.length, colCount: 1, merges: [], formulaCount: 0 } },
+            {
+              name: "报告",
+              grid: {
+                name: "报告",
+                hidden: false,
+                rows: sheetRows,
+                rowCount: sheetRows.length,
+                colCount: Math.max(1, ...sheetRows.map((r) => r.length)),
+                merges: [],
+                formulaCount: 0,
+                referencedSheets: [],
+              },
+            },
           ]),
       });
       workbookDocId = wb.id;

@@ -110,7 +110,7 @@ describe("tools", () => {
       x: "区域",
       y: [{ column: "销量", fn: "sum" }],
     });
-    expect(out.chart.categories[0]).toBe(" 华北 ");
+    expect(out.chart.categories[0]).toBe("华北"); // categories are normalized (trimmed) like filters
     expect(out.chart.series[0].data[0]).toBe(1200);
     expect(model.value).toContain("各区域销量");
 

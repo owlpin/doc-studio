@@ -84,7 +84,9 @@ function createWindow() {
     title: APP_NAME,
     // Window/taskbar icon on Windows & Linux in dev (packaged builds embed it).
     ...(app.isPackaged || process.platform === "darwin" ? {} : { icon: path.join(projectRoot, "resources", "icon.png") }),
-    titleBarStyle: "hiddenInset",
+    // macOS: content under an inset title bar (traffic lights over the header).
+    // Windows/Linux: native frame with min/max/close; menu bar shows on Alt.
+    ...(process.platform === "darwin" ? { titleBarStyle: "hiddenInset" as const } : { autoHideMenuBar: true }),
     webPreferences: {
       preload: path.join(import.meta.dirname, "preload.cjs"),
       contextIsolation: true,

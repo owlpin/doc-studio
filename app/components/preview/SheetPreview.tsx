@@ -41,13 +41,13 @@ const darkTheme: Partial<Theme> = {
   linkColor: "#4F5DFF",
   headerFontStyle: "600 12px",
   baseFontStyle: "13px",
-  fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
+  fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif",
 };
 
 const lightTheme: Partial<Theme> = {
   headerFontStyle: "600 12px",
   baseFontStyle: "13px",
-  fontFamily: "-apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif",
+  fontFamily: "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif",
 };
 
 /** Read-only, virtualized (canvas) preview of one sheet. Handles 100k+ rows. */
