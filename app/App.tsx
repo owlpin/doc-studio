@@ -423,6 +423,7 @@ export function App() {
                   )}
                   <div className="flex items-end gap-2 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
                     <Textarea
+                      data-chat-input
                       value={input}
                       onChange={(e) => setInput(e.target.value)}
                       onKeyDown={onKeyDown}
@@ -474,6 +475,14 @@ export function App() {
                   onOpenDoc={setActiveId}
                   onSelectionChange={setSelection}
                   flash={flash}
+                  onAskAI={(text) => {
+                    setInput(text);
+                    requestAnimationFrame(() => {
+                      const el = document.querySelector<HTMLTextAreaElement>("textarea[data-chat-input]");
+                      el?.focus();
+                      el?.setSelectionRange(text.length, text.length);
+                    });
+                  }}
                 />
               </aside>
             </ResizablePanel>

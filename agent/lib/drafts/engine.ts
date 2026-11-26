@@ -1,6 +1,6 @@
 import { colLetter } from "../formats/excel/a1";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
-import { applyTransforms, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
+import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
 import type { DraftOp } from "./ops";
 
 /**
@@ -255,6 +255,8 @@ export function applyOp(state: DraftState, op: DraftOp): string {
     }
     case "transform":
       return applyTransformOp(s, op.headerRow, op.ops);
+    case "sortRows":
+      return sortRowsOp(s, op.col, op.desc);
   }
 }
 
@@ -363,6 +365,52 @@ function applySheetOp(state: DraftState, op: Extract<DraftOp, { kind: "addSheet"
       return `移动工作表「${op.sheet}」到第 ${to + 1} 位`;
     }
   }
+}
+
+const isBlank = (v: Cell) => v === null || v === "";
+
+/** Excel order: numbers < text < booleans; blanks always last (in both directions). */
+function compareCells(a: Cell, b: Cell): number {
+  const rank = (v: Cell) => (typeof v === "number" ? 0 : typeof v === "string" ? 1 : 2);
+  const ra = rank(a);
+  const rb = rank(b);
+  if (ra !== rb) return ra - rb;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  if (typeof a === "string" && typeof b === "string") return a.localeCompare(b, "zh-Hans-CN", { numeric: true });
+  return Number(a) - Number(b);
+}
+
+function sortRowsOp(s: SheetState, col: number, desc: boolean): string {
+  const h = detectHeaderRow(s);
+  // Data block: from below the header to the last non-empty row (trailing blank rows stay put).
+  let end = s.rows.length;
+  while (end > h + 1 && s.rows[end - 1]!.every(isBlank) && !s.formulas[end - 1]) end--;
+  const idx = Array.from({ length: end - (h + 1) }, (_, i) => h + 1 + i);
+  if (idx.length < 2) return "没有可排序的行";
+  const sorted = [...idx].sort((a, b) => {
+    const va = s.rows[a]![col] ?? null;
+    const vb = s.rows[b]![col] ?? null;
+    if (isBlank(va) || isBlank(vb)) return isBlank(va) === isBlank(vb) ? a - b : isBlank(va) ? 1 : -1;
+    return (desc ? -compareCells(va, vb) : compareCells(va, vb)) || a - b;
+  });
+  const rows = sorted.map((r) => s.rows[r]!);
+  const origins = sorted.map((r) => s.rowOrigin[r] ?? null);
+  const formulas = sorted.map((src, i) => {
+    const f = s.formulas[src];
+    if (!f) return undefined;
+    const dst = h + 1 + i;
+    const out: Record<number, string> = {};
+    for (const [k, text] of Object.entries(f)) out[Number(k)] = translateFormula(text, dst - src, 0);
+    return out;
+  });
+  while (s.formulas.length < end) s.formulas.push(undefined);
+  s.rows.splice(h + 1, idx.length, ...rows);
+  s.rowOrigin.splice(h + 1, idx.length, ...origins);
+  s.formulas.splice(h + 1, idx.length, ...formulas);
+  adopt(s, formulas);
+  recount(s);
+  const name = s.rows[h]?.[col];
+  return `按「${isBlank(name ?? null) ? colLetter(col) + " 列" : String(name)}」${desc ? "降序" : "升序"}排序 ${idx.length} 行`;
 }
 
 function remapKeys(f: Record<number, string>, at: number, delta: number): Record<number, string> | undefined {

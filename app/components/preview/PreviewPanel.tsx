@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { bridge, type DocMeta, type DocPreview, type DraftOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
+import { colLetter } from "./rangeLabel";
 import type { CellEdit, SheetSelection, StructureOp } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -23,6 +24,7 @@ export function PreviewPanel({
   onOpenDoc,
   onSelectionChange,
   flash,
+  onAskAI,
 }: {
   doc: DocMeta | undefined;
   /** A document was selected but isn't in the list yet (just produced by a tool). */
@@ -31,6 +33,8 @@ export function PreviewPanel({
   onOpenDoc: (docId: string) => void;
   onSelectionChange: (sel: PreviewSelection | null) => void;
   flash: (msg: string) => void;
+  /** Put text in the chat box (e.g. "ask AI about this column"). */
+  onAskAI?: (text: string) => void;
 }) {
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [sheet, setSheet] = useState<string | undefined>();
@@ -266,6 +270,13 @@ export function PreviewPanel({
                 onEdit={onEdit}
                 onStructure={onStructure}
                 onSelectionChange={onSheetSelection}
+                onAskColumn={
+                  onAskAI &&
+                  ((c) => {
+                    const header = excel.rows.slice(0, 20).map((r) => r[c]).find((v) => typeof v === "string" && v.trim());
+                    onAskAI(`对「${excel.sheet}」的 ${colLetter(c)} 列${header ? `（${String(header).trim()}）` : ""}：`);
+                  })
+                }
               />
             </Suspense>
           </div>

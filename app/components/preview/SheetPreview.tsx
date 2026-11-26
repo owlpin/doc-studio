@@ -20,7 +20,8 @@ import { cn } from "@/lib/utils";
 export type CellEdit = { r: number; c: number; v: Cell; f?: string };
 export type StructureOp =
   | { kind: "insertRows" | "deleteRows" | "insertCols" | "deleteCols"; at: number; count: number }
-  | { kind: "clearRange"; r0: number; r1: number; c0: number; c1: number };
+  | { kind: "clearRange"; r0: number; r1: number; c0: number; c1: number }
+  | { kind: "sortRows"; col: number; desc: boolean };
 /** 0-based, inclusive, in sheet coordinates. */
 export type SheetSelection = { r0: number; c0: number; r1: number; c1: number };
 
@@ -40,6 +41,8 @@ type Props = {
   onEdit: (cells: CellEdit[], label: string) => void;
   onStructure: (op: StructureOp, label: string) => void;
   onSelectionChange: (sel: SheetSelection | null) => void;
+  /** "Ask AI about this column": c is 0-based. */
+  onAskColumn?: (c: number) => void;
 };
 
 const UNDO_KEY = (bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform)) ? "⌘Z" : "Ctrl+Z";
@@ -248,6 +251,7 @@ export default function SheetPreview({
   onEdit,
   onStructure,
   onSelectionChange,
+  onAskColumn,
 }: Props) {
   const dark = useIsDark();
   const colors = palette(dark, mode);
@@ -488,6 +492,11 @@ export default function SheetPreview({
         return onStructure({ kind: "insertCols", at: s.c1 + 1, count: nc }, `插入 ${nc} 列`);
       case "colDelete":
         return onStructure({ kind: "deleteCols", at: s.c0, count: nc }, nc > 1 ? `删除 ${colLetter(s.c0)}-${colLetter(s.c1)} 列` : `删除 ${colLetter(s.c0)} 列`);
+      case "sortAsc":
+      case "sortDesc":
+        return onStructure({ kind: "sortRows", col: s.c0, desc: action === "sortDesc" }, `按 ${colLetter(s.c0)} 列${action === "sortDesc" ? "降序" : "升序"}排序`);
+      case "askAI":
+        return onAskColumn?.(s.c0);
       case "clear": {
         const rr = menu.r === null ? { r0: 0, r1: Math.max(0, rowCount - 1) } : s;
         return onStructure({ kind: "clearRange", r0: rr.r0, r1: rr.r1, c0: s.c0, c1: s.c1 }, `清除 ${rangeLabel({ ...s, ...rr })}`);
@@ -597,6 +606,15 @@ export default function SheetPreview({
                 ]
               : []
             )
+              .concat(
+                menu.r === null && menu.c !== null
+                  ? [
+                      ["sortAsc", "升序排序"],
+                      ["sortDesc", "降序排序"],
+                      ...(onAskColumn ? [["askAI", "让 AI 处理这一列…"]] : []),
+                    ]
+                  : [],
+              )
               .concat(menu.c !== null ? [["-", ""], ["colLeft", "在左侧插入列"], ["colRight", "在右侧插入列"], ["colDelete", "删除列"]] : [])
               .concat([["-", ""], ["clear", "清除内容"]])
               .filter(([k], i, arr) => !(k === "-" && (i === 0 || arr[i - 1]![0] === "-")))

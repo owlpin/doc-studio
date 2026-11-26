@@ -28,6 +28,11 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("deleteRows"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
   z.object({ kind: z.literal("insertCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
   z.object({ kind: z.literal("deleteCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
+  /**
+   * Sort the data rows below the header by one column (stable; blanks last). The header row is
+   * detected at apply time; rows above it (titles) stay in place and formulas move with rows.
+   */
+  z.object({ kind: z.literal("sortRows"), sheet: z.string(), col: z.number().int().min(0), desc: z.boolean().default(false) }),
   // Sheet management. `sheet` is the sheet acted on (for addSheet: the new sheet's name).
   z.object({ kind: z.literal("addSheet"), sheet: z.string(), at: z.number().int().min(0).optional() }),
   z.object({ kind: z.literal("renameSheet"), sheet: z.string(), name: z.string() }),

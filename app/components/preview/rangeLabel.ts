@@ -1,6 +1,6 @@
 import type { SheetSelection } from "./SheetPreview";
 
-function colLetter(i: number) {
+export function colLetter(i: number) {
   let n = i + 1;
   let s = "";
   while (n > 0) {

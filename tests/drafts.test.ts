@@ -112,6 +112,26 @@ describe("engine", () => {
     expect(c.sheets[0]!.rows[3]).toBe(a.sheets[0]!.rows[3]);
   });
 
+  it("sortRows sorts below the header, keeps titles and blanks, moves formulas", () => {
+    const g = {
+      definedNames: [],
+      sheets: [{
+        name: "S", hidden: false, merges: [], formulaCount: 3, referencedSheets: [], rowCount: 7, colCount: 3,
+        rows: [["标题", null, null], ["名", "数", "倍"], ["b", 2, 4], ["a", null, null], ["c", 10, 20], ["d", 1, 2], [null, null, null]],
+        formulas: [undefined, undefined, { 2: "B3*2" }, undefined, { 2: "B5*2" }, { 2: "B6*2" }],
+      }],
+    };
+    const st = cloneState(initialState(g as any));
+    applyOps(st, [{ kind: "sortRows", sheet: "S", col: 1, desc: false }]);
+    const out = st.sheets[0]!;
+    expect(out.rows.map((r) => r[0])).toEqual(["标题", "名", "d", "b", "c", "a", null]);
+    expect(out.formulas.slice(2, 6)).toEqual([{ 2: "B3*2" }, { 2: "B4*2" }, { 2: "B5*2" }, undefined]);
+    expect(out.rowOrigin).toEqual([0, 1, 5, 2, 4, 3, 6]);
+    applyOps(st, [{ kind: "sortRows", sheet: "S", col: 0, desc: true }]);
+    expect(st.sheets[0]!.rows.map((r) => r[0])).toEqual(["标题", "名", "d", "c", "b", "a", null]);
+    expect(g.sheets[0]!.rows[2]![0]).toBe("b"); // source untouched
+  });
+
   it("inserting rows shifts formulas and marks the new row", () => {
     const base = initialState(wb as any);
     const s = cloneState(base);
