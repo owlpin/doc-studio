@@ -31,7 +31,7 @@ export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onNe
   }, [docs]);
 
   return (
-    <aside className="flex w-60 shrink-0 flex-col border-r bg-muted/20">
+    <aside className="flex min-w-0 flex-1 flex-col bg-muted/20">
       <div className="flex h-11 items-center justify-between px-3">
         <span className="text-xs font-medium tracking-wide text-muted-foreground">文档</span>
         <div className="flex items-center gap-0.5">

@@ -116,6 +116,8 @@ export function App() {
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "doc-studio-main",
+    // Documents | chat | preview (the layout saved before the document list was resizable is ignored).
+    panelIds: ["docs", "chat", "preview"],
     storage: localStorage,
   });
   const layout = { defaultLayout, onLayoutChanged };
@@ -334,26 +336,39 @@ export function App() {
           </div>
         </header>
 
-        <div className="flex min-h-0 flex-1">
-          <DocumentPanel
-            docs={docs}
-            drafts={drafts}
-            activeId={activeId}
-            onSelect={setActiveId}
-            onImport={() => void importDialog()}
-            onNew={setNewKind}
-            onRemove={(d) => void removeDoc(d)}
-            onOpenExternal={actions.openExternal}
-            onSettings={() => setSettingsOpen(true)}
-          />
+        {/* Documents | chat | preview, split by draggable dividers (layout remembered across launches) */}
+        <ResizablePanelGroup
+          orientation="horizontal"
+          id="doc-studio-main"
+          className="min-h-0 flex-1"
+          {...layout}
+        >
+            {/* Keeps its pixel width when the window is resized. */}
+            <ResizablePanel
+              id="docs"
+              defaultSize="240px"
+              minSize="180px"
+              maxSize="480px"
+              groupResizeBehavior="preserve-pixel-size"
+              className="flex min-w-0"
+            >
+              <DocumentPanel
+                docs={docs}
+                drafts={drafts}
+                activeId={activeId}
+                onSelect={setActiveId}
+                onImport={() => void importDialog()}
+                onNew={setNewKind}
+                onRemove={(d) => void removeDoc(d)}
+                onOpenExternal={actions.openExternal}
+                onSettings={() => setSettingsOpen(true)}
+              />
+            </ResizablePanel>
 
-          {/* Chat | preview, split by a draggable divider (layout remembered across launches) */}
-          <ResizablePanelGroup
-            orientation="horizontal"
-            id="doc-studio-main"
-            className="min-w-0 flex-1"
-            {...layout}
-          >
+            <ResizableHandle
+              className="transition-colors hover:bg-primary/40 data-[separator=active]:bg-primary/60"
+            />
+
             <ResizablePanel id="chat" minSize={320} className="flex min-w-0">
               <section className="flex min-w-0 flex-1 flex-col">
                 <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
@@ -553,8 +568,7 @@ export function App() {
                 />
               </aside>
             </ResizablePanel>
-          </ResizablePanelGroup>
-        </div>
+        </ResizablePanelGroup>
 
         {dragging && (
           <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
