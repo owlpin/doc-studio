@@ -612,10 +612,15 @@ describe("draft service + writer", () => {
 
     const f = await run(lookupTool, { docId: orders, sheet: "订单", key: "客户", from: { sheet: "客户" }, columns: ["城市"], asFormula: true });
     expect(f.formula).toBe(true);
+    // " 李四 " (padded) matches 李四 for the tool but not for MATCH: that row gets a value.
+    expect(f.valueOnly).toBe(1);
+    expect(lookupTool.toModelOutput(f).value).toMatch(/1 行.*数值/);
     await service.accept(orders);
     const p = await service.preview(orders, "订单");
     expect(p.rows[1]![5]).toBe("上海");
     expect(p.formulas).toContainEqual([1, 5, 'IFERROR(INDEX(客户!$B:$B,MATCH(B2,客户!$A:$A,0)),"")']);
+    expect(p.rows[2]![5]).toBe("北京");
+    expect(p.formulas.some(([r, c]) => r === 2 && c === 5)).toBe(false);
     const ws = (await openSaved((await service.commit(orders)).meta.id)).getWorksheet("订单")!;
     expect((ws.getCell("F2").value as any).formula).toBe('IFERROR(INDEX(客户!$B:$B,MATCH(B2,客户!$A:$A,0)),"")');
     expect(ws.getCell("D2").value).toBe("138");

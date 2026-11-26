@@ -45,11 +45,17 @@ export default defineTool({
 
     // Source index: first row per key; remember duplicates.
     const index = new Map<string, Cell[]>();
+    // What Excel's MATCH(key, col, 0) finds: first row equal ignoring case only (no trimming,
+    // numbers and text never equal). Formulas are written only where it finds the same row.
+    const matchKey = (v: Cell) => `${typeof v}:${String(v).toLowerCase()}`;
+    const excelIndex = new Map<string, Cell[]>();
     const dupes = new Set<string>();
     for (const row of source.table.rows) {
-      const k = norm(row[sk] ?? null);
+      const raw = row[sk] ?? null;
+      const k = norm(raw);
       if (!k) continue;
-      if (index.has(k)) dupes.add(String(row[sk]).trim());
+      if (!excelIndex.has(matchKey(raw))) excelIndex.set(matchKey(raw), row);
+      if (index.has(k)) dupes.add(String(raw).trim());
       else index.set(k, row);
     }
 
@@ -70,6 +76,7 @@ export default defineTool({
     const srcSheet = quoteSheet(source.grid.name);
     const srcCol = (c: number) => `${srcSheet}!$${colLetter(c)}:$${colLetter(c)}`;
     let matched = 0;
+    let valueOnly = 0;
     const missing: string[] = [];
     let missingCount = 0;
     rowsAt.forEach((r) => {
@@ -80,11 +87,13 @@ export default defineTool({
         missingCount++;
         if (missing.length < SAMPLE) missing.push(`第 ${r + 1} 行：${String(keyVal)}`);
       }
+      // MATCH treats * ? ~ in text as wildcards, so such keys get values too.
+      const exact =
+        formula && (!hit || (excelIndex.get(matchKey(keyVal)) === hit && !(typeof keyVal === "string" && /[*?~]/.test(keyVal))));
+      if (formula && hit && !exact) valueOnly++;
       picks.forEach((sc, i) => {
         const v = hit ? (hit[sc] ?? null) : null;
-        const f = formula
-          ? `IFERROR(INDEX(${srcCol(sc)},MATCH(${colLetter(tk)}${r + 1},${srcCol(sk)},0)),"")`
-          : undefined;
+        const f = exact ? `IFERROR(INDEX(${srcCol(sc)},MATCH(${colLetter(tk)}${r + 1},${srcCol(sk)},0)),"")` : undefined;
         if (v !== null || f) cells.push(f ? { r, c: start + i, v, f } : { r, c: start + i, v });
       });
     });
@@ -113,6 +122,7 @@ export default defineTool({
       duplicateCount: dupes.size,
       source: `${sameDoc ? "" : `${source.meta.name} / `}${source.grid.name}`,
       formula,
+      valueOnly,
     };
   },
   toModelOutput(out) {
@@ -122,6 +132,9 @@ export default defineTool({
         draftOutcome(out),
         `从「${out.source}」匹配到 ${out.matched}/${out.rows} 行，新增列：${out.newColumns.join("、")}${out.formula ? "（INDEX/MATCH 公式）" : ""}。`,
         ...(out.missingCount ? [`找不到 ${out.missingCount} 行${out.missingCount > out.missing.length ? `（列出前 ${out.missing.length} 个）` : ""}：`, ...out.missing.map((m) => `- ${m}`)] : []),
+        ...(out.valueOnly
+          ? [`其中 ${out.valueOnly} 行的键与源表只在空格、数字/文本或通配符上有差别，Excel 的 MATCH 找不到，这些行写入的是数值而不是公式。`]
+          : []),
         ...(out.duplicateCount ? [`源表中有 ${out.duplicateCount} 个重复的键，已取第一条：${out.duplicateKeys.join("、")}`] : []),
       ].join("\n"),
     };
