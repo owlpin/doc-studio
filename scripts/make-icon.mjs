@@ -1,4 +1,4 @@
-// Builds the app icon from resources/icon-source.jpg (any square image):
+// Builds the app icon from resources/icon-source.png (any square image):
 //   resources/icon.png  1024² macOS-style rounded square with transparent margin (electron-builder: mac/win/linux)
 //   resources/icon.icns via iconutil (macOS only)
 // Usage: node scripts/make-icon.mjs [source]
@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import sharp from "sharp";
 
-const src = process.argv[2] ?? "resources/icon-source.jpg";
+const src = process.argv[2] ?? "resources/icon-source.png";
 const SIZE = 1024;
 const BODY = 824; // Apple icon grid: 824² body centered on a 1024² canvas
 const RADIUS = 185;
