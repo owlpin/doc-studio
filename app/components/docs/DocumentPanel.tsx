@@ -5,7 +5,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
-import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
 import { docIcon } from "./docIcon";
 
 type Props = {
@@ -105,7 +104,6 @@ function DocRow({
   onOpenExternal: (docId: string) => void;
 }) {
   const { Icon, color } = docIcon(doc.format);
-  const clientApp = useClientApp(doc);
   const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
   return (
     <div
@@ -135,18 +133,6 @@ function DocRow({
         </div>
         {summary && <div className="line-clamp-1 text-[11px] text-muted-foreground">{summary}</div>}
       </div>
-      <button
-        type="button"
-        aria-label="在客户端中打开"
-        title={`${clientAppLabel(clientApp)} · 也可双击文档`}
-        onClick={(e) => {
-          e.stopPropagation();
-          onOpenExternal(doc.id);
-        }}
-        className="invisible shrink-0 rounded p-0.5 text-muted-foreground group-hover:visible hover:text-foreground"
-      >
-        <ClientAppIcon app={clientApp} className="size-3.5" />
-      </button>
       <button
         type="button"
         aria-label="从工作区移除"
