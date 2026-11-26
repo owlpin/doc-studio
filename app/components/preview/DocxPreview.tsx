@@ -28,12 +28,14 @@ const ALIGN = { left: "text-left", center: "text-center", right: "text-right", j
 export type DocxPreviewProps = {
   blocks: WordBlock[];
   images: Record<string, string>;
-  /** Extra decoration per top-level block (review highlights), and content rendered before it. */
-  decorate?: (b: WordBlock) => { className?: string; before?: ReactNode; content?: ReactNode; after?: ReactNode } | undefined;
+  /** Review highlights: classes for a block, content replacing its rendering (`body` is the default), nodes around it. */
+  decorate?: (b: WordBlock, body: ReactNode) => { className?: string; before?: ReactNode; content?: ReactNode; after?: ReactNode } | undefined;
+  /** Rendered before the first block (e.g. blocks deleted from the top). */
+  header?: ReactNode;
 };
 
 /** A read-only, Word-like rendering of the block model. */
-export default function DocxPreview({ blocks, images, decorate }: DocxPreviewProps) {
+export default function DocxPreview({ blocks, images, decorate, header }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-muted/40 px-4 py-6">
@@ -41,15 +43,17 @@ export default function DocxPreview({ blocks, images, decorate }: DocxPreviewPro
         className="mx-auto max-w-[760px] rounded-sm bg-background px-14 py-12 text-[15px] leading-7 text-foreground shadow-sm ring-1 ring-border/60 select-text"
         data-word-doc
       >
+        {header}
         {blocks.length === 0 && <p className="text-muted-foreground">（空文档）</p>}
         {blocks.map((b) => {
           if (b.type === "opaque" && b.hidden) return null;
-          const d = decorate?.(b);
+          const body = <BlockView block={b} images={images} numbers={numbers} />;
+          const d = decorate?.(b, body);
           return (
             <Fragment key={b.id}>
               {d?.before}
               <div data-block-id={b.id} className={cn("relative rounded-sm", d?.className)}>
-                {d?.content ?? <BlockView block={b} images={images} numbers={numbers} />}
+                {d?.content ?? body}
               </div>
               {d?.after}
             </Fragment>
@@ -72,9 +76,20 @@ export function BlockView({ block: b, images, numbers }: { block: WordBlock; ima
   return <ParaView para={b} images={images} marker={b.list ? (numbers?.get(b.id) ?? "•") : undefined} />;
 }
 
-export function ParaView({ para: p, images, marker }: { para: Para; images: Record<string, string>; marker?: string }) {
+export function ParaView({
+  para: p,
+  images,
+  marker,
+  children,
+}: {
+  para: Para;
+  images: Record<string, string>;
+  marker?: string;
+  /** Replaces the paragraph's runs (e.g. an inline diff). */
+  children?: ReactNode;
+}) {
   const empty = p.runs.length === 0;
-  const body = empty ? <br /> : p.runs.map((r, i) => <RunView key={i} run={r} images={images} />);
+  const body = children ?? (empty ? <br /> : p.runs.map((r, i) => <RunView key={i} run={r} images={images} />));
   const cls = cn(ROLE_CLASS[p.role], p.align && ALIGN[p.align], "whitespace-pre-wrap break-words");
   if (p.list)
     return (

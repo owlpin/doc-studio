@@ -14,7 +14,8 @@ export default defineTool({
     "处理任何 Word 文档前都必须先调用它。",
   inputSchema: z.object({ docId: docIdSchema }),
   async execute({ docId }) {
-    const { meta, doc } = await loadWordDoc(docId);
+    const { meta, doc, draft } = await loadWordDoc(docId);
+    const entries = draft.draft?.entries ?? [];
     const numbers = listNumbers(doc.blocks);
     const lines = doc.blocks.filter((b) => !(b.type === "opaque" && b.hidden)).map((b) => formatBlock(b, numbers, 2000));
     const total = lines.reduce((n, l) => n + l.length, 0);
@@ -22,6 +23,9 @@ export default defineTool({
       docId,
       name: meta.name,
       stats: docStats(doc),
+      draft: entries.length
+        ? { changes: entries.length, pending: draft.pending.length, labels: entries.slice(-5).map((e) => e.label) }
+        : null,
       firstId: doc.blocks[0]?.id ?? null,
       lastId: doc.blocks.at(-1)?.id ?? null,
       outline: outline(doc.blocks),
@@ -33,6 +37,10 @@ export default defineTool({
     const parts = [
       `Word 文档 ${out.name}（${out.docId}）：约 ${s.words} 字，${s.paragraphs} 个段落，${s.tables} 个表格，${s.images} 张图片；块 id 从 ${out.firstId ?? "-"} 到 ${out.lastId ?? "-"}。`,
     ];
+    if (out.draft)
+      parts.push(
+        `该文档有未保存的草稿：${out.draft.changes} 项修改（${out.draft.pending} 项待用户确认；最近：${out.draft.labels.join("、")}）。以下内容已包含草稿修改。`,
+      );
     if (s.revisions) parts.push("注意：文档含有修订记录（按接受修订后的文字显示）；改写这些段落会去掉其中的修订标记。");
     if (s.locked) parts.push(`注意：有 ${s.locked} 个段落属于目录等域，只读。`);
     if (out.outline.length) {

@@ -263,3 +263,157 @@ describe("word read tools", async () => {
     await expect(run(inspect, { docId: xid })).rejects.toThrow(/不是 Word 文档/);
   });
 });
+
+describe("word draft engine", async () => {
+  const { applyWordOps, diffBlocks, rewritePara } = await import("../agent/lib/drafts/word-engine");
+  const { parseInlineMarkup } = await import("../agent/lib/formats/word/text");
+  const fresh = async () => structuredClone((await readDocx(sample)).blocks);
+  const runsOf = (b: Block | undefined) => p(b).runs.map((r) => ("t" in r ? [r.t, r.m] : "inline" in r ? r.inline : "marker"));
+
+  it("parses inline markup with toggles, escapes and placeholders", () => {
+    const u = parseInlineMarkup("a**b*c***d \\* 5 * 3 ⟦图1⟧↵");
+    expect(u.map((x) => x.s).join("")).toBe("abcd * 5 * 3 ⟦图1⟧\n");
+    expect(u.filter((x) => x.bold).map((x) => x.s).join("")).toBe("bc");
+    expect(u.filter((x) => x.italic).map((x) => x.s).join("")).toBe("c");
+    expect(u.find((x) => x.inline)?.s).toBe("⟦图1⟧");
+  });
+
+  it("rewrite keeps formatting of surviving text, links and objects", async () => {
+    const blocks = await fresh();
+    const out = rewritePara(p(blocks[2]), parseInlineMarkup("本季度总收入**增长 25%**，请详见官网⟦脚注1⟧！"));
+    expect(paraText(out)).toBe("本季度总收入增长 25%，请详见官网⟦脚注1⟧！");
+    expect(out.runs.find((r) => "t" in r && r.t === "增长 25%")).toMatchObject({ m: { bold: true, color: "FF0000" } });
+    expect(out.runs.find((r) => "t" in r && r.t === "官网")).toHaveProperty("link");
+    expect(out.runs.find((r) => "t" in r && r.t.includes("请详见"))).not.toHaveProperty("link");
+    // Dropping the bold markup un-bolds; the colour stays.
+    const plain = rewritePara(p(blocks[2]), parseInlineMarkup("本季度收入增长 20%，详见官网⟦脚注1⟧。"));
+    expect(plain.runs.find((r) => "t" in r && r.t.startsWith("增长"))).toMatchObject({ m: { bold: false, color: "FF0000" }, set: { bold: false } });
+    expect(() => rewritePara(p(blocks[2]), parseInlineMarkup("没有脚注了"))).toThrow(/漏掉了 ⟦脚注1⟧/);
+    expect(() => rewritePara(p(blocks[2]), parseInlineMarkup("⟦图9⟧"))).toThrow(/没有 ⟦图9⟧/);
+    expect(paraText(rewritePara(p(blocks[2]), parseInlineMarkup("没有脚注了"), true))).toBe("没有脚注了");
+    // Bookmarks survive a rewrite of the heading.
+    expect(runsOf(rewritePara(p(blocks[1]), parseInlineMarkup("一、总体概述")))).toEqual(["marker", ["一、总体概述", {}], "marker"]);
+  });
+
+  it("applies structural ops and diffs the result", async () => {
+    const before = await fresh();
+    const state = [...before];
+    const logs = applyWordOps(state, [
+      { kind: "insert", after: "b6", markdown: "3. 华北下滑\n\n## 三、展望\n- 扩大**华北**\n| 指标 | 目标 |\n|---|---|\n| 收入 | 200 |", prefix: "nx_" },
+      { kind: "delete", ids: ["b9"] },
+      { kind: "move", ids: ["b8"], after: "b0" },
+      { kind: "replace", ids: ["b5", "b7"], find: "华东", replace: "东部" },
+      { kind: "style", ids: ["b4"], role: "h2", align: "center" },
+      { kind: "format", ids: ["b2"], find: "官网", marks: { highlight: "yellow" } },
+      { kind: "cell", id: "b7", r: 1, c: 1, text: "130" },
+      { kind: "addRows", id: "b7", at: 2, rows: [["华南", "90"]], prefix: "r1_" },
+    ]);
+    expect(logs).toHaveLength(8);
+    const ids = state.map((b) => b.id);
+    expect(ids).toEqual(["b0", "b8", "b1", "b2", "b3", "b4", "b5", "b6", "nx_0", "nx_1", "nx_2", "nx_3", "b7"]);
+    expect(p(state[8])).toMatchObject({ list: { ordered: true, level: 0, numId: "1" } }); // continues the list
+    expect(p(state[9]).role).toBe("h2");
+    expect(p(state[10]).runs.map((r) => ("t" in r ? [r.t, !!r.m.bold] : null))).toEqual([["扩大", false], ["华北", true]]);
+    expect((state[11] as TableBlock).rows.map((r) => r.cells.map((c) => paraText(c.paras[0]!)))).toEqual([["指标", "目标"], ["收入", "200"]]);
+    expect((state[11] as TableBlock).rows[0]!.cells[0]!.paras[0]!.runs[0]).toMatchObject({ m: { bold: true } });
+    expect(paraText(p(state[6]))).toBe("东部增长最快");
+    expect(p(state[5])).toMatchObject({ role: "h2", align: "center", propsChanged: true });
+    expect(p(state[3]).runs.find((r) => "t" in r && r.t === "官网")).toMatchObject({ m: { underline: true, highlight: "yellow" } });
+    const table = state[12] as TableBlock;
+    expect(table.rows.map((r) => r.cells.map((c) => paraText(c.paras[0]!)))).toEqual([["区域", "收入"], ["东部", "130"], ["华南", "90"]]);
+    expect(before[2]).toEqual((await readDocx(sample)).blocks[2]); // copy-on-write: input untouched
+
+    const d = diffBlocks(before, state);
+    expect(d.inserted).toEqual(["nx_0", "nx_1", "nx_2", "nx_3"]);
+    expect(d.deleted.map((x) => [x.after, x.block.id])).toEqual([["b7", "b9"]]);
+    expect(d.moved).toEqual(["b8"]);
+    expect(d.changed.map((c) => [c.id, c.textChanged])).toEqual([["b2", false], ["b4", false], ["b5", true], ["b7", true]]);
+  });
+
+  it("refuses edits that can't apply", async () => {
+    const state = await fresh();
+    expect(() => applyWordOps(state, [{ kind: "rewrite", id: "b7", text: "x" }])).toThrow(/表格/);
+    expect(() => applyWordOps(state, [{ kind: "rewrite", id: "zz", text: "x" }])).toThrow(/找不到块 zz/);
+    expect(() => applyWordOps(state, [{ kind: "replace", ids: ["b2"], find: "不存在", replace: "x" }])).toThrow(/没有找到/);
+    expect(() => applyWordOps(state, [{ kind: "insert", markdown: "看 ⟦图1⟧", prefix: "q_" }])).toThrow(/占位符/);
+    expect(() => applyWordOps(state, [{ kind: "deleteRows", id: "b7", rows: [0, 1] }])).toThrow(/所有行/);
+  });
+});
+
+describe("word drafts and edit tools", async () => {
+  const { DocumentStore } = await import("../agent/lib/document-store");
+  const { wordDrafts } = await import("../agent/lib/word-context");
+  const editTool = (await import("../agent/tools/word_edit")).default as any;
+  const formatTool = (await import("../agent/tools/word_format")).default as any;
+  const saveTool = (await import("../agent/tools/word_save_version")).default as any;
+  const readTool = (await import("../agent/tools/word_read")).default as any;
+  const ctx = { abortSignal: new AbortController().signal } as any;
+  const run = async (tool: any, input: unknown) => {
+    const out = await tool.execute(tool.inputSchema.parse(input), ctx);
+    return { out, text: (tool.toModelOutput?.(out)?.value as string) ?? "" };
+  };
+  const fs = await import("node:fs/promises");
+
+  it("edits go to review; one change can be rejected; saving writes a new docx", async () => {
+    const s = new DocumentStore();
+    const docId = (await s.importFile(sample)).id;
+    const original = await fs.readFile(s.filePath(await s.get(docId)));
+
+    const { out, text } = await run(editTool, {
+      docId,
+      label: "润色概述",
+      edits: [
+        { action: "rewrite", id: "b2", text: "本季度收入**大幅增长 20%**，详见官网⟦脚注1⟧。" },
+        { action: "insert", after: "b2", markdown: "收入结构持续优化。" },
+        { action: "replace", find: "华东", replace: "东部" },
+      ],
+    });
+    expect(out.status).toBe("pending");
+    expect(out.changes).toMatchObject({ rewritten: 3, inserted: 1 });
+    expect(text).toContain("等待用户接受或拒绝");
+    expect(out.newIds).toHaveLength(1);
+    // Reads see the pending change.
+    expect((await run(readTool, { docId, from: "b2", to: "b2" })).text).toContain("大幅增长");
+
+    const preview = await wordDrafts().preview(docId);
+    expect(preview.draft.mode).toBe("review");
+    expect(preview.diff!.inserted).toEqual(out.newIds);
+    expect(JSON.stringify(preview.blocks)).not.toContain("<w:");
+
+    // Reject only the table change: the rest stays pending.
+    await wordDrafts().reject(docId, undefined, "b7");
+    let m = await wordDrafts().load(docId);
+    expect(m.pending[0]!.ops.find((o) => o.kind === "replace")).toMatchObject({ ids: ["b5"] });
+    await wordDrafts().reject(docId, undefined, out.newIds[0]);
+    m = await wordDrafts().load(docId);
+    expect(m.pending[0]!.ops.map((o) => o.kind)).toEqual(["rewrite", "replace"]);
+    await expect(wordDrafts().commit(docId)).rejects.toThrow(/待确认/);
+    await wordDrafts().accept(docId);
+
+    // Formatting-only changes apply directly.
+    const fmt = await run(formatTool, { docId, role: "h1", paragraph: { role: "h2" } });
+    expect(fmt.out.status).toBe("applied");
+    await wordDrafts().undo(docId);
+    expect((await wordDrafts().load(docId)).current.filter((b) => b.type === "p" && b.role === "h2")).toHaveLength(0);
+    await wordDrafts().redo(docId);
+
+    const saved = await run(saveTool, { docId });
+    expect(saved.out.name).toBe("报告（编辑）.docx");
+    expect(await wordDrafts().drafts.read(docId)).toBeNull();
+    expect((await fs.readFile(s.filePath(await s.get(docId)))).equals(original)).toBe(true);
+    const doc = await readDocx(s.filePath(await s.get(saved.out.newDocId)));
+    expect(paraText(p(doc.blocks[2]))).toBe("本季度收入大幅增长 20%，详见官网⟦脚注1⟧。");
+    expect(paraText(p(doc.blocks[5]))).toBe("东部增长最快");
+    expect(doc.blocks.filter((b) => b.type === "p" && b.role === "h2")).toHaveLength(2);
+    expect((doc.blocks[7] as TableBlock).rows[1]!.cells[0]!.paras.map((x) => paraText(x))).toEqual(["华东"]);
+  });
+
+  it("rejecting a whole entry drops later entries that depended on it", async () => {
+    const docId = (await new DocumentStore().importFile(sample)).id;
+    const first = await run(editTool, { docId, edits: [{ action: "insert", after: "b2", markdown: "新段落" }] });
+    await run(editTool, { docId, edits: [{ action: "rewrite", id: first.out.newIds[0], text: "改过的新段落" }] });
+    const { dropped } = await wordDrafts().reject(docId, first.out.entryId);
+    expect(dropped).toHaveLength(1);
+    expect(await wordDrafts().drafts.read(docId)).toBeNull();
+  });
+});

@@ -1,6 +1,6 @@
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { DraftFile } from "./ops";
+import type { DraftFile, DraftOp } from "./ops";
 
 const ID_PATTERN = /^d_[a-z0-9]{6,32}$/;
 const LOCK_STALE_MS = 15_000;
@@ -10,7 +10,7 @@ const LOCK_TIMEOUT_MS = 10_000;
  * Drafts live at `<workspace>/drafts/<docId>.json`. Both the Electron main process (manual
  * edits) and the eve server (agent tools) write them, so updates take a directory lock.
  */
-export class DraftStore {
+export class DraftStore<Op = DraftOp> {
   readonly dir: string;
 
   constructor(workspaceRoot: string) {
@@ -22,9 +22,9 @@ export class DraftStore {
     return path.join(this.dir, `${docId}.json`);
   }
 
-  async read(docId: string): Promise<DraftFile | null> {
+  async read(docId: string): Promise<DraftFile<Op> | null> {
     try {
-      return JSON.parse(await readFile(this.file(docId), "utf8")) as DraftFile;
+      return JSON.parse(await readFile(this.file(docId), "utf8")) as DraftFile<Op>;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
@@ -32,9 +32,9 @@ export class DraftStore {
   }
 
   /** Read-modify-write under the lock. An emptied draft (no entries, nothing to redo) is deleted. */
-  async update<T>(docId: string, fn: (draft: DraftFile) => T | Promise<T>): Promise<T> {
+  async update<T>(docId: string, fn: (draft: DraftFile<Op>) => T | Promise<T>): Promise<T> {
     return this.withLock(docId, async () => {
-      const draft = (await this.read(docId)) ?? { baseDocId: docId, version: 0, entries: [], redo: [] };
+      const draft: DraftFile<Op> = (await this.read(docId)) ?? { baseDocId: docId, version: 0, entries: [], redo: [] };
       const result = await fn(draft);
       draft.version++;
       const file = this.file(docId);

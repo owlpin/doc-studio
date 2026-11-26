@@ -150,22 +150,23 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
 
 export type DraftOp = z.infer<typeof draftOpSchema>;
 
-export type DraftEntry = {
+export type DraftEntry<Op = DraftOp> = {
   id: string;
   author: "user" | "agent";
   /** Short human label, e.g. "编辑 B5" or "去重、去空格". */
   label: string;
-  ops: DraftOp[];
+  ops: Op[];
   /** pending = proposed by the agent, waiting for the user to accept or reject. */
   status: "applied" | "pending";
   at: string;
 };
 
-export type DraftFile = {
+/** One document's working copy. `Op` is the format's operation type (Excel by default). */
+export type DraftFile<Op = DraftOp> = {
   baseDocId: string;
   /** Bumped on every change (cache key). */
   version: number;
-  entries: DraftEntry[];
+  entries: DraftEntry<Op>[];
   /** Undone entries, most recent last. Cleared by any new change. */
-  redo: DraftEntry[];
+  redo: DraftEntry<Op>[];
 };

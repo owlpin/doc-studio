@@ -60,7 +60,9 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   ipcMain.handle("drafts:undo", (_e, docId: string) => drafts.call("undo", docId));
   ipcMain.handle("drafts:redo", (_e, docId: string) => drafts.call("redo", docId));
   ipcMain.handle("drafts:accept", (_e, docId: string) => drafts.call("accept", docId));
-  ipcMain.handle("drafts:reject", (_e, docId: string, entryId?: string) => drafts.call("reject", docId, entryId));
+  ipcMain.handle("drafts:reject", (_e, docId: string, entryId?: string, blockId?: string) =>
+    drafts.call("reject", docId, entryId ?? undefined, blockId ? String(blockId) : undefined),
+  );
   ipcMain.handle("drafts:discard", (_e, docId: string) => drafts.call("discard", docId));
   ipcMain.handle("drafts:commit", (_e, docId: string, name?: string) => drafts.call("commit", docId, name));
   ipcMain.handle("drafts:summary", () => drafts.call("summary"));

@@ -10,9 +10,10 @@ import { colLetter } from "./rangeLabel";
 import type { CellEdit, SheetSelection, StructureOp } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
-const DocxPreview = lazy(() => import("./DocxPreview"));
+const WordReview = lazy(() => import("./WordReview"));
 
 type ExcelPreview = Extract<DocPreview, { kind: "excel" }>;
+type WordPreview = Extract<DocPreview, { kind: "word" }>;
 export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection };
 
 const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
@@ -79,7 +80,10 @@ export function PreviewPanel({
   useEffect(() => bridge?.drafts.onChanged((id) => id === docId && void load()), [docId, load]);
 
   const excel = preview?.kind === "excel" && preview.docId === doc?.id ? preview : null;
-  const mode = excel?.draft.mode ?? "clean";
+  const word = preview?.kind === "word" && preview.docId === doc?.id ? preview : null;
+  /** The preview of a document edited through a draft. */
+  const drafted = excel ?? word;
+  const mode = drafted?.draft.mode ?? "clean";
   const sheetName = excel?.sheet;
 
   useEffect(() => onSelectionChange(null), [doc?.id, sheetName, onSelectionChange]);
@@ -123,6 +127,17 @@ export function PreviewPanel({
     [doc, sheetName, onSelectionChange],
   );
 
+  const rejectChange = useCallback(
+    (entryId?: string, blockId?: string) =>
+      doc &&
+      bridge &&
+      void mutate(async () => {
+        const { dropped } = await bridge!.drafts.reject(doc.id, entryId, blockId);
+        if (dropped.length) flash(`以下修改依赖被拒绝的内容，已一并移除：${dropped.join("、")}`);
+      }),
+    [doc, mutate, flash],
+  );
+
   const undo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.undo(doc.id)), [doc, mutate]);
   const redo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.redo(doc.id)), [doc, mutate]);
 
@@ -134,11 +149,11 @@ export function PreviewPanel({
         const inGrid = Boolean(el && gridBox.current?.contains(el));
         const textual = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
         if (textual && !inGrid) return void document.execCommand(cmd);
-        if (!excel) return;
-        if (cmd === "undo" && excel.draft.canUndo) undo();
-        else if (cmd === "redo" && excel.draft.canRedo) redo();
+        if (!drafted) return;
+        if (cmd === "undo" && drafted.draft.canUndo) undo();
+        else if (cmd === "redo" && drafted.draft.canRedo) redo();
       }),
-    [excel, undo, redo],
+    [drafted, undo, redo],
   );
 
   async function commit() {
@@ -158,8 +173,8 @@ export function PreviewPanel({
   }
 
   function discard() {
-    if (!doc || !excel) return;
-    const n = excel.draft.entries.length;
+    if (!doc || !drafted) return;
+    const n = drafted.draft.entries.length;
     if (!window.confirm(`放弃草稿中的 ${n} 处修改？此操作不能撤销。`)) return;
     void mutate(() => bridge!.drafts.discard(doc.id), "已放弃修改");
   }
@@ -174,8 +189,8 @@ export function PreviewPanel({
   }
 
   const { Icon } = docIcon(doc.format);
-  const pending = excel?.draft.entries.filter((e) => e.status === "pending") ?? [];
-  const unsaved = excel?.draft.entries.length ?? 0;
+  const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
+  const unsaved = drafted?.draft.entries.length ?? 0;
   const editable = Boolean(excel && bridge && mode !== "review" && !busy);
 
   return (
@@ -187,12 +202,12 @@ export function PreviewPanel({
         </span>
         {(loading || busy) && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {excel && (
+          {drafted && (
             <>
-              <IconButton label={`撤销（${MOD}Z）`} disabled={!excel.draft.canUndo || busy} onClick={undo}>
+              <IconButton label={`撤销（${MOD}Z）`} disabled={!drafted.draft.canUndo || busy} onClick={undo}>
                 <Undo2 />
               </IconButton>
-              <IconButton label={`重做（${isMac ? "⇧⌘Z" : "Ctrl+Y"}）`} disabled={!excel.draft.canRedo || busy} onClick={redo}>
+              <IconButton label={`重做（${isMac ? "⇧⌘Z" : "Ctrl+Y"}）`} disabled={!drafted.draft.canRedo || busy} onClick={redo}>
                 <Redo2 />
               </IconButton>
             </>
@@ -207,13 +222,13 @@ export function PreviewPanel({
         </div>
       </div>
 
-      {mode === "draft" && excel && (
+      {mode === "draft" && drafted && (
         <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5">
           <span className="size-1.5 shrink-0 rounded-full bg-sky-500" />
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={excel.draft.entries.map((e) => e.label).join("、")}>
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={drafted.draft.entries.map((e) => e.label).join("、")}>
             <span className="font-medium text-foreground">{unsaved} 处未保存的修改</span>
             {" · "}
-            {excel.draft.entries.slice(-3).map((e) => e.label).join("、")}
+            {drafted.draft.entries.slice(-3).map((e) => e.label).join("、")}
           </span>
           <Button variant="ghost" size="xs" disabled={busy} onClick={discard}>
             放弃
@@ -227,6 +242,7 @@ export function PreviewPanel({
               "保存为新版本"
             )}
           </Button>
+          {excel && (
           <DraftMore
             disabled={busy}
             onSaveRecipe={async (name) => {
@@ -240,21 +256,20 @@ export function PreviewPanel({
               }
             }}
           />
+          )}
         </div>
       )}
 
-      {mode === "review" && excel && (
+      {mode === "review" && drafted && (
         <ReviewBar
           entries={pending}
-          diff={excel.diff}
+          stats={excel ? sheetStats(excel.diff) : wordStats(word!.diff)}
+          empty={excel ? "当前工作表没有变化（可能在其他工作表）" : "没有内容变化"}
+          legend={excel ? undefined : [["bg-amber-500/40", "改写/格式"], ["bg-green-500/40", "新增"], ["bg-red-500/30", "删除"], ["bg-sky-500/40", "移动"]]}
+          hint={word ? "鼠标移到改动处可单独拒绝" : undefined}
           busy={busy}
           onAccept={() => void mutate(() => bridge!.drafts.accept(doc.id), "已接受修改")}
-          onReject={(id) =>
-            void mutate(async () => {
-              const { dropped } = await bridge!.drafts.reject(doc.id, id);
-              if (dropped.length) flash(`以下修改依赖被拒绝的内容，已一并移除：${dropped.join("、")}`);
-            })
-          }
+          onReject={rejectChange}
         />
       )}
 
@@ -268,7 +283,12 @@ export function PreviewPanel({
         </div>
       ) : preview?.kind === "word" && preview.docId === doc.id ? (
         <Suspense fallback={null}>
-          <DocxPreview blocks={preview.blocks} images={preview.images} />
+          <WordReview
+            preview={word!}
+            mode={mode}
+            busy={busy}
+            onRejectBlock={(id) => rejectChange(undefined, id)}
+          />
         </Suspense>
       ) : excel ? (
         <>
@@ -534,28 +554,50 @@ function IconButton({ label, disabled, onClick, children }: { label: string; dis
   );
 }
 
+function sheetStats(diff: ExcelPreview["diff"]): string[] {
+  if (!diff) return [];
+  return [
+    diff.changedCount && `修改 ${diff.changedCount.toLocaleString()} 个单元格`,
+    diff.addedRows.length && `新增 ${diff.addedRows.length} 行`,
+    diff.removedRowCount && `删除 ${diff.removedRowCount} 行`,
+    diff.addedCols.length && `新增 ${diff.addedCols.length} 列`,
+    diff.removedColCount && `删除 ${diff.removedColCount} 列`,
+  ].filter((x): x is string => Boolean(x));
+}
+
+function wordStats(diff: WordPreview["diff"]): string[] {
+  if (!diff) return [];
+  const rewritten = diff.changed.filter((c) => c.textChanged).length;
+  const formatted = diff.changed.length - rewritten;
+  const deleted = diff.deleted.filter((d) => !(d.block.type === "opaque" && d.block.hidden)).length;
+  return [
+    rewritten && `改写 ${rewritten} 处`,
+    diff.inserted.length && `新增 ${diff.inserted.length} 段`,
+    deleted && `删除 ${deleted} 段`,
+    diff.moved.length && `移动 ${diff.moved.length} 段`,
+    formatted && `格式 ${formatted} 处`,
+  ].filter((x): x is string => Boolean(x));
+}
+
 function ReviewBar({
   entries,
-  diff,
+  stats,
+  empty,
+  legend = [["bg-amber-500/40", "修改"], ["bg-green-500/40", "新增"], ["bg-red-500/30", "删除"]],
+  hint,
   busy,
   onAccept,
   onReject,
 }: {
   entries: ExcelPreview["draft"]["entries"];
-  diff: ExcelPreview["diff"];
+  stats: string[];
+  empty: string;
+  legend?: [string, string][];
+  hint?: string;
   busy: boolean;
   onAccept: () => void;
   onReject: (entryId?: string) => void;
 }) {
-  const stats = diff
-    ? [
-        diff.changedCount && `修改 ${diff.changedCount.toLocaleString()} 个单元格`,
-        diff.addedRows.length && `新增 ${diff.addedRows.length} 行`,
-        diff.removedRowCount && `删除 ${diff.removedRowCount} 行`,
-        diff.addedCols.length && `新增 ${diff.addedCols.length} 列`,
-        diff.removedColCount && `删除 ${diff.removedColCount} 列`,
-      ].filter(Boolean)
-    : [];
   return (
     <div className="shrink-0 border-b bg-amber-500/10 px-3 py-2">
       <div className="flex items-center gap-2">
@@ -563,7 +605,7 @@ function ReviewBar({
         <div className="min-w-0 flex-1">
           <div className="truncate text-sm font-medium">AI 提议的修改</div>
           <div className="truncate text-xs text-muted-foreground">
-            {stats.length ? stats.join("，") : "当前工作表没有变化（可能在其他工作表）"}
+            {stats.length ? stats.join("，") : empty}
           </div>
         </div>
         <Button variant="outline" size="sm" disabled={busy} onClick={() => onReject()}>
@@ -590,10 +632,11 @@ function ReviewBar({
           ))}
         </ul>
       )}
-      <div className="mt-1 flex gap-3 pl-6 text-[11px] text-muted-foreground">
-        <Legend className="bg-amber-500/40" label="修改" />
-        <Legend className="bg-green-500/40" label="新增" />
-        <Legend className="bg-red-500/30" label="删除" />
+      <div className="mt-1 flex flex-wrap gap-3 pl-6 text-[11px] text-muted-foreground">
+        {legend.map(([cls, label]) => (
+          <Legend key={label} className={cls} label={label} />
+        ))}
+        {hint && <span className="ml-auto">{hint}</span>}
       </div>
     </div>
   );

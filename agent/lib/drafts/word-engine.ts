@@ -1,0 +1,495 @@
+import { diffSeq } from "../formats/word/diff";
+import { cellPara, markdownToBlocks } from "../formats/word/markdown";
+import {
+  type Block,
+  cellText,
+  type InlineRun,
+  isInline,
+  isMarker,
+  isText,
+  type Marks,
+  type MarkerRun,
+  type Para,
+  paraText,
+  type Run,
+  type TableBlock,
+  type TableCell,
+  type TextRun,
+} from "../formats/word/model";
+import { indexOfBlock, parseInlineMarkup, type Unit } from "../formats/word/text";
+import type { WordOp } from "./word-ops";
+
+/**
+ * The Word draft state is the list of top-level blocks. Ops replace the blocks they change
+ * with new objects (copy-on-write), so unchanged blocks stay identical to the parsed file
+ * and the writer moves their original XML over.
+ */
+export type WordState = Block[];
+
+const ROLE_NAME: Record<string, string> = { p: "正文", title: "标题", quote: "引用" };
+const roleName = (r: string) => ROLE_NAME[r] ?? `标题${r.slice(1)}`;
+
+// ---- runs <-> characters ----
+
+type Item = { k: "c"; s: string; run: TextRun } | { k: "i"; run: InlineRun } | { k: "m"; run: MarkerRun };
+
+function explode(p: Para): Item[] {
+  const out: Item[] = [];
+  for (const r of p.runs) {
+    if (isText(r)) for (const s of Array.from(r.t)) out.push({ k: "c", s, run: r });
+    else if (isInline(r)) out.push({ k: "i", run: r });
+    else out.push({ k: "m", run: r });
+  }
+  return out;
+}
+
+const sameFormat = (a: TextRun, b: TextRun) =>
+  a.rPr === b.rPr && a.link === b.link && JSON.stringify(a.m) === JSON.stringify(b.m) && JSON.stringify(a.set) === JSON.stringify(b.set);
+
+function implode(items: Item[]): Run[] {
+  const runs: Run[] = [];
+  for (const it of items) {
+    if (it.k !== "c") {
+      runs.push(it.run);
+      continue;
+    }
+    const last = runs.at(-1);
+    if (last && isText(last) && sameFormat(last, it.run)) last.t += it.s;
+    else {
+      const { t: _t, ...fmt } = it.run;
+      runs.push({ ...fmt, t: it.s });
+    }
+  }
+  return runs;
+}
+
+function withMarks(tpl: TextRun, marks: Marks): TextRun {
+  const over: Marks = {};
+  for (const [k, v] of Object.entries(marks) as [keyof Marks, Marks[keyof Marks]][]) {
+    if (v === undefined) continue;
+    const cur = tpl.m[k];
+    const empty = v === "" || v === 0 || v === false;
+    if (empty ? !(cur === undefined || cur === false || cur === "") : cur !== v) (over as Record<string, unknown>)[k] = v;
+  }
+  if (!Object.keys(over).length) return tpl;
+  const m = { ...tpl.m };
+  for (const [k, v] of Object.entries(over)) {
+    if (v === "" || v === 0) delete (m as Record<string, unknown>)[k];
+    else (m as Record<string, unknown>)[k] = v;
+  }
+  return { ...tpl, m, set: { ...tpl.set, ...over } };
+}
+
+/** Explicit bold/italic of a unit (from markup) applied to the formatting it inherits. */
+function unitStyle(tpl: TextRun, u: Unit): TextRun {
+  const marks: Marks = {};
+  if (u.bold !== undefined && !!tpl.m.bold !== u.bold) marks.bold = u.bold;
+  if (u.italic !== undefined && !!tpl.m.italic !== u.italic) marks.italic = u.italic;
+  return Object.keys(marks).length ? withMarks(tpl, marks) : tpl;
+}
+
+const EMPTY_RUN: TextRun = { t: "", m: {} };
+
+/**
+ * Replace a paragraph's text, keeping the formatting of every character that survives
+ * (aligned by diff) and giving new characters the formatting of the text before them.
+ * Images, footnotes and other objects are matched by their placeholders.
+ */
+export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
+  const items = explode(p);
+  const content: Exclude<Item, { k: "m" }>[] = [];
+  const markersAt = new Map<number, MarkerRun[]>();
+  for (const it of items) {
+    if (it.k === "m") markersAt.set(content.length, [...(markersAt.get(content.length) ?? []), it.run]);
+    else content.push(it);
+  }
+  const oldInline = content.filter((c): c is Extract<Item, { k: "i" }> => c.k === "i").map((c) => c.run.inline);
+  const newInline = units.filter((u) => u.inline).map((u) => u.s);
+  const remaining = [...oldInline];
+  for (const label of newInline) {
+    const i = remaining.indexOf(label);
+    if (i < 0) throw new Error(`${p.id} 中没有 ${label}：占位符只能保留或删除，不能新增或改名。`);
+    remaining.splice(i, 1);
+  }
+  if (remaining.length && !dropInline)
+    throw new Error(`改写 ${p.id} 时漏掉了 ${remaining.join("、")}（图片、脚注等对象）。请在文字中原样保留这些占位符；确实要删除时传 dropInline: true。`);
+
+  const a = content.map((c) => (c.k === "c" ? `c${c.s}` : `i${c.run.inline}`));
+  const b = units.map((u) => (u.inline ? `i${u.s}` : `c${u.s}`));
+  const steps = diffSeq(a, b);
+  const firstText = content.find((c) => c.k === "c")?.run;
+  // Formatting of the next surviving character after each step, for text inserted at the start.
+  const nextTpl: (TextRun | undefined)[] = new Array(steps.length + 1).fill(undefined);
+  for (let k = steps.length - 1; k >= 0; k--) {
+    const s = steps[k]!;
+    const c = s.op === "eq" ? content[s.a] : undefined;
+    nextTpl[k] = c?.k === "c" ? c.run : nextTpl[k + 1];
+  }
+
+  const out: Item[] = [];
+  let pos = 0;
+  const flushMarkers = (upTo: number) => {
+    for (; pos <= upTo; pos++) for (const m of markersAt.get(pos) ?? []) out.push({ k: "m", run: m });
+  };
+  const usedInline = new Set<InlineRun>();
+  let prev: TextRun | undefined;
+  steps.forEach((s, k) => {
+    if (s.op !== "ins") flushMarkers(s.a);
+    if (s.op === "del") return;
+    if (s.op === "eq") {
+      const c = content[s.a]!;
+      if (c.k === "i") {
+        usedInline.add(c.run);
+        out.push(c);
+        return;
+      }
+      prev = c.run;
+      out.push({ k: "c", s: c.s, run: unitStyle(c.run, units[s.b]!) });
+      return;
+    }
+    const u = units[s.b]!;
+    if (u.inline) {
+      const run = content.find((c): c is Extract<Item, { k: "i" }> => c.k === "i" && c.run.inline === u.s && !usedInline.has(c.run))!.run;
+      usedInline.add(run);
+      out.push({ k: "i", run });
+      return;
+    }
+    const next = nextTpl[k + 1];
+    let tpl = prev ?? next ?? firstText ?? EMPTY_RUN;
+    // New text continues a hyperlink only when it lands inside one.
+    if (tpl.link && next?.link !== tpl.link) {
+      const { link: _link, ...rest } = tpl;
+      tpl = rest;
+    }
+    out.push({ k: "c", s: u.s, run: unitStyle(tpl, u) });
+  });
+  flushMarkers(content.length);
+  const { revisions: _rev, ...rest } = p;
+  return { ...rest, runs: implode(out) };
+}
+
+// ---- helpers ----
+
+function findPara(state: WordState, id: string, what: string): { i: number; p: Para } {
+  const i = indexOfBlock(state, id);
+  const p = state[i]!;
+  if (p.type !== "p") throw new Error(`${id} 是${p.type === "table" ? "表格" : p.label}，不能${what}${p.type === "table" ? "（表格用 cell / addRows / deleteRows）" : ""}。`);
+  if (p.locked) throw new Error(`${id} ${p.locked}。`);
+  return { i, p };
+}
+
+function findTable(state: WordState, id: string): { i: number; t: TableBlock } {
+  const i = indexOfBlock(state, id);
+  const t = state[i]!;
+  if (t.type !== "table") throw new Error(`${id} 不是表格。`);
+  return { i, t };
+}
+
+/** Apply `fn` to the paragraphs of a block: itself, or every cell paragraph of a table. */
+function mapParas(b: Block, fn: (p: Para) => Para): Block {
+  if (b.type === "p") return b.locked ? b : fn(b);
+  if (b.type === "table")
+    return {
+      ...b,
+      rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (c.locked ? c : { ...c, paras: c.paras.map(fn) })) })),
+    };
+  return b;
+}
+
+function makeRegex(find: string, regex = false, caseSensitive = false): RegExp {
+  try {
+    return new RegExp(regex ? find : find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "g" : "gi");
+  } catch (e) {
+    throw new Error(`正则表达式无效：${(e as Error).message}`);
+  }
+}
+
+function anchorIndex(state: WordState, op: { after?: string; before?: string }, what: string): number {
+  if (op.after && op.before) throw new Error(`${what}时 after 和 before 只能给一个。`);
+  if (op.after) return indexOfBlock(state, op.after) + 1;
+  if (op.before) return indexOfBlock(state, op.before);
+  return state.length;
+}
+
+/** New paragraphs take the paragraph and character properties of the nearest similar paragraph. */
+function matchNeighbors(state: WordState, start: number, count: number) {
+  const similar = (a: Para, b: Para) => a.role === b.role && !!a.list === !!b.list;
+  for (let k = start; k < start + count; k++) {
+    const p = state[k];
+    if (p?.type !== "p") continue;
+    let model: Para | undefined;
+    for (let d = 1; d < state.length && !model; d++) {
+      for (const j of [start - d, start + count - 1 + d]) {
+        const q = state[j];
+        if (q?.type === "p" && q.o !== undefined && !q.locked && similar(p, q) && (q.pPr || q.runs.some(isText))) {
+          model = q;
+          break;
+        }
+      }
+    }
+    if (!model) continue;
+    const tpl = model.runs.find(isText);
+    const runs = p.runs.map((r) => {
+      if (!isText(r) || !tpl?.rPr) return r;
+      // Keep the neighbour's font, size and colour; only add (never remove) bold/italic.
+      const m = { ...tpl.m, ...(r.m.bold ? { bold: true } : {}), ...(r.m.italic ? { italic: true } : {}) };
+      const set: Marks = {};
+      if (r.m.bold && !tpl.m.bold) set.bold = true;
+      if (r.m.italic && !tpl.m.italic) set.italic = true;
+      return { t: r.t, rPr: tpl.rPr, m, ...(Object.keys(set).length ? { set } : {}) };
+    });
+    const list = p.list && model.list && model.list.ordered === p.list.ordered && model.list.numId ? { ...p.list, numId: model.list.numId } : p.list;
+    state[k] = { ...p, ...(model.pPr ? { pPr: model.pPr } : {}), ...(list ? { list } : {}), runs };
+  }
+}
+
+// ---- ops ----
+
+export function applyWordOps(state: WordState, ops: WordOp[]): string[] {
+  return ops.map((op) => applyOp(state, op));
+}
+
+function applyOp(state: WordState, op: WordOp): string {
+  switch (op.kind) {
+    case "rewrite": {
+      const { i, p } = findPara(state, op.id, "改写");
+      state[i] = rewritePara(p, parseInlineMarkup(op.text), op.dropInline);
+      return `改写 ${op.id}`;
+    }
+    case "replace": {
+      const re = makeRegex(op.find, op.regex, op.caseSensitive);
+      let count = 0;
+      for (const id of op.ids) {
+        const i = indexOfBlock(state, id);
+        state[i] = mapParas(state[i]!, (p) => {
+          const text = paraText(p);
+          const hits = text.match(re)?.length ?? 0;
+          if (!hits) return p;
+          const next = text.replace(re, op.replace);
+          if (next === text) return p;
+          count += hits;
+          return rewritePara(p, parseInlineMarkup(next, false));
+        });
+      }
+      if (!count) throw new Error(`在 ${op.ids.join("、")} 中没有找到「${op.find}」。`);
+      return `把「${op.find}」替换为「${op.replace}」，共 ${count} 处`;
+    }
+    case "insert": {
+      const at = anchorIndex(state, op, "插入");
+      const blocks = markdownToBlocks(op.markdown, op.prefix);
+      if (!blocks.length) throw new Error("没有要插入的内容。");
+      state.splice(at, 0, ...blocks);
+      matchNeighbors(state, at, blocks.length);
+      const where = op.after ? `${op.after} 之后` : op.before ? `${op.before} 之前` : "文末";
+      return `在${where}插入 ${blocks.length} 个块`;
+    }
+    case "delete": {
+      for (const id of op.ids) {
+        const i = indexOfBlock(state, id);
+        const b = state[i]!;
+        if (b.type === "p" && b.locked) throw new Error(`${id} ${b.locked}。`);
+        state.splice(i, 1);
+      }
+      return `删除 ${op.ids.join("、")}`;
+    }
+    case "move": {
+      for (const ref of [op.after, op.before]) if (ref && op.ids.includes(ref)) throw new Error("不能把块移动到它自己旁边。");
+      const moved = op.ids.map((id) => state.splice(indexOfBlock(state, id), 1)[0]!);
+      state.splice(anchorIndex(state, op, "移动"), 0, ...moved);
+      return `移动 ${op.ids.join("、")} 到 ${op.after ? `${op.after} 之后` : op.before ? `${op.before} 之前` : "文末"}`;
+    }
+    case "style": {
+      for (const id of op.ids) {
+        const { i, p } = findPara(state, id, "设置段落样式");
+        const next: Para = { ...p, propsChanged: true };
+        if (op.role) next.role = op.role;
+        if (op.align) next.align = op.align;
+        if (op.list === "none") delete next.list;
+        else if (op.list) {
+          const ordered = op.list === "number";
+          const level = op.level ?? p.list?.level ?? 0;
+          next.list = p.list && p.list.ordered === ordered ? { ...p.list, level } : { ordered, level };
+        } else if (op.level !== undefined) {
+          if (!p.list) throw new Error(`${id} 不是列表项，不能设置列表级别。`);
+          next.list = { ...p.list, level: op.level };
+        }
+        state[i] = next;
+      }
+      const what = [
+        op.role && `设为${roleName(op.role)}`,
+        op.list && { bullet: "项目符号列表", number: "编号列表", none: "取消列表" }[op.list],
+        op.level !== undefined && `列表 ${op.level + 1} 级`,
+        op.align && { left: "左对齐", center: "居中", right: "右对齐", justify: "两端对齐" }[op.align],
+      ].filter(Boolean);
+      return `${op.ids.join("、")}：${what.join("，") || "无变化"}`;
+    }
+    case "format": {
+      const re = op.find ? makeRegex(op.find) : undefined;
+      let hits = 0;
+      for (const id of op.ids) {
+        const i = indexOfBlock(state, id);
+        if (state[i]!.type === "p" && (state[i] as Para).locked) throw new Error(`${id} ${(state[i] as Para).locked}。`);
+        state[i] = mapParas(state[i]!, (p) => {
+          const items = explode(p);
+          let ranges: [number, number][] | null = null;
+          if (re) {
+            const text = paraText(p);
+            ranges = [...text.matchAll(re)].filter((m) => m[0]).map((m) => [m.index, m.index + m[0].length]);
+            if (!ranges.length) return p;
+          }
+          let offset = 0;
+          let changed = false;
+          const out = items.map((it) => {
+            if (it.k === "m") return it;
+            const len = it.k === "c" ? it.s.length : it.run.inline.length;
+            const start = offset;
+            offset += len;
+            if (it.k !== "c") return it;
+            if (ranges && !ranges.some(([s, e]) => start >= s && start < e)) return it;
+            const run = withMarks(it.run, op.marks);
+            if (run !== it.run) changed = true;
+            return { ...it, run };
+          });
+          hits += ranges?.length ?? 1;
+          return changed ? { ...p, runs: implode(out) } : p;
+        });
+      }
+      if (re && !hits) throw new Error(`在 ${op.ids.join("、")} 中没有找到「${op.find}」。`);
+      return `${op.find ? `「${op.find}」` : op.ids.join("、")}：${describeMarks(op.marks)}`;
+    }
+    case "cell": {
+      const { i, t } = findTable(state, op.id);
+      const row = t.rows[op.r];
+      const cell = row?.cells[op.c];
+      if (!row || !cell) throw new Error(`${op.id} 没有第 ${op.r + 1} 行第 ${op.c + 1} 列（表格 ${t.rows.length} 行）。`);
+      if (cell.locked) throw new Error(`${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列${cell.locked}，不能修改。`);
+      const units = parseInlineMarkup(op.text);
+      const first = cell.paras[0];
+      const paras = first ? [rewritePara(first, units, true)] : [cellPara(op.text, `${op.id}.${op.r}.${op.c}.0`)];
+      const cells = row.cells.map((c, k): TableCell => (k === op.c ? { ...c, paras } : c));
+      state[i] = { ...t, rows: t.rows.map((r, k) => (k === op.r ? { ...r, cells } : r)) };
+      return `修改 ${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列`;
+    }
+    case "addRows": {
+      const { i, t } = findTable(state, op.id);
+      if (op.at > t.rows.length) throw new Error(`${op.id} 只有 ${t.rows.length} 行，不能在第 ${op.at + 1} 行插入。`);
+      const tplRow = t.rows[op.at - 1] ?? t.rows[0];
+      const cols = Math.max(1, tplRow?.cells.length ?? 0, ...op.rows.map((r) => r.length));
+      const rows = op.rows.map((texts, k) => ({
+        cells: Array.from({ length: cols }, (_, c): TableCell => {
+          const tplPara = tplRow?.cells[c]?.paras[0];
+          const tplRun = tplPara?.runs.find(isText);
+          const para = cellPara(texts[c] ?? "", `${op.id}.${op.prefix}${k}.${c}.0`);
+          return {
+            paras: [
+              {
+                ...para,
+                ...(tplPara?.pPr ? { pPr: tplPara.pPr } : {}),
+                ...(tplPara?.align ? { align: tplPara.align } : {}),
+                runs: para.runs.map((r) => (isText(r) && tplRun?.rPr ? { ...r, rPr: tplRun.rPr, m: { ...tplRun.m, ...r.m } } : r)),
+              },
+            ],
+          };
+        }),
+      }));
+      const next = [...t.rows];
+      next.splice(op.at, 0, ...rows);
+      state[i] = { ...t, rows: next };
+      return `在 ${op.id} 第 ${op.at + 1} 行插入 ${rows.length} 行`;
+    }
+    case "deleteRows": {
+      const { i, t } = findTable(state, op.id);
+      const drop = new Set(op.rows);
+      for (const r of drop) if (r >= t.rows.length) throw new Error(`${op.id} 没有第 ${r + 1} 行。`);
+      if (drop.size >= t.rows.length) throw new Error("不能删除表格的所有行；要删除整个表格请用 delete。");
+      state[i] = { ...t, rows: t.rows.filter((_, k) => !drop.has(k)) };
+      return `删除 ${op.id} 的 ${drop.size} 行`;
+    }
+  }
+}
+
+function describeMarks(m: Marks): string {
+  const parts: string[] = [];
+  const flag = (v: boolean | undefined, on: string, off: string) => v !== undefined && parts.push(v ? on : off);
+  flag(m.bold, "加粗", "取消加粗");
+  flag(m.italic, "斜体", "取消斜体");
+  flag(m.underline, "下划线", "取消下划线");
+  flag(m.strike, "删除线", "取消删除线");
+  if (m.color !== undefined) parts.push(m.color ? `文字颜色 #${m.color.replace(/^#/, "")}` : "默认颜色");
+  if (m.highlight !== undefined) parts.push(m.highlight ? `突出显示 ${m.highlight}` : "去掉突出显示");
+  if (m.size !== undefined) parts.push(m.size ? `字号 ${m.size} 磅` : "默认字号");
+  if (m.font !== undefined) parts.push(m.font ? `字体 ${m.font}` : "默认字体");
+  return parts.join("，") || "无变化";
+}
+
+// ---- diff ----
+
+export type WordDiff = {
+  /** Blocks present before and after with different content: their content before. */
+  changed: { id: string; before: Block; textChanged: boolean }[];
+  inserted: string[];
+  /** Removed blocks, with the id of the block they followed in the new order (null: at the top). */
+  deleted: { after: string | null; block: Block }[];
+  moved: string[];
+};
+
+export type WordChangeSummary = { rewritten: number; formatted: number; inserted: number; deleted: number; moved: number };
+
+function textOf(b: Block): string {
+  if (b.type === "p") return paraText(b);
+  if (b.type === "opaque") return b.text;
+  return b.rows.map((r) => r.cells.map(cellText).join("\t")).join("\n");
+}
+
+export function diffBlocks(before: Block[], after: Block[]): WordDiff {
+  const beforeById = new Map(before.map((b) => [b.id, b]));
+  const afterIds = new Set(after.map((b) => b.id));
+  const inserted = after.filter((b) => !beforeById.has(b.id)).map((b) => b.id);
+  const changed: WordDiff["changed"] = [];
+  for (const b of after) {
+    const old = beforeById.get(b.id);
+    if (old && old !== b && JSON.stringify(old) !== JSON.stringify(b)) changed.push({ id: b.id, before: old, textChanged: textOf(old) !== textOf(b) });
+  }
+  // Moved: common blocks outside the longest common subsequence of their order.
+  const a = before.filter((b) => afterIds.has(b.id)).map((b) => b.id);
+  const c = after.filter((b) => beforeById.has(b.id)).map((b) => b.id);
+  const moved = diffSeq(a, c)
+    .filter((s) => s.op === "ins")
+    .map((s) => c[(s as { b: number }).b]!);
+  const deleted: WordDiff["deleted"] = [];
+  let lastKept: string | null = null;
+  // A deletion is shown after the nearest earlier block that stayed in place.
+  const movedSet = new Set(moved);
+  for (const b of before) {
+    if (!afterIds.has(b.id)) deleted.push({ after: lastKept, block: b });
+    else if (!movedSet.has(b.id)) lastKept = b.id;
+  }
+  return { changed, inserted, deleted, moved };
+}
+
+export function summarizeWordDiff(d: WordDiff): WordChangeSummary {
+  return {
+    rewritten: d.changed.filter((c) => c.textChanged).length,
+    formatted: d.changed.filter((c) => !c.textChanged).length,
+    inserted: d.inserted.length,
+    deleted: d.deleted.filter((x) => !(x.block.type === "opaque" && x.block.hidden)).length,
+    moved: d.moved.length,
+  };
+}
+
+export function describeWordChanges(s: WordChangeSummary, logs: string[] = []): string {
+  const parts = [
+    s.rewritten && `改写 ${s.rewritten} 处`,
+    s.inserted && `新增 ${s.inserted} 个块`,
+    s.deleted && `删除 ${s.deleted} 个块`,
+    s.moved && `移动 ${s.moved} 个块`,
+    s.formatted && `调整格式 ${s.formatted} 处`,
+  ].filter(Boolean);
+  if (parts.length) return parts.join("，");
+  return logs.length ? logs.join("；") : "没有实际变化";
+}
+
+/** Agent changes that only touch formatting may apply without review. */
+export function formattingOnly(ops: WordOp[]): boolean {
+  return ops.every((o) => o.kind === "format" || o.kind === "style");
+}

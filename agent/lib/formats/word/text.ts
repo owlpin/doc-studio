@@ -146,3 +146,52 @@ export function indexOfBlock(blocks: Block[], id: string): number {
   if (i < 0) throw new Error(`找不到块 ${id}。块 id 来自 word_inspect / word_read 的输出（如 b12）；修改后 id 不变，新插入的块 id 以 n 开头。`);
   return i;
 }
+
+/** One character (or placeholder) of model-written text, with the formatting its markup asks for. */
+export type Unit = { s: string; inline: boolean; bold?: boolean; italic?: boolean };
+
+/**
+ * Parse text written in the inline markup of `inlineMarkup`. With `marks: false` asterisks
+ * are plain text and units carry no formatting (used for find/replace).
+ */
+export function parseInlineMarkup(text: string, marks = true): Unit[] {
+  const out: Unit[] = [];
+  let bold = false;
+  let italic = false;
+  const chars = Array.from(text);
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (ch === "⟦") {
+      const end = chars.indexOf("⟧", i);
+      if (end > i) {
+        out.push({ s: chars.slice(i, end + 1).join(""), inline: true });
+        i = end;
+        continue;
+      }
+    }
+    const unit = (s: string): Unit => (marks ? { s, inline: false, bold, italic } : { s, inline: false });
+    if (marks && ch === "\\" && (chars[i + 1] === "*" || chars[i + 1] === "\\")) {
+      out.push(unit(chars[++i]!));
+      continue;
+    }
+    if (marks && ch === "*") {
+      let n = 1;
+      while (chars[i + n] === "*") n++;
+      // A lone asterisk between spaces ("5 * 3") is literal, not markup.
+      if (n === 1 && /\s/.test(chars[i - 1] ?? " ") && /\s/.test(chars[i + 1] ?? " ")) {
+        out.push(unit("*"));
+        continue;
+      }
+      for (let k = n; k > 0; ) {
+        const take = Math.min(3, k);
+        if (take !== 2) italic = !italic;
+        if (take >= 2) bold = !bold;
+        k -= take;
+      }
+      i += n - 1;
+      continue;
+    }
+    out.push(unit(ch === LINE_BREAK ? "\n" : ch === "\r" ? "" : ch));
+  }
+  return out.filter((u) => u.s !== "");
+}

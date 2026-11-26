@@ -1,0 +1,222 @@
+import { randomBytes } from "node:crypto";
+import { derivedName, type DocMeta, type DocumentStore } from "../document-store";
+import type { Block, WordDoc } from "../formats/word/model";
+import { previewBlocks, previewImages } from "../formats/word/preview";
+import { readDocx } from "../formats/word/read";
+import { writeDocx } from "../formats/word/write";
+import type { DraftEntry, DraftFile } from "./ops";
+import type { DraftMode } from "./service";
+import { DraftStore } from "./store";
+import { applyWordOps, diffBlocks, formattingOnly, type WordDiff } from "./word-engine";
+import { withoutBlock, type WordOp } from "./word-ops";
+
+export type WordMaterialized = {
+  meta: DocMeta;
+  path: string;
+  draft: DraftFile<WordOp> | null;
+  /** The saved document as parsed. */
+  initial: WordDoc;
+  /** Saved document + accepted changes. */
+  applied: Block[];
+  /** What the agent and the preview see: applied + pending. */
+  current: Block[];
+  pending: DraftEntry<WordOp>[];
+};
+
+export type WordEntryResult = { entry: DraftEntry<WordOp>; logs: string[]; diff: WordDiff; after: Block[] };
+
+const KEEP_DOCS = 4;
+
+function replay(base: Block[], entries: DraftEntry<WordOp>[]): Block[] {
+  const state = [...base];
+  for (const e of entries) applyWordOps(state, e.ops);
+  return state;
+}
+
+/**
+ * Drafts of Word documents: same lifecycle as spreadsheet drafts (entries, review, undo,
+ * save as a new version) over the block model. Documents are small, so states are replayed
+ * from the parsed file instead of checkpointed.
+ */
+export class WordDraftService {
+  readonly drafts: DraftStore<WordOp>;
+  private cache = new Map<string, { base: WordDoc; version: number; value: WordMaterialized }>();
+
+  constructor(
+    readonly docs: DocumentStore,
+    private readonly read: (path: string) => Promise<WordDoc> = readDocx,
+  ) {
+    this.drafts = new DraftStore<WordOp>(docs.root);
+  }
+
+  async load(docId: string, draft?: DraftFile<WordOp> | null): Promise<WordMaterialized> {
+    const meta = await this.docs.get(docId);
+    if (meta.format !== "word") throw new Error(`文档「${meta.name}」不是 Word 文档（格式：${meta.format}）`);
+    const path = this.docs.filePath(meta);
+    const initial = await this.read(path);
+    const d = draft === undefined ? await this.drafts.read(docId) : draft;
+    const version = d?.version ?? -1;
+    const hit = this.cache.get(docId);
+    if (hit && hit.base === initial && hit.version === version && draft === undefined) return { ...hit.value, meta, draft: d };
+    const entries = d?.entries ?? [];
+    const applied = replay(initial.blocks, entries.filter((e) => e.status === "applied"));
+    const pending = entries.filter((e) => e.status === "pending");
+    const current = pending.length ? replay(applied, pending) : applied;
+    const value: WordMaterialized = { meta, path, draft: d, initial, applied, current, pending };
+    if (draft === undefined) {
+      this.cache.delete(docId);
+      this.cache.set(docId, { base: initial, version, value });
+      while (this.cache.size > KEEP_DOCS) this.cache.delete(this.cache.keys().next().value!);
+    }
+    return value;
+  }
+
+  /** Append a change. Throws (and records nothing) if an op doesn't apply. */
+  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[] }): Promise<WordEntryResult> {
+    return this.drafts.update(docId, async (draft) => {
+      const m = await this.load(docId, draft);
+      const before = m.current;
+      const after = [...before];
+      const logs = applyWordOps(after, input.ops);
+      const diff = diffBlocks(before, after);
+      const status = input.author === "user" || (m.pending.length === 0 && formattingOnly(input.ops)) ? "applied" : "pending";
+      const entry: DraftEntry<WordOp> = {
+        id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
+        author: input.author,
+        label: input.label,
+        ops: input.ops,
+        status,
+        at: new Date().toISOString(),
+      };
+      draft.entries.push(entry);
+      draft.redo = [];
+      return { entry, logs, diff, after };
+    });
+  }
+
+  async accept(docId: string): Promise<void> {
+    await this.drafts.update(docId, (d) => {
+      for (const e of d.entries) e.status = "applied";
+    });
+  }
+
+  /**
+   * Reject a pending entry (or all of them), or only the part of the pending changes that
+   * touches `blockId`. Later pending entries that no longer apply are dropped too.
+   */
+  async reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }> {
+    return this.drafts.update(docId, async (d) => {
+      let kept: DraftEntry<WordOp>[];
+      if (blockId) {
+        kept = [];
+        let found = false;
+        for (const e of d.entries) {
+          if (e.status !== "pending" || (entryId && e.id !== entryId)) {
+            kept.push(e);
+            continue;
+          }
+          const ops = e.ops.map((o) => withoutBlock(o, blockId)).filter((o): o is WordOp => o !== null);
+          if (ops.length !== e.ops.length || ops.some((o, i) => o !== e.ops[i])) found = true;
+          if (ops.length) kept.push({ ...e, ops });
+        }
+        if (!found) throw new Error("这处没有待确认的修改");
+      } else {
+        const idx = entryId ? d.entries.findIndex((e) => e.id === entryId && e.status === "pending") : -1;
+        if (entryId && idx < 0) throw new Error("找不到这条待确认的修改");
+        kept = d.entries.filter((e, i) => (entryId ? i !== idx : e.status !== "pending"));
+      }
+      // Re-validate the remaining pending entries in order.
+      const m = await this.load(docId, { ...d, version: -2, entries: kept.filter((e) => e.status === "applied") });
+      const state = [...m.applied];
+      const dropped: string[] = [];
+      d.entries = kept.filter((e) => {
+        if (e.status === "applied") return true;
+        try {
+          const trial = [...state];
+          applyWordOps(trial, e.ops);
+          state.splice(0, state.length, ...trial);
+          return true;
+        } catch {
+          dropped.push(e.label);
+          return false;
+        }
+      });
+      return { dropped };
+    });
+  }
+
+  async undo(docId: string): Promise<void> {
+    await this.drafts.update(docId, (d) => {
+      if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
+      const last = d.entries.pop();
+      if (last) d.redo.push(last);
+    });
+  }
+
+  async redo(docId: string): Promise<void> {
+    await this.drafts.update(docId, (d) => {
+      if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
+      const next = d.redo.pop();
+      if (next) d.entries.push({ ...next, status: "applied" });
+    });
+  }
+
+  discard(docId: string): Promise<void> {
+    return this.drafts.remove(docId);
+  }
+
+  /** Save accepted changes as a new version; the draft is cleared. */
+  async commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+    const m = await this.load(docId);
+    if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
+    const entries = m.draft?.entries ?? [];
+    if (!entries.length) throw new Error("没有需要保存的修改");
+    const warnings: string[] = [];
+    const lostRevisions = m.initial.blocks.some((b) => b.type === "p" && b.revisions && m.applied.find((x) => x.id === b.id) !== b);
+    if (lostRevisions) warnings.push("改写过的段落中原有的修订标记已按「接受修订」处理");
+    const meta = await this.docs.create({
+      name: name ? withExt(name, "docx") : derivedName(m.meta.name, "编辑", "docx"),
+      ext: "docx",
+      parentIds: [docId],
+      tool: "draft",
+      summary: entries.map((e) => e.label).join("；").slice(0, 300),
+      write: async (outPath) => {
+        await writeDocx({ base: m.path, initial: m.initial, final: m.applied, outPath });
+      },
+    });
+    await this.drafts.remove(docId);
+    return { meta, warnings };
+  }
+
+  /** Everything the preview needs: the current content, highlights and the draft's state. */
+  async preview(docId: string) {
+    const m = await this.load(docId);
+    const mode: DraftMode = m.pending.length ? "review" : m.draft?.entries.length ? "draft" : "clean";
+    let diff: WordDiff | null = null;
+    if (mode !== "clean") {
+      diff = diffBlocks(mode === "review" ? m.applied : m.initial.blocks, m.current);
+      if (mode === "draft") diff.deleted = []; // ghosts only while reviewing
+      diff = {
+        ...diff,
+        changed: diff.changed.map((c) => ({ ...c, before: previewBlocks([c.before])[0]! })),
+        deleted: diff.deleted.map((x) => ({ ...x, block: previewBlocks([x.block])[0]! })),
+      };
+    }
+    const entries = m.draft?.entries ?? [];
+    return {
+      blocks: previewBlocks(m.current),
+      images: await previewImages(m.path, m.initial.blocks),
+      diff,
+      draft: {
+        mode,
+        entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author, status: e.status })),
+        canUndo: mode !== "review" && entries.length > 0,
+        canRedo: mode !== "review" && (m.draft?.redo.length ?? 0) > 0,
+      },
+    };
+  }
+}
+
+function withExt(name: string, ext: string) {
+  return new RegExp(`\\.${ext}$`, "i").test(name) ? name : `${name.replace(/\.[^.]+$/, "")}.${ext}`;
+}

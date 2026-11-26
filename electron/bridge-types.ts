@@ -3,9 +3,10 @@ import type { SheetDiff } from "../agent/lib/drafts/engine";
 import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../agent/lib/drafts/ops";
 import type { RecipeInfo } from "../agent/lib/drafts/recipes";
 import type { Cell } from "../agent/lib/formats/excel/read";
+import type { WordDiff } from "../agent/lib/drafts/word-engine";
 import type { Block as WordBlock } from "../agent/lib/formats/word/model";
 
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock, WordDiff };
 
 export type DraftInfo = {
   /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
@@ -49,7 +50,8 @@ export type DocPreview =
       blocks: WordBlock[];
       /** Image zip path -> data URL. */
       images: Record<string, string>;
-      diff: null;
+      /** Highlights: vs the saved file (draft) or vs before the pending changes (review). */
+      diff: WordDiff | null;
       draft: DraftInfo;
     }
   | { kind: "report"; docId: string; markdown: string };
@@ -122,7 +124,8 @@ export type DocStudioBridge = {
     undo(docId: string): Promise<void>;
     redo(docId: string): Promise<void>;
     accept(docId: string): Promise<void>;
-    reject(docId: string, entryId?: string): Promise<{ dropped: string[] }>;
+    /** Reject a pending entry (or all); for Word, `blockId` rejects only the changes to that block. */
+    reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }>;
     discard(docId: string): Promise<void>;
     commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }>;
     summary(): Promise<Record<string, { changes: number; pending: number }>>;

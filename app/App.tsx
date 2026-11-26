@@ -155,7 +155,9 @@ export function App() {
           p.name === "excel_sheets" ||
           p.name === "excel_lookup" ||
           p.name === "excel_pivot" ||
-          p.name === "recipe_apply"
+          p.name === "recipe_apply" ||
+          p.name === "word_edit" ||
+          p.name === "word_format"
             ? out?.docId
             : undefined)) as string | undefined;
         if (produced) setActiveId(produced);

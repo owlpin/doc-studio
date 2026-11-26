@@ -74,7 +74,7 @@ export function ToolCard({ part }: { part: ToolPart }) {
 
   if (!body && !errorText) return <div className={cn(shell, "flex items-center gap-2 px-2.5 py-1.5")}>{header}</div>;
   return (
-    <details className={cn(shell, "group")} open={["excel_chart", "excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup", "excel_pivot"].includes(part.name)}>
+    <details className={cn(shell, "group")} open={["excel_chart", "excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup", "excel_pivot", "word_edit", "word_format"].includes(part.name)}>
       <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 select-none">
         <ChevronRight className="size-3 shrink-0 transition-transform group-open:rotate-90" />
         {header}
@@ -124,6 +124,19 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
           <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
         </div>
       );
+    case "word_edit":
+    case "word_format":
+      return (
+        <div className="space-y-2">
+          <ul className="list-disc space-y-0.5 pl-4">
+            {(out.log as string[]).slice(0, 12).map((l, i) => (
+              <li key={i}>{l}</li>
+            ))}
+            {(out.log as string[]).length > 12 && <li className="text-muted-foreground">等 {(out.log as string[]).length} 项</li>}
+          </ul>
+          <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
+        </div>
+      );
     case "excel_edit":
     case "excel_format":
     case "excel_sheets":
@@ -137,6 +150,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
         </div>
       );
     case "excel_save_version":
+    case "word_save_version":
       return (
         <div className="space-y-2">
           {(out.warnings as string[]).map((w, i) => (
@@ -194,18 +208,34 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
   }
 }
 
-type Changes = { cells: number; addedRows: number; removedRows: number; addedCols: number; removedCols: number };
+type Changes =
+  | { cells: number; addedRows: number; removedRows: number; addedCols: number; removedCols: number }
+  | { rewritten: number; formatted: number; inserted: number; deleted: number; moved: number };
+
+function changeParts(c: Changes): string[] {
+  const parts =
+    "rewritten" in c
+      ? [
+          c.rewritten && `改写 ${c.rewritten} 处`,
+          c.inserted && `+${c.inserted} 段`,
+          c.deleted && `−${c.deleted} 段`,
+          c.moved && `移动 ${c.moved} 段`,
+          c.formatted && `格式 ${c.formatted} 处`,
+        ]
+      : [
+          c.cells && `修改 ${c.cells} 格`,
+          c.addedRows && `+${c.addedRows} 行`,
+          c.removedRows && `−${c.removedRows} 行`,
+          c.addedCols && `+${c.addedCols} 列`,
+          c.removedCols && `−${c.removedCols} 列`,
+        ];
+  return parts.filter((x): x is string => Boolean(x));
+}
 
 /** Where an agent edit went: the document's draft, waiting for review or already applied. */
 function DraftResult({ docId, name, status, changes }: { docId: string; name: string; status: "pending" | "applied"; changes: Changes }) {
   const { openDoc } = useDocActions();
-  const parts = [
-    changes.cells && `修改 ${changes.cells} 格`,
-    changes.addedRows && `+${changes.addedRows} 行`,
-    changes.removedRows && `−${changes.removedRows} 行`,
-    changes.addedCols && `+${changes.addedCols} 列`,
-    changes.removedCols && `−${changes.removedCols} 列`,
-  ].filter(Boolean);
+  const parts = changeParts(changes);
   return (
     <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1.5">
       <span
