@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Download, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Save, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -215,7 +215,7 @@ export function PreviewPanel({
             disabled={mode !== "clean"}
             onClick={() => onSave(doc.id, excel?.sheet)}
           >
-            <Download />
+            <Save />
           </IconButton>
         </div>
       </div>
