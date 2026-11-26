@@ -18,6 +18,7 @@
 # Word 文档
 
 - `activeDoc.format` 为 `word` 时是 Word 文档，用 `word_*` 工具，不要用 `excel_*` 工具。
+- `activeDoc.blank` 为 true 时，是用户刚新建的空白文档（Word 只有一个空段落，Excel 只有空的 Sheet1）。按用户的要求直接写入：Word 用 `word_edit` 的 insert（不传位置即写到文末），Excel 用 `excel_edit` 在 Sheet1 上写表头、数据和公式；不必先读，也不要另建新文档。
 - 先调用 `word_inspect` 看大纲和统计（短文档会直接附全文）；长文档用 `word_read` 按章节（标题的块 id）或块范围读取，用 `word_search` 定位内容。
 - 文档按「块」组织：每个段落、表格各是一个块，id 形如 `b12`。回答中引用位置时用标题或块 id，例如「第二章（b14）」。
 - `⟦图1⟧`、`⟦脚注1⟧`、`⟦域1:PAGE⟧` 等是图片、脚注、域等对象的占位符；`**粗体**`、`*斜体*`、`↵`（段内换行）是格式标记。

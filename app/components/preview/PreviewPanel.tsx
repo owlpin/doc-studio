@@ -6,6 +6,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { bridge, type DocMeta, type DocPreview } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
+import { BLANK_PROMPTS } from "@/lib/blank";
 import { docIcon } from "../docs/docIcon";
 import { colLetter } from "./rangeLabel";
 import type { SheetSelection } from "./SheetPreview";
@@ -31,6 +32,7 @@ export function PreviewPanel({
   onSelectionChange,
   flash,
   onAskAI,
+  blank = false,
 }: {
   doc: DocMeta | undefined;
   /** A document was selected but isn't in the list yet (just produced by a tool). */
@@ -42,6 +44,8 @@ export function PreviewPanel({
   flash: (msg: string) => void;
   /** Put text in the chat box (e.g. "ask AI about this column"). */
   onAskAI?: (text: string) => void;
+  /** A blank document nothing has been written to: show how to fill it instead of an empty page. */
+  blank?: boolean;
 }) {
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [sheet, setSheet] = useState<string | undefined>();
@@ -271,6 +275,13 @@ export function PreviewPanel({
         <div className="m-4 flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
           <AlertCircle className="mt-0.5 size-4 shrink-0" /> {error}
         </div>
+      ) : blank && (doc.format === "word" || doc.format === "excel") ? (
+        <BlankHint
+          format={doc.format}
+          appName={clientApp?.name ?? null}
+          onPrompt={onAskAI}
+          onOpenExternal={() => onOpenExternal(doc.id)}
+        />
       ) : preview?.kind === "report" && preview.docId === doc.id ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           <Markdown text={preview.markdown} />
@@ -515,5 +526,45 @@ function Legend({ className, label }: { className: string; label: string }) {
       <span className={cn("size-2.5 rounded-sm", className)} />
       {label}
     </span>
+  );
+}
+
+/** Shown for a blank document: it's filled by asking the AI (or in the desktop client). */
+function BlankHint({
+  format,
+  appName,
+  onPrompt,
+  onOpenExternal,
+}: {
+  format: "word" | "excel";
+  appName: string | null;
+  onPrompt?: (text: string) => void;
+  onOpenExternal: () => void;
+}) {
+  const { Icon, color } = docIcon(format);
+  return (
+    <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto px-8 py-10 text-center">
+      <Icon className={cn("size-10 opacity-80", color)} />
+      <div className="space-y-1.5">
+        <div className="text-sm font-medium">这是一个空白{format === "word" ? "文档" : "表格"}</div>
+        <p className="max-w-sm text-sm text-muted-foreground">
+          在左侧告诉 AI 要写什么，写好后在这里审阅；也可以
+          <button type="button" className="mx-0.5 text-foreground underline underline-offset-2 hover:text-primary" onClick={onOpenExternal}>
+            {appName ? `用 ${appName} 打开` : "在客户端中打开"}
+          </button>
+          自己写。
+        </p>
+      </div>
+      {onPrompt && (
+        <div className="flex max-w-md flex-col gap-2">
+          {BLANK_PROMPTS[format].map((p) => (
+            <Button key={p} variant="outline" size="sm" className="h-auto justify-start py-1.5 text-left font-normal whitespace-normal" onClick={() => onPrompt(p)}>
+              <Sparkles className="text-muted-foreground" />
+              {p}
+            </Button>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }

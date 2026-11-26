@@ -33,7 +33,9 @@ import {
 } from "@/components/ui/tooltip";
 import { DocActionsContext, type DocActions } from "@/hooks/useDocActions";
 import { useDocs } from "@/hooks/useDocs";
+import { BLANK_PROMPTS, isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
+import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { cn } from "@/lib/utils";
 
 const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
@@ -82,6 +84,8 @@ export function App() {
     location.hash.includes("settings"),
   );
   const activeDoc = docs.find((d) => d.id === activeId);
+  const activeBlank = isBlankDoc(activeDoc, activeDoc ? drafts[activeDoc.id] : null);
+  const [newKind, setNewKind] = useState<BlankKind | null>(null);
   const [selection, setSelection] = useState<PreviewSelection | null>(null);
   const current = selection && selection.docId === activeId ? selection : null;
   /** What the agent gets as `selection`, and the chip shown above the input. */
@@ -120,17 +124,17 @@ export function App() {
   useEffect(() => bridge?.onOpenSettings(() => setSettingsOpen(true)), []);
 
   // The agent learns which document the user is looking at through clientContext on every turn.
-  const ctxRef = useRef({ activeDoc, docs, selectionRef });
-  ctxRef.current = { activeDoc, docs, selectionRef };
+  const ctxRef = useRef({ activeDoc, docs, selectionRef, activeBlank });
+  ctxRef.current = { activeDoc, docs, selectionRef, activeBlank };
 
   // Same-origin in both modes: Vite proxies /eve/v1 in dev, the app:// protocol in production.
   const agent = useEveAgent({
     prepareSend: (input) => {
-      const { activeDoc: a, docs: all, selectionRef: sel } = ctxRef.current;
+      const { activeDoc: a, docs: all, selectionRef: sel, activeBlank: blank } = ctxRef.current;
       return {
         ...input,
         clientContext: {
-          activeDoc: a ? { docId: a.id, name: a.name, format: a.format } : null,
+          activeDoc: a ? { docId: a.id, name: a.name, format: a.format, ...(blank ? { blank: true } : {}) } : null,
           selection: sel,
           docs: all
             .slice(-20)
@@ -212,6 +216,25 @@ export function App() {
       offError();
     };
   }, [flash]);
+
+  /** Put the caret in the chat box (optionally with `text`). */
+  const focusChat = useCallback((text?: string) => {
+    if (text !== undefined) setInput(text);
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLTextAreaElement>("textarea[data-chat-input]");
+      el?.focus();
+      if (text !== undefined) el?.setSelectionRange(text.length, text.length);
+    });
+  }, []);
+
+  async function createBlank(kind: BlankKind, name: string) {
+    if (!bridge) return;
+    const meta = await bridge.createBlank(kind, name);
+    setNewKind(null);
+    await refreshDocs();
+    setActiveId(meta.id);
+    focusChat();
+  }
 
   async function importDialog() {
     const imported = (await bridge?.importDialog()) ?? [];
@@ -318,6 +341,7 @@ export function App() {
             activeId={activeId}
             onSelect={setActiveId}
             onImport={() => void importDialog()}
+            onNew={setNewKind}
             onRemove={(d) => void removeDoc(d)}
             onOpenExternal={actions.openExternal}
             onSettings={() => setSettingsOpen(true)}
@@ -348,11 +372,16 @@ export function App() {
                               </span>
                             </>
                           ) : (
-                            "先在左侧导入或拖入一个 Excel / CSV / Word 文件。"
+                            "先在左侧新建，或导入、拖入一个 Excel / CSV / Word 文件。"
                           )}
                         </p>
                         <div className="flex max-w-xl flex-wrap justify-center gap-2">
-                          {(activeDoc?.format === "word" ? WORD_SUGGESTIONS : SUGGESTIONS).map((s) => (
+                          {(activeBlank && (activeDoc?.format === "word" || activeDoc?.format === "excel")
+                            ? BLANK_PROMPTS[activeDoc.format]
+                            : activeDoc?.format === "word"
+                              ? WORD_SUGGESTIONS
+                              : SUGGESTIONS
+                          ).map((s) => (
                             <Button
                               key={s}
                               variant="outline"
@@ -519,14 +548,8 @@ export function App() {
                   onOpenDoc={setActiveId}
                   onSelectionChange={setSelection}
                   flash={flash}
-                  onAskAI={(text) => {
-                    setInput(text);
-                    requestAnimationFrame(() => {
-                      const el = document.querySelector<HTMLTextAreaElement>("textarea[data-chat-input]");
-                      el?.focus();
-                      el?.setSelectionRange(text.length, text.length);
-                    });
-                  }}
+                  onAskAI={focusChat}
+                  blank={activeBlank}
                 />
               </aside>
             </ResizablePanel>
@@ -547,6 +570,7 @@ export function App() {
           </div>
         )}
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+        <NewDocDialog kind={newKind} onClose={() => setNewKind(null)} onCreate={createBlank} />
       </div>
     </DocActionsContext.Provider>
   );

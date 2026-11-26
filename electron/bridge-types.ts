@@ -117,6 +117,8 @@ export type DocStudioBridge = {
   removeDoc(docId: string): Promise<void>;
   /** Open in the default desktop app (Word, Excel, WPS…) as a working copy, draft included; saves there come back as versions. */
   openExternal(docId: string): Promise<void>;
+  /** A new empty Word document or Excel workbook named `name` (extension added, made unique). */
+  createBlank(kind: "word" | "excel", name: string): Promise<DocMeta>;
   /** The app the document opens in: its name (macOS) and icon as a data URL; null if unknown. */
   clientApp(docId: string): Promise<{ name: string | null; icon: string | null } | null>;
   onExternalImported(cb: (info: ExternalImport) => void): () => void;

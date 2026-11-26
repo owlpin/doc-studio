@@ -1,11 +1,13 @@
-import { FileSpreadsheet, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
+import { FileInput, FileSpreadsheet, FileType2, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
+import { DropdownMenu } from "radix-ui";
 import { docIcon } from "./docIcon";
+import type { BlankKind } from "./NewDocDialog";
 
 type Props = {
   docs: DocMeta[];
@@ -13,13 +15,15 @@ type Props = {
   activeId: string | null;
   onSelect: (id: string) => void;
   onImport: () => void;
+  /** Start creating a blank document (asks for its name). */
+  onNew: (kind: BlankKind) => void;
   onRemove: (doc: DocMeta) => void;
   onOpenExternal: (docId: string) => void;
   onSettings: () => void;
 };
 
 /** Imported originals with their derived versions nested underneath (lineage via rootId). */
-export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onRemove, onOpenExternal, onSettings }: Props) {
+export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onOpenExternal, onSettings }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -32,27 +36,54 @@ export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onRe
     <aside className="flex w-60 shrink-0 flex-col border-r bg-muted/20">
       <div className="flex h-11 items-center justify-between px-3">
         <span className="text-xs font-medium tracking-wide text-muted-foreground">文档</span>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button variant="ghost" size="icon-sm" onClick={onImport} disabled={!bridge}>
-              <Plus />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent>导入文件（也可拖入窗口）</TooltipContent>
-        </Tooltip>
+        <DropdownMenu.Root>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <DropdownMenu.Trigger asChild>
+                <Button variant="ghost" size="icon-sm" disabled={!bridge} aria-label="新建或导入">
+                  <Plus />
+                </Button>
+              </DropdownMenu.Trigger>
+            </TooltipTrigger>
+            <TooltipContent>新建或导入</TooltipContent>
+          </Tooltip>
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              align="end"
+              sideOffset={4}
+              className="z-50 min-w-44 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+            >
+              <MenuItem icon={<FileType2 className="text-blue-600" />} label="新建 Word 文档" onSelect={() => onNew("word")} />
+              <MenuItem icon={<FileSpreadsheet className="text-green-600" />} label="新建 Excel 表格" onSelect={() => onNew("excel")} />
+              <DropdownMenu.Separator className="my-1 h-px bg-border" />
+              <MenuItem icon={<FileInput />} label="导入文件…" hint="也可拖入窗口" onSelect={onImport} />
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {groups.length === 0 && (
-          <button
-            type="button"
-            onClick={onImport}
-            disabled={!bridge}
-            className="mt-2 flex w-full flex-col items-center gap-2 rounded-lg border border-dashed px-3 py-6 text-xs text-muted-foreground hover:bg-accent/50"
-          >
-            <FileSpreadsheet className="size-6 opacity-50" />
-            导入 Excel / CSV / Word
-          </button>
+          <div className="mt-2 grid gap-1.5">
+            {(
+              [
+                [<FileType2 key="w" className="size-4 text-blue-600" />, "新建 Word 文档", () => onNew("word")],
+                [<FileSpreadsheet key="x" className="size-4 text-green-600" />, "新建 Excel 表格", () => onNew("excel")],
+                [<FileInput key="i" className="size-4" />, "导入 Excel / CSV / Word", onImport],
+              ] as const
+            ).map(([icon, label, run]) => (
+              <button
+                key={label}
+                type="button"
+                onClick={run}
+                disabled={!bridge}
+                className="flex w-full items-center gap-2 rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              >
+                {icon}
+                {label}
+              </button>
+            ))}
+          </div>
         )}
         {groups.map(({ root, children }) => (
           <div key={root.id} className="mb-1">
@@ -145,5 +176,18 @@ function DocRow({
         <Trash2 className="size-3.5" />
       </button>
     </div>
+  );
+}
+
+function MenuItem({ icon, label, hint, onSelect }: { icon: React.ReactNode; label: string; hint?: string; onSelect: () => void }) {
+  return (
+    <DropdownMenu.Item
+      onSelect={onSelect}
+      className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent [&_svg]:size-4"
+    >
+      {icon}
+      <span>{label}</span>
+      {hint && <span className="ml-auto pl-3 text-xs text-muted-foreground">{hint}</span>}
+    </DropdownMenu.Item>
   );
 }

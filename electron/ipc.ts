@@ -2,6 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { createBlankDoc } from "../agent/lib/blank";
 import { DocumentStore } from "../agent/lib/document-store";
 import { IMPORT_FILTERS } from "../agent/lib/formats/registry";
 import type { DocPreview, ProviderPatch } from "./bridge-types";
@@ -29,6 +30,10 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   });
   void external.restore().catch((e) => console.error("[doc-studio] restoring client sessions:", e));
   app.on("will-quit", () => external.close());
+  ipcMain.handle("docs:createBlank", (_e, kind: string, name: string) => {
+    if (kind !== "word" && kind !== "excel") throw new Error(`不支持新建 ${kind} 文档`);
+    return createBlankDoc(store, kind, String(name ?? ""));
+  });
   ipcMain.handle("docs:openExternal", (_e, docId: string) => external.open(String(docId)));
   ipcMain.handle("docs:clientApp", async (_e, docId: string) => {
     const meta = await store.get(String(docId));
