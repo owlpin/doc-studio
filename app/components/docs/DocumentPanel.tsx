@@ -6,6 +6,7 @@ import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { DropdownMenu } from "radix-ui";
+import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { docIcon } from "./docIcon";
 import type { BlankKind } from "./NewDocDialog";
 
@@ -165,6 +166,12 @@ function DocRow({
       onClick={() => onSelect(doc.id)}
       onKeyDown={(e) => e.key === "Enter" && onSelect(doc.id)}
       onDoubleClick={() => onOpenExternal(doc.id)}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData(DOC_DRAG_TYPE, doc.id);
+        e.dataTransfer.setData("text/plain", `@${doc.name} `);
+        e.dataTransfer.effectAllowed = "copy";
+      }}
       className={cn("group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent", active && "bg-accent")}
       title={summary ?? doc.name}
     >

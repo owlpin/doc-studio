@@ -1,7 +1,7 @@
 import { activeTurn } from "eve/events";
 import { useEveAgent } from "eve/react";
 import { useDefaultLayout } from "react-resizable-panels";
-import { FileUp, Plus, Send, Square, X } from "lucide-react";
+import { AtSign, FileUp, Plus, Send, Square, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -12,6 +12,7 @@ import {
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import { MentionPicker } from "@/components/chat/MentionPicker";
 import { MessagePart } from "@/components/chat/MessagePart";
 import { PendingInteractions } from "@/components/chat/PendingInteractions";
 import { DocumentPanel } from "@/components/docs/DocumentPanel";
@@ -36,6 +37,7 @@ import { useDocs } from "@/hooks/useDocs";
 import { BLANK_PROMPTS, isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
+import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
 
 const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
@@ -128,6 +130,8 @@ export function App() {
   // The agent learns which document the user is looking at through clientContext on every turn.
   const ctxRef = useRef({ activeDoc, docs, selectionRef, activeBlank });
   ctxRef.current = { activeDoc, docs, selectionRef, activeBlank };
+  /** Documents the message being sent refers to with `@文件名`. */
+  const refsRef = useRef<MentionRef[]>([]);
 
   // Same-origin in both modes: Vite proxies /eve/v1 in dev, the app:// protocol in production.
   const agent = useEveAgent({
@@ -138,6 +142,7 @@ export function App() {
         clientContext: {
           activeDoc: a ? { docId: a.id, name: a.name, format: a.format, ...(blank ? { blank: true } : {}) } : null,
           selection: sel,
+          ...(refsRef.current.length ? { refs: refsRef.current } : {}),
           docs: all
             .slice(-20)
             .map((d) => ({ docId: d.id, name: d.name, format: d.format })),
@@ -147,6 +152,65 @@ export function App() {
   });
 
   const [input, setInput] = useState("");
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  // `@` references: which document each inserted name meant, and the picker while typing one.
+  const picked = useRef(new Map<string, string>());
+  const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
+  const mentionDocs = useMemo(
+    () => (mention ? filterDocs(docs, mention.query, activeId).slice(0, 50) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mention?.query, docs, activeId],
+  );
+
+  /** Open, update or close the picker for the text and caret. */
+  function syncMention(text: string, caret: number) {
+    const q = mentionQuery(text, caret);
+    setMention((m) => (q ? { ...q, index: m && m.start === q.start && m.query === q.query ? m.index : 0 } : null));
+  }
+
+  function setCaret(at: number) {
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(at, at);
+    });
+  }
+
+  /** Replace the `@query` starting at `start` (up to the caret) with a reference to `doc`. */
+  function pickMention(doc: DocMeta, start = mention?.start) {
+    if (start === undefined) return;
+    const caret = inputRef.current?.selectionStart ?? input.length;
+    const next = insertMention(input, start, Math.max(caret, start + 1), doc.name);
+    picked.current.set(doc.name, doc.id);
+    setInput(next.text);
+    setMention(null);
+    setCaret(next.caret);
+  }
+
+  /** Insert a reference at the caret (the "@" button / a document dropped on the input). */
+  function mentionAtCaret(doc?: DocMeta) {
+    const caret = inputRef.current?.selectionStart ?? input.length;
+    const at = startMention(input, caret);
+    if (!doc) {
+      setInput(at.text);
+      setMention({ start: at.caret - 1, query: "", index: 0 });
+      setCaret(at.caret);
+      return;
+    }
+    const next = insertMention(at.text, at.caret - 1, at.caret, doc.name);
+    picked.current.set(doc.name, doc.id);
+    setInput(next.text);
+    setMention(null);
+    setCaret(next.caret);
+  }
+
+  async function importAndMention() {
+    const start = mention?.start;
+    setMention(null);
+    const imported = (await bridge?.importDialog()) ?? [];
+    const doc = imported.at(-1);
+    if (doc && start !== undefined) pickMention(doc, start);
+    else setCaret(inputRef.current?.selectionStart ?? input.length);
+  }
   const bottomRef = useRef<HTMLDivElement>(null);
   const resuming = agent.status === "resuming";
   const turnOpen = activeTurn(agent.view) !== undefined;
@@ -201,8 +265,9 @@ export function App() {
           .catch((e: Error) => flash(e.message)),
       openExternal: (id) =>
         void bridge?.openExternal(id).catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
+      docs,
     }),
-    [flash],
+    [flash, docs],
   );
 
   // Saves made in Word/Excel/WPS arrive as versions: say so, and follow them from the document that was opened.
@@ -269,11 +334,31 @@ export function App() {
   function submit(text = input) {
     const t = text.trim();
     if (!t || resuming) return;
+    refsRef.current = resolveMentions(t, docs, picked.current);
+    picked.current = new Map();
+    setMention(null);
     setInput("");
     void agent.send(t);
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (mention && !event.nativeEvent.isComposing) {
+      const count = mentionDocs.length + 1; // + "从电脑选择文件…"
+      const move = (d: number) => setMention({ ...mention, index: (mention.index + d + count) % count });
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        return move(event.key === "ArrowDown" ? 1 : -1);
+      }
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        const doc = mentionDocs[mention.index];
+        return doc ? pickMention(doc) : void importAndMention();
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        return setMention(null);
+      }
+    }
     if (
       event.key === "Enter" &&
       !event.shiftKey &&
@@ -509,11 +594,55 @@ export function App() {
                       )}
                     </div>
                   )}
-                  <div className="flex items-end gap-2 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
+                  <div className="relative flex items-end gap-1 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
+                    {mention && (
+                      <MentionPicker
+                        docs={mentionDocs}
+                        index={mention.index}
+                        onHover={(index) => setMention({ ...mention, index })}
+                        onPick={(d) => pickMention(d)}
+                        onImport={() => void importAndMention()}
+                      />
+                    )}
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label="引用文件"
+                          className="text-muted-foreground"
+                          disabled={resuming}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => mentionAtCaret()}
+                        >
+                          <AtSign />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>引用文件（也可输入 @ 或把左侧文档拖进来）</TooltipContent>
+                    </Tooltip>
                     <Textarea
+                      ref={inputRef}
                       data-chat-input
                       value={input}
-                      onChange={(e) => setInput(e.target.value)}
+                      onChange={(e) => {
+                        setInput(e.target.value);
+                        syncMention(e.target.value, e.target.selectionStart);
+                      }}
+                      onSelect={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+                      onBlur={() => setMention(null)}
+                      onDragOver={(e) => {
+                        if (!e.dataTransfer.types.includes(DOC_DRAG_TYPE)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onDrop={(e) => {
+                        const doc = docs.find((d) => d.id === e.dataTransfer.getData(DOC_DRAG_TYPE));
+                        if (!doc) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        mentionAtCaret(doc);
+                      }}
                       onKeyDown={onKeyDown}
                       placeholder="输入消息，Enter 发送，Shift+Enter 换行"
                       disabled={resuming}

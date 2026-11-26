@@ -1,0 +1,90 @@
+/**
+ * `@文件名` references in the chat input. They are plain text (so they read naturally in the
+ * message and in the transcript); which document each one means is resolved when sending.
+ */
+
+/** Drag payload of a document row (dropped on the chat input, it becomes an @ reference). */
+export const DOC_DRAG_TYPE = "application/x-doc-studio-doc";
+
+export type MentionDoc = { id: string; name: string; format: string; createdAt?: string };
+export type MentionRef = { docId: string; name: string; format: string };
+export type Segment = { text: string } | { doc: MentionDoc; text: string };
+
+const startsMention = (text: string, at: number) => text[at] === "@" && (at === 0 || /\s/.test(text[at - 1]!));
+
+/** The `@query` being typed just before the caret, if any (an "@" at a line start or after whitespace, no whitespace since). */
+export function mentionQuery(text: string, caret: number): { start: number; query: string } | null {
+  for (let i = caret - 1; i >= 0; i--) {
+    const ch = text[i]!;
+    if (/\s/.test(ch)) return null;
+    if (ch === "@") return startsMention(text, i) ? { start: i, query: text.slice(i + 1, caret) } : null;
+  }
+  return null;
+}
+
+/** Replace the `@query` at [start, caret) with `@name `. */
+export function insertMention(text: string, start: number, caret: number, name: string): { text: string; caret: number } {
+  const token = `@${name} `;
+  const rest = text.slice(caret).replace(/^ /, "");
+  return { text: text.slice(0, start) + token + rest, caret: start + token.length };
+}
+
+/** Insert `@` at the caret (with a space before it when needed) to start a mention. */
+export function startMention(text: string, caret: number): { text: string; caret: number } {
+  const before = text.slice(0, caret);
+  const lead = before === "" || /\s$/.test(before) ? "@" : " @";
+  return { text: before + lead + text.slice(caret), caret: caret + lead.length };
+}
+
+/** Docs matching a typed query: by name, case-insensitive; the active doc first, then newest. */
+export function filterDocs<T extends MentionDoc>(docs: T[], query: string, activeId?: string | null): T[] {
+  const q = query.toLowerCase();
+  return docs
+    .filter((d) => d.name.toLowerCase().includes(q))
+    .sort(
+      (a, b) =>
+        Number(b.id === activeId) - Number(a.id === activeId) ||
+        Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)) ||
+        (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
+    );
+}
+
+/**
+ * Split text into plain parts and mentions. A mention is "@" + the longest document name that
+ * follows it; `picked` (name -> docId, from the picker) decides between documents of the same name.
+ */
+export function splitMentions(text: string, docs: MentionDoc[], picked?: ReadonlyMap<string, string>): Segment[] {
+  const byName = new Map<string, MentionDoc[]>();
+  for (const d of docs) byName.set(d.name, [...(byName.get(d.name) ?? []), d]);
+  const names = [...byName.keys()].sort((a, b) => b.length - a.length);
+  const out: Segment[] = [];
+  let plain = "";
+  for (let i = 0; i < text.length; i++) {
+    const name = startsMention(text, i) ? names.find((n) => text.startsWith(n, i + 1)) : undefined;
+    if (!name) {
+      plain += text[i];
+      continue;
+    }
+    const same = byName.get(name)!;
+    const id = picked?.get(name);
+    const doc = same.find((d) => d.id === id) ?? [...same].sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0]!;
+    if (plain) out.push({ text: plain });
+    plain = "";
+    out.push({ doc, text: `@${name}` });
+    i += name.length;
+  }
+  if (plain) out.push({ text: plain });
+  return out;
+}
+
+/** The documents a message refers to, in order, without duplicates. */
+export function resolveMentions(text: string, docs: MentionDoc[], picked?: ReadonlyMap<string, string>): MentionRef[] {
+  const seen = new Set<string>();
+  const refs: MentionRef[] = [];
+  for (const s of splitMentions(text, docs, picked)) {
+    if (!("doc" in s) || seen.has(s.doc.id)) continue;
+    seen.add(s.doc.id);
+    refs.push({ docId: s.doc.id, name: s.doc.name, format: s.doc.format });
+  }
+  return refs;
+}
