@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Download, FileSpreadsheet, FileText, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Download, FileSpreadsheet, FileText, Loader2, Plus, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -269,25 +269,154 @@ export function PreviewPanel({
               />
             </Suspense>
           </div>
-          <div className="flex shrink-0 gap-0.5 overflow-x-auto border-t bg-muted/30 px-2 py-1">
-            {excel.sheets.map((s) => (
-              <button
-                key={s.name}
-                type="button"
-                onClick={() => setSheet(s.name)}
-                className={cn(
-                  "shrink-0 rounded px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent",
-                  s.name === excel.sheet && "bg-background font-medium text-foreground shadow-xs",
-                  s.hidden && "italic opacity-60",
-                )}
-                title={`${s.rowCount} 行 × ${s.colCount} 列`}
-              >
-                {s.name}
-              </button>
-            ))}
-          </div>
+          <SheetTabs
+            sheets={excel.sheets}
+            active={excel.sheet}
+            editable={editable}
+            onSelect={setSheet}
+            onOp={(op, label, next) => {
+              applyOps([op], label);
+              if (next !== undefined) setSheet(next);
+            }}
+          />
         </>
       ) : null}
+    </div>
+  );
+}
+
+type SheetInfo = ExcelPreview["sheets"][number];
+
+/** Bottom sheet tabs: switch, add (+), rename (double-click), and a right-click menu. */
+function SheetTabs({
+  sheets,
+  active,
+  editable,
+  onSelect,
+  onOp,
+}: {
+  sheets: SheetInfo[];
+  active: string;
+  editable: boolean;
+  onSelect: (name: string) => void;
+  /** `next`: the sheet to show afterwards. */
+  onOp: (op: DraftOp, label: string, next?: string) => void;
+}) {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; name: string } | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+
+  const freeName = (base: string) => {
+    const taken = new Set(sheets.map((s) => s.name.toLowerCase()));
+    for (let i = 1; ; i++) {
+      const n = i === 1 && base !== "工作表" ? base : `${base}${i}`;
+      if (!taken.has(n.toLowerCase())) return n;
+    }
+  };
+  const rename = (from: string, to: string) => {
+    setRenaming(null);
+    const name = to.trim();
+    if (name && name !== from) onOp({ kind: "renameSheet", sheet: from, name }, `重命名工作表「${from}」`, name);
+  };
+  const run = (action: string, name: string) => {
+    setMenu(null);
+    const i = sheets.findIndex((s) => s.name === name);
+    if (action === "rename") setRenaming(name);
+    else if (action === "duplicate") {
+      const copy = freeName(`${name} 副本`);
+      onOp({ kind: "duplicateSheet", sheet: name, name: copy }, `复制工作表「${name}」`, copy);
+    } else if (action === "left" && i > 0) onOp({ kind: "moveSheet", sheet: name, to: i - 1 }, `移动工作表「${name}」`);
+    else if (action === "right" && i < sheets.length - 1) onOp({ kind: "moveSheet", sheet: name, to: i + 1 }, `移动工作表「${name}」`);
+    else if (action === "delete" && window.confirm(`删除工作表「${name}」？保存前可以撤销。`))
+      onOp({ kind: "deleteSheet", sheet: name }, `删除工作表「${name}」`, name === active ? sheets[i === 0 ? 1 : i - 1]?.name : undefined);
+  };
+
+  return (
+    <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-t bg-muted/30 px-2 py-1">
+      {sheets.map((s) =>
+        renaming === s.name ? (
+          <input
+            key={s.name}
+            autoFocus
+            defaultValue={s.name}
+            maxLength={31}
+            className="w-28 shrink-0 rounded border bg-background px-2 py-0.5 text-xs outline-none"
+            onFocus={(e) => e.target.select()}
+            onBlur={(e) => rename(s.name, e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) rename(s.name, (e.target as HTMLInputElement).value);
+              else if (e.key === "Escape") setRenaming(null);
+            }}
+          />
+        ) : (
+          <button
+            key={s.name}
+            type="button"
+            onClick={() => onSelect(s.name)}
+            onDoubleClick={() => editable && setRenaming(s.name)}
+            onContextMenu={(e) => {
+              if (!editable) return;
+              e.preventDefault();
+              setMenu({ x: e.clientX, y: e.clientY, name: s.name });
+            }}
+            className={cn(
+              "shrink-0 rounded px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent",
+              s.name === active && "bg-background font-medium text-foreground shadow-xs",
+              s.hidden && "italic opacity-60",
+            )}
+            title={`${s.rowCount} 行 × ${s.colCount} 列${editable ? "（双击重命名，右键更多操作）" : ""}`}
+          >
+            {s.name}
+          </button>
+        ),
+      )}
+      {editable && (
+        <button
+          type="button"
+          aria-label="新建工作表"
+          title="新建工作表"
+          className="ml-0.5 flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent"
+          onClick={() => {
+            const name = freeName("工作表");
+            onOp({ kind: "addSheet", sheet: name }, `新建工作表「${name}」`, name);
+          }}
+        >
+          <Plus className="size-3.5" />
+        </button>
+      )}
+      {menu && (
+        <div
+          className="fixed z-50 min-w-32 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+          style={{ left: Math.min(menu.x, window.innerWidth - 150), top: Math.max(8, menu.y - 190) }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {[
+            ["rename", "重命名"],
+            ["duplicate", "复制"],
+            ["left", "左移"],
+            ["right", "右移"],
+            ["delete", "删除"],
+          ].map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              className={cn("flex w-full rounded-sm px-2 py-1.5 text-left hover:bg-accent", k === "delete" && "text-destructive")}
+              onClick={() => run(k!, menu.name)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

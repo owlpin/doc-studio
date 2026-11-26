@@ -9,6 +9,7 @@ import {
   diffSheet,
   initialState,
   isMinor,
+  originSheet,
   reorigin,
   type DraftState,
   type SheetDiff,
@@ -50,6 +51,7 @@ type Checkpoint = { ids: string[]; state: DraftState; heavy: boolean };
 const KEEP_HEAVY = 4;
 const KEEP_LIGHT = 2;
 const KEEP_DOCS = 2;
+const SHEET_OPS = new Set<DraftOp["kind"]>(["addSheet", "renameSheet", "deleteSheet", "duplicateSheet", "moveSheet"]);
 const isHeavy = (ops: DraftOp[]) => ops.some((o) => o.kind !== "setCells");
 
 /** Rows touched by cell-only ops (null when an op can move rows or columns). */
@@ -182,12 +184,14 @@ export class DraftService {
         diffs = after.sheets
           .filter((s) => input.ops.some((o) => o.sheet === s.name))
           .map((s) => {
-            const b = before.sheets.find((x) => x.name === s.name);
+            const b = originSheet(before, s);
             const inPlace = rows && b && b.rows.length === s.rows.length && b.colCount === s.colCount;
             return { sheet: s.name, ...diffSheet(b, s, undefined, inPlace ? rows : undefined) };
           });
       }
-      const status = input.author === "user" || (m.pending.length === 0 && isMinor(diffs)) ? "applied" : "pending";
+      // Sheet-level changes (add/rename/delete/…) always go through review when the agent makes them.
+      const sheetOps = input.ops.some((o) => SHEET_OPS.has(o.kind));
+      const status = input.author === "user" || (m.pending.length === 0 && !sheetOps && isMinor(diffs)) ? "applied" : "pending";
       const entry: DraftEntry = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,
@@ -270,10 +274,12 @@ export class DraftService {
     if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
     const entries = m.draft?.entries ?? [];
     if (!entries.length) throw new Error("没有需要保存的修改");
-    const ext = m.meta.ext === "csv" ? "csv" : "xlsx";
+    // A CSV holds one sheet: once sheets were added, save a workbook instead.
+    const ext = m.meta.ext === "csv" && m.applied.sheets.length === 1 ? "csv" : "xlsx";
     const warnings: string[] = [];
     if (m.meta.ext === "xlsm") warnings.push("宏（VBA）不会保留，保存为 .xlsx");
     if (m.meta.ext === "xls") warnings.push(".xls 另存为 .xlsx，原有格式不会保留");
+    if (m.meta.ext === "csv" && ext === "xlsx") warnings.push("CSV 只能保存一个工作表，已保存为 .xlsx 工作簿");
     const meta = await this.docs.create({
       name: name ? withExt(name, ext) : derivedName(m.meta.name, "编辑", ext),
       ext,
@@ -332,7 +338,7 @@ export class DraftService {
     const state = m.current;
     const s = this.pickSheet(state, sheet);
     const before = mode === "review" ? m.reviewBase : m.initial;
-    const diff = mode === "clean" ? null : diffSheet(before.sheets.find((b) => b.name === s.name), s);
+    const diff = mode === "clean" ? null : diffSheet(originSheet(before, s), s);
     if (diff && mode === "draft") diff.removedRows = []; // ghosts only while reviewing
     const { rows, formulas } = this.slice(s, 0, PREVIEW_WINDOW);
     const entries = m.draft?.entries ?? [];

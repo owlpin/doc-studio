@@ -258,12 +258,15 @@ describe("draft service + writer", () => {
     const sheet = "销售";
     const snap = (m: any) =>
       JSON.stringify(
-        [m.applied, m.current].map((st: any) => st.sheets.map((x: any) => [x.rows, x.formulas, x.rowOrigin, x.colOrigin, x.colCount])),
+        [m.applied, m.current].map((st: any) =>
+          st.sheets.map((x: any) => [x.name, x.sheetOrigin, x.copiedFrom ?? null, x.rows, x.formulas, x.rowOrigin, x.colOrigin, x.colCount]),
+        ),
       );
     const check = async () => {
       const fresh = new DraftService(new DocumentStore(), readWorkbook);
       expect(snap(await service.load(docId))).toBe(snap(await fresh.load(docId)));
-      const [a, b] = [await service.preview(docId, sheet), await fresh.preview(docId, sheet)];
+      const name = (await service.load(docId)).current.sheets[0]!.name;
+      const [a, b] = [await service.preview(docId, name), await fresh.preview(docId, name)];
       expect(JSON.stringify(a.diff)).toBe(JSON.stringify(b.diff));
     };
     const user = (cells: any[]) => service.addEntry(docId, { author: "user", label: "e", ops: [{ kind: "setCells", sheet, cells }] });
@@ -289,6 +292,79 @@ describe("draft service + writer", () => {
     await check();
     await service.reject(docId);
     await check();
+    // Sheet identity through checkpoints: rename, copy, edit the copy, then a pending rename.
+    await service.addEntry(docId, { author: "user", label: "r", ops: [{ kind: "renameSheet", sheet, name: "销售2" }] });
+    await service.addEntry(docId, { author: "user", label: "c", ops: [{ kind: "duplicateSheet", sheet: "销售2", name: "副本" }] });
+    await service.addEntry(docId, { author: "user", label: "e", ops: [{ kind: "setCells", sheet: "副本", cells: [{ r: 2, c: 1, v: "改" }] }] });
+    await check();
+    await service.addEntry(docId, { author: "agent", label: "p", ops: [{ kind: "renameSheet", sheet: "副本", name: "副本2" }] });
+    await check();
+    await service.accept(docId);
+    await check();
+    const m = await service.load(docId);
+    expect(m.applied.sheets.map((x) => [x.name, x.sheetOrigin, x.copiedFrom ?? null])).toEqual([
+      ["销售2", "销售", null],
+      ["副本2", null, "销售"],
+      ["说明", "说明", null],
+    ]);
     await service.discard(docId);
+  });
+
+  it("sheet management: rename/duplicate/delete/move/add keep styles and fix references", async () => {
+    const docId = await importSales("工作表.xlsx");
+    const service = drafts();
+    const add = (ops: any[]) => service.addEntry(docId, { author: "user", label: "s", ops });
+    // A formula on 说明 that points at 销售, so the rename has something to rewrite.
+    await add([{ kind: "setCells", sheet: "说明", cells: [{ r: 1, c: 0, v: null, f: "SUM(销售!E3:E7)" }] }]);
+    await add([{ kind: "renameSheet", sheet: "销售", name: "Sales 2026" }]);
+    let m = await service.load(docId);
+    expect(m.current.sheets.map((s) => s.name)).toEqual(["Sales 2026", "说明"]);
+    expect(m.current.sheets[1]!.formulas[1]).toEqual({ 0: "SUM('Sales 2026'!E3:E7)" });
+    // Renaming alone is not a cell change.
+    expect((await service.preview(docId, "Sales 2026")).diff!.changedCount).toBe(0);
+
+    await add([{ kind: "duplicateSheet", sheet: "Sales 2026", name: "副本" }]);
+    await add([{ kind: "setCells", sheet: "副本", cells: [{ r: 2, c: 1, v: "副本改" }] }]);
+    m = await service.load(docId);
+    expect(m.current.sheets[0]!.rows[2]![1]).toBe("华东"); // the original is untouched
+    expect((await service.preview(docId, "副本")).diff!.addedRows.length).toBeGreaterThan(0); // a copy is new
+
+    await add([{ kind: "addSheet", sheet: "汇总" }]);
+    await add([{ kind: "setCells", sheet: "汇总", cells: [{ r: 0, c: 0, v: "合计" }] }]);
+    await add([{ kind: "moveSheet", sheet: "说明", to: 0 }]);
+    await expect(add([{ kind: "renameSheet", sheet: "汇总", name: "说明" }])).rejects.toThrow(/已存在/);
+    await expect(add([{ kind: "addSheet", sheet: "a/b" }])).rejects.toThrow(/字符/);
+
+    const { meta } = await service.commit(docId);
+    const wb = await openSaved(meta.id);
+    expect(wb.worksheets.map((w) => w.name)).toEqual(["说明", "Sales 2026", "副本", "汇总"]);
+    const sales = wb.getWorksheet("Sales 2026")!;
+    expect(sales.getCell("A1").isMerged).toBe(true);
+    expect(sales.getCell("A3").value).toBeInstanceOf(Date);
+    expect(sales.getColumn(1).width).toBe(14);
+    const copy = wb.getWorksheet("副本")!;
+    expect(copy.getCell("B3").value).toBe("副本改");
+    expect(copy.getCell("A1").isMerged).toBe(true); // copied with its merges and formats
+    expect(copy.getColumn(1).width).toBe(14);
+    expect((copy.getCell("F4").value as any).formula).toBe("D4*E4");
+    expect(wb.getWorksheet("说明")!.getCell("A1").font?.color?.argb).toBe("FFFF0000");
+    expect((wb.getWorksheet("说明")!.getCell("A2").value as any).formula).toBe("SUM('Sales 2026'!E3:E7)");
+    expect(wb.getWorksheet("汇总")!.getCell("A1").value).toBe("合计");
+
+    // Deleting a sheet turns references to it into #REF! and drops it from the file.
+    const id2 = await importSales("删表.xlsx");
+    await service.addEntry(id2, { author: "user", label: "f", ops: [{ kind: "setCells", sheet: "说明", cells: [{ r: 1, c: 0, v: null, f: "销售!E3*2" }] }] });
+    await service.addEntry(id2, { author: "user", label: "d", ops: [{ kind: "deleteSheet", sheet: "销售" }] });
+    await expect(service.addEntry(id2, { author: "user", label: "d", ops: [{ kind: "deleteSheet", sheet: "说明" }] })).rejects.toThrow(/至少/);
+    const saved = await openSaved((await service.commit(id2)).meta.id);
+    expect(saved.worksheets.map((w) => w.name)).toEqual(["说明"]);
+    expect((saved.getWorksheet("说明")!.getCell("A2").value as any).formula).toBe("#REF!*2");
+  });
+
+  it("agent sheet changes always wait for review", async () => {
+    const docId = await importSales("审阅表.xlsx");
+    const r = await drafts().addEntry(docId, { author: "agent", label: "x", ops: [{ kind: "renameSheet", sheet: "说明", name: "备注" }] });
+    expect(r.entry.status).toBe("pending");
+    await drafts().discard(docId);
   });
 });

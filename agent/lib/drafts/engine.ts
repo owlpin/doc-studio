@@ -14,7 +14,16 @@ export type SheetState = SheetGrid & {
   formulas: (Record<number, string> | undefined)[];
   rowOrigin: (number | null)[];
   colOrigin: (number | null)[];
+  /** Name of this sheet in the starting state (null = sheet added since). Survives renames. */
+  sheetOrigin: string | null;
+  /** For a duplicated sheet: the starting-state sheet it was copied from (rows/cols index into it). */
+  copiedFrom?: string | null;
 };
+
+/** The sheet of `before` that `s` descends from (by identity, not by its current name). */
+export function originSheet(before: DraftState, s: SheetState): SheetState | undefined {
+  return s.sheetOrigin === null ? undefined : before.sheets.find((b) => b.name === s.sheetOrigin);
+}
 
 export type DraftState = { sheets: SheetState[]; definedNames: WorkbookGrid["definedNames"] };
 
@@ -35,6 +44,7 @@ export function initialState(wb: WorkbookGrid): DraftState {
       formulas: g.formulas ?? [],
       rowOrigin: g.rows.map((_, i) => i),
       colOrigin: Array.from({ length: g.colCount }, (_, i) => i),
+      sheetOrigin: g.name,
     })),
   };
 }
@@ -47,6 +57,8 @@ export function reorigin(state: DraftState): DraftState {
       ...s,
       rowOrigin: s.rows.map((_, i) => i),
       colOrigin: Array.from({ length: s.colCount }, (_, i) => i),
+      sheetOrigin: s.name,
+      copiedFrom: undefined,
     })),
   };
 }
@@ -59,10 +71,17 @@ export function composeOrigins(state: DraftState, base: DraftState): DraftState 
   return {
     definedNames: state.definedNames,
     sheets: state.sheets.map((s) => {
-      const b = base.sheets.find((x) => x.name === s.name);
-      if (!b) return { ...s };
+      // Rows of a copy index into the sheet it was copied from.
+      const via = s.copiedFrom ?? s.sheetOrigin;
+      const b = via === null || via === undefined ? undefined : base.sheets.find((x) => x.name === via);
+      const mapped = {
+        sheetOrigin: s.sheetOrigin === null ? null : (base.sheets.find((x) => x.name === s.sheetOrigin)?.sheetOrigin ?? null),
+        copiedFrom: s.copiedFrom ? (b?.copiedFrom ?? b?.sheetOrigin ?? null) : b?.copiedFrom,
+      };
+      if (!b) return { ...s, ...mapped, rowOrigin: s.rowOrigin.map(() => null), colOrigin: s.colOrigin.map(() => null) };
       return {
         ...s,
+        ...mapped,
         rowOrigin: s.rowOrigin.map((o) => (o === null ? null : (b.rowOrigin[o] ?? null))),
         colOrigin: s.colOrigin.map((o) => (o === null ? null : (b.colOrigin[o] ?? null))),
       };
@@ -154,6 +173,14 @@ function growRows(s: SheetState, count: number) {
 
 /** Apply one op in place. Returns a human-readable log line. */
 export function applyOp(state: DraftState, op: DraftOp): string {
+  switch (op.kind) {
+    case "addSheet":
+    case "renameSheet":
+    case "deleteSheet":
+    case "duplicateSheet":
+    case "moveSheet":
+      return applySheetOp(state, op);
+  }
   const i = sheetIndex(state, op.sheet);
   const s = own(state, i);
   switch (op.kind) {
@@ -228,6 +255,113 @@ export function applyOp(state: DraftState, op: DraftOp): string {
     }
     case "transform":
       return applyTransformOp(s, op.headerRow, op.ops);
+  }
+}
+
+const BAD_SHEET_CHARS = /[\\/?*[\]:]/;
+
+function checkSheetName(state: DraftState, name: string, except?: string): string {
+  const n = name.trim();
+  if (!n) throw new Error("工作表名称不能为空");
+  if (n.length > 31) throw new Error(`工作表名称「${n}」超过 31 个字符`);
+  if (BAD_SHEET_CHARS.test(n)) throw new Error(`工作表名称不能包含 \\ / ? * [ ] : 这些字符`);
+  if (/^'|'$/.test(n)) throw new Error("工作表名称不能以单引号开头或结尾");
+  const lower = n.toLowerCase();
+  if (state.sheets.some((s) => s.name.toLowerCase() === lower && s.name !== except)) throw new Error(`已存在名为「${n}」的工作表`);
+  return n;
+}
+
+/** Sheet name as it appears in a formula reference. */
+export function quoteSheet(name: string): string {
+  return /^[A-Za-z_À-￿][\w.À-￿]*$/.test(name) && !/^[A-Za-z]{1,3}\d+$/.test(name) ? name : `'${name.replace(/'/g, "''")}'`;
+}
+
+/** Point references at sheet `from` to `to` (null: the sheet was deleted -> #REF!). */
+function retargetSheetRefs(state: DraftState, from: string, to: string | null) {
+  const lower = from.toLowerCase();
+  state.sheets.forEach((s0, idx) => {
+    if (!s0.formulas.some((row) => row && Object.values(row).some((f) => f.toLowerCase().includes(lower)))) return;
+    const s = own(state, idx);
+    for (let r = 0; r < s.formulas.length; r++) {
+      const rec = s.formulas[r];
+      if (!rec) continue;
+      let w: Record<number, string> | undefined;
+      for (const k of Object.keys(rec)) {
+        const f = rec[Number(k)]!;
+        const next = rewriteRefs(f, (ref, text) =>
+          ref.sheet?.toLowerCase() === lower ? (to === null ? "#REF!" : formatRef(quoteSheet(to), ref)) : text,
+        );
+        if (next !== f) (w ??= formulasW(s, r, false)!)[Number(k)] = next;
+      }
+    }
+  });
+}
+
+function applySheetOp(state: DraftState, op: Extract<DraftOp, { kind: "addSheet" | "renameSheet" | "deleteSheet" | "duplicateSheet" | "moveSheet" }>): string {
+  switch (op.kind) {
+    case "addSheet": {
+      const name = checkSheetName(state, op.sheet);
+      const sheet: SheetState = {
+        name,
+        hidden: false,
+        rows: [],
+        rowCount: 0,
+        colCount: 0,
+        merges: [],
+        formulaCount: 0,
+        referencedSheets: [],
+        formulas: [],
+        rowOrigin: [],
+        colOrigin: [],
+        sheetOrigin: null,
+      };
+      owned.set(sheet, new WeakSet());
+      state.sheets.splice(Math.min(op.at ?? state.sheets.length, state.sheets.length), 0, sheet);
+      return `新建工作表「${name}」`;
+    }
+    case "renameSheet": {
+      const i = sheetIndex(state, op.sheet);
+      const name = checkSheetName(state, op.name, op.sheet);
+      if (name === op.sheet) return `工作表「${name}」名称未变`;
+      own(state, i).name = name;
+      retargetSheetRefs(state, op.sheet, name);
+      return `工作表「${op.sheet}」重命名为「${name}」`;
+    }
+    case "deleteSheet": {
+      const i = sheetIndex(state, op.sheet);
+      if (state.sheets.length <= 1) throw new Error("工作簿至少要保留一个工作表");
+      state.sheets.splice(i, 1);
+      retargetSheetRefs(state, op.sheet, null);
+      return `删除工作表「${op.sheet}」`;
+    }
+    case "duplicateSheet": {
+      const i = sheetIndex(state, op.sheet);
+      const name = checkSheetName(state, op.name);
+      const src = state.sheets[i]!;
+      // Shares rows with the source until either is written (both get copied on write).
+      const copy: SheetState = {
+        ...src,
+        name,
+        hidden: false,
+        rows: [...src.rows],
+        formulas: [...src.formulas],
+        rowOrigin: [...src.rowOrigin],
+        colOrigin: [...src.colOrigin],
+        merges: [...src.merges],
+        sheetOrigin: null,
+        copiedFrom: src.copiedFrom ?? src.sheetOrigin,
+      };
+      owned.set(copy, new WeakSet());
+      state.sheets.splice(i + 1, 0, copy);
+      return `复制工作表「${op.sheet}」为「${name}」`;
+    }
+    case "moveSheet": {
+      const i = sheetIndex(state, op.sheet);
+      const [s] = state.sheets.splice(i, 1);
+      const to = Math.min(op.to, state.sheets.length);
+      state.sheets.splice(to, 0, s!);
+      return `移动工作表「${op.sheet}」到第 ${to + 1} 位`;
+    }
   }
 }
 

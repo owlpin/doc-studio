@@ -75,16 +75,32 @@ export async function writeDraft(opts: {
     cell.value = v;
   };
 
+  // Sheets are matched by identity (sheetOrigin), so renamed sheets keep their worksheet, and
+  // copies start from a cell-by-cell copy of their source worksheet.
+  const source = new Map((patching ? wb.worksheets : []).map((ws) => [ws.name, ws]));
+  const used = new Set<Worksheet>();
+  const placed: { ws: Worksheet; name: string }[] = [];
+  let tmp = 0;
   for (const fs of final.sheets) {
-    const bs = base.sheets.find((s) => s.name === fs.name);
-    let ws = patching ? wb.getWorksheet(fs.name) : undefined;
-    if (!ws || !bs) {
-      ws = wb.addWorksheet(safeSheetName(fs.name));
+    const origin = fs.sheetOrigin ? source.get(fs.sheetOrigin) : undefined;
+    const from = !origin && fs.copiedFrom ? source.get(fs.copiedFrom) : undefined;
+    const bs = base.sheets.find((s) => s.name === (origin ? fs.sheetOrigin : fs.copiedFrom));
+    let ws: Worksheet;
+    if (origin && bs) ws = origin;
+    else if (from && bs) {
+      ws = wb.addWorksheet(`__ds_tmp_${tmp++}`);
+      copyWorksheet(from, ws);
+    } else {
+      ws = wb.addWorksheet(`__ds_tmp_${tmp++}`);
+      placed.push({ ws, name: fs.name });
+      used.add(ws);
       fs.rows.forEach((row, r) => row.forEach((v, c) => {
-        if (v !== null || fs.formulas[r]?.[c]) writeValue(ws!.getCell(r + 1, c + 1), v, fs.formulas[r]?.[c], undefined);
+        if (v !== null || fs.formulas[r]?.[c]) writeValue(ws.getCell(r + 1, c + 1), v, fs.formulas[r]?.[c], undefined);
       }));
       continue;
     }
+    used.add(ws);
+    placed.push({ ws, name: fs.name });
     const identity =
       fs.rowOrigin.length === bs.rows.length &&
       fs.colCount === bs.colCount &&
@@ -93,9 +109,38 @@ export async function writeDraft(opts: {
     if (identity) patchCells(ws, bs, fs, writeValue);
     else warnings.push(...rebuildSheet(ws, bs, fs, writeValue));
   }
+  for (const ws of [...source.values()]) if (!used.has(ws)) wb.removeWorksheet(ws.id);
+  // Two passes so swapping names (A <-> B) never collides; orderNo sets the tab order.
+  placed.forEach(({ ws }, i) => (ws.name = `__ds_name_${i}`));
+  placed.forEach(({ ws, name }, i) => {
+    ws.name = safeSheetName(name);
+    (ws as unknown as { orderNo: number }).orderNo = i;
+  });
   if (wroteFormula) wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
   await wb.xlsx.writeFile(outPath);
   return warnings;
+}
+
+/** Cell values, styles, sizes, merges and frozen panes of `src` into the empty `dst`. */
+function copyWorksheet(src: Worksheet, dst: Worksheet) {
+  let maxCol = 0;
+  src.eachRow({ includeEmpty: true }, (row, rn) => {
+    const out = dst.getRow(rn);
+    if (row.height) out.height = row.height;
+    row.eachCell({ includeEmpty: true }, (cell, cn) => {
+      maxCol = Math.max(maxCol, cn);
+      const target = out.getCell(cn);
+      target.value = cell.value;
+      target.style = JSON.parse(JSON.stringify(cell.style ?? {}));
+    });
+  });
+  for (let c = 1; c <= maxCol; c++) {
+    const w = src.getColumn(c).width;
+    if (w) dst.getColumn(c).width = w;
+  }
+  const merges = Object.values((src as unknown as { _merges: Record<string, { range: string }> })._merges ?? {});
+  for (const m of merges) dst.mergeCells(m.range);
+  dst.views = JSON.parse(JSON.stringify(src.views ?? []));
 }
 
 type WriteValue = (cell: ExcelCell, v: Cell, f: string | undefined, numFmt: string | undefined) => void;

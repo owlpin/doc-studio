@@ -28,6 +28,12 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("deleteRows"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
   z.object({ kind: z.literal("insertCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
   z.object({ kind: z.literal("deleteCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
+  // Sheet management. `sheet` is the sheet acted on (for addSheet: the new sheet's name).
+  z.object({ kind: z.literal("addSheet"), sheet: z.string(), at: z.number().int().min(0).optional() }),
+  z.object({ kind: z.literal("renameSheet"), sheet: z.string(), name: z.string() }),
+  z.object({ kind: z.literal("deleteSheet"), sheet: z.string() }),
+  z.object({ kind: z.literal("duplicateSheet"), sheet: z.string(), name: z.string() }),
+  z.object({ kind: z.literal("moveSheet"), sheet: z.string(), to: z.number().int().min(0) }),
   z.object({
     kind: z.literal("transform"),
     sheet: z.string(),
