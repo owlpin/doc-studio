@@ -443,6 +443,18 @@ describe("draft service + writer", () => {
     expect(ws.getCell("A4").value).toBeInstanceOf(Date); // date format kept beside the new formats
   });
 
+  it("formatting a range past the data doesn't grow the sheet", async () => {
+    const docId = await importSales("大范围格式.xlsx");
+    const f = await run(formatTool, { docId, sheet: "销售", actions: [{ type: "style", range: "A1:Z1000", style: { bold: true } }] });
+    expect(f.status).toBe("applied"); // no "990 added rows"
+    const p = await drafts().preview(docId, "销售");
+    expect([p.rowCount, p.colCount]).toEqual([7, 6]);
+    expect(p.styles).toHaveLength(7 * 6);
+    const ws = (await openSaved((await drafts().commit(docId)).meta.id)).getWorksheet("销售")!;
+    expect(ws.rowCount).toBe(7);
+    expect(ws.getCell("A1").isMerged).toBe(true); // patched in place, not rebuilt
+  });
+
   it("formatting moves through transforms and sorting", () => {
     const g = {
       definedNames: [],

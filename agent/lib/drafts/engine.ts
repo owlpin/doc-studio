@@ -295,19 +295,21 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       return `${insert ? "插入" : "删除"} ${op.count} 列（${colLetter(at)} 列${insert ? "前" : "起"}）`;
     }
     case "format": {
-      if (op.r1 < op.r0 || op.c1 < op.c0) return "没有要设置格式的单元格";
-      growCols(s, op.c1 + 1);
-      growRows(s, op.r1 + 1);
-      for (let r = op.r0; r <= op.r1; r++) {
+      // Formatting never grows the sheet: a range past the data (A1:Z1000 on a small table, a
+      // whole column) only covers the cells that exist.
+      const r1 = Math.min(op.r1, s.rows.length - 1);
+      const c1 = Math.min(op.c1, s.colCount - 1);
+      if (r1 < op.r0 || c1 < op.c0) return "范围内没有单元格，未设置格式";
+      for (let r = op.r0; r <= r1; r++) {
         const rec = recordW(s, "styles", r, true)!;
-        for (let c = op.c0; c <= op.c1; c++) {
+        for (let c = op.c0; c <= c1; c++) {
           const next = mergeStyle(rec[c], op.style);
           if (next) rec[c] = next;
           else delete rec[c];
         }
         if (!Object.keys(rec).length) s.styles[r] = undefined;
       }
-      return `设置 ${(op.r1 - op.r0 + 1) * (op.c1 - op.c0 + 1)} 个单元格的格式`;
+      return `设置 ${(r1 - op.r0 + 1) * (c1 - op.c0 + 1)} 个单元格的格式`;
     }
     case "addValidation": {
       // A new rule replaces older ones on the cells it covers (as in Excel); the rest keep theirs.
