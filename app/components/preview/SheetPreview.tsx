@@ -13,8 +13,8 @@ import {
   type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Highlighter, Italic, PaintBucket, RemoveFormatting, Snowflake } from "lucide-react";
-import { bridge, type Cell, type CellStyle, type ConditionalFormat, type SheetDiff } from "@/lib/bridge";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Highlighter, Italic, ListChecks, PaintBucket, RemoveFormatting, Snowflake } from "lucide-react";
+import { bridge, type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
 import { cn } from "@/lib/utils";
 
@@ -26,7 +26,9 @@ export type StructureOp =
   | { kind: "format"; r0: number; r1: number; c0: number; c1: number; style: CellStyle }
   | { kind: "freeze"; rows: number; cols: number }
   | ({ kind: "addConditional"; r0: number; r1: number; c0: number; c1: number; rule: ConditionalRule })
-  | { kind: "clearConditional"; r0: number; r1: number; c0: number; c1: number };
+  | { kind: "clearConditional"; r0: number; r1: number; c0: number; c1: number }
+  | { kind: "addValidation"; r0: number; r1: number; c0: number; c1: number; rule: DataValidation["rule"] }
+  | { kind: "clearValidation"; r0: number; r1: number; c0: number; c1: number };
 type ConditionalRule = Pick<ConditionalFormat, "when" | "style">;
 /** 0-based, inclusive, in sheet coordinates. */
 export type SheetSelection = { r0: number; c0: number; r1: number; c1: number };
@@ -45,6 +47,7 @@ type Props = {
   /** Frozen panes set in the draft. */
   freeze?: { rows: number; cols: number } | null;
   conditional?: ConditionalFormat[];
+  validations?: DataValidation[];
   diff: SheetDiff | null;
   mode: "clean" | "draft" | "review";
   editable: boolean;
@@ -114,6 +117,27 @@ export function colLetter(i: number) {
 const addr = (r: number, c: number) => `${colLetter(c)}${r + 1}`;
 export const rangeLabel = (s: SheetSelection) =>
   s.r0 === s.r1 && s.c0 === s.c1 ? addr(s.r0, s.c0) : `${addr(s.r0, s.c0)}:${addr(s.r1, s.c1)}`;
+
+/** Why (r, c)'s value breaks a data validation, or undefined when it's fine. */
+function violation(list: DataValidation[], r: number, c: number, v: Cell): string | undefined {
+  if (v === null || v === "") return undefined;
+  for (const d of list) {
+    if (r < d.r0 || r > d.r1 || c < d.c0 || c > d.c1) continue;
+    const rule = d.rule;
+    if (rule.type === "list") {
+      if (!rule.values.includes(String(v))) return `只允许：${rule.values.join("、")}`;
+    } else {
+      const ok =
+        typeof v === "number" &&
+        (!rule.integer || Number.isInteger(v)) &&
+        (rule.min === undefined || v >= rule.min) &&
+        (rule.max === undefined || v <= rule.max);
+      if (!ok)
+        return `只允许${rule.integer ? "整数" : "数字"}${rule.min !== undefined && rule.max !== undefined ? `（${rule.min} 到 ${rule.max}）` : rule.min !== undefined ? `（≥ ${rule.min}）` : rule.max !== undefined ? `（≤ ${rule.max}）` : ""}`;
+    }
+  }
+  return undefined;
+}
 
 /** Style of the first matching conditional format at (r, c), if any. */
 function conditionalStyle(list: ConditionalFormat[], r: number, c: number, v: Cell): ConditionalFormat["style"] | undefined {
@@ -307,6 +331,7 @@ export default function SheetPreview({
   colCount,
   freeze,
   conditional,
+  validations,
   diff,
   mode,
   editable,
@@ -418,7 +443,9 @@ export default function SheetPreview({
       const bold = cf?.bold ?? style?.bold;
       if (bg) theme.bgCell = bg;
       else if (fill) theme.bgCell = `#${fill}`;
-      if (color) theme.textDark = `#${color}`;
+      const invalid = validations?.length ? violation(validations, r, c, v) : undefined;
+      if (invalid) theme.textDark = colors.ghostText;
+      else if (color) theme.textDark = `#${color}`;
       else if (f && v === null) theme.textDark = colors.muted;
       if (bold || style?.italic) theme.baseFontStyle = `${style?.italic ? "italic " : ""}${bold ? "bold " : ""}13px`;
       return {
@@ -433,7 +460,7 @@ export default function SheetPreview({
     },
     // tick: re-render when fetched chunks arrive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [locate, cell, tick, rowCount, changed, addedRows, addedCols, editable, colors, conditional],
+    [locate, cell, tick, rowCount, changed, addedRows, addedCols, editable, colors, conditional, validations],
   );
 
   // Copy needs every selected row, including ones never scrolled into view.
@@ -646,6 +673,14 @@ export default function SheetPreview({
     [editable, applyFormat, activeStyle],
   );
 
+  const activeInvalid = useMemo(() => {
+    const at = activeInfo?.cell;
+    if (!at || !validations?.length) return undefined;
+    const info = cell(at.r, at.c);
+    return info.loaded ? violation(validations, at.r, at.c, info.v) : undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeInfo, validations, cell, tick]);
+
   const frozenRows = Math.min(freeze?.rows ?? 0, rowCount);
   const frozenCols = Math.min(freeze?.cols ?? 0, dataCols);
   const setFreeze = useCallback(
@@ -678,6 +713,11 @@ export default function SheetPreview({
           freezeAt={activeInfo?.cell ? { label: activeInfo.address, rows: activeInfo.cell.r, cols: activeInfo.cell.c } : undefined}
           frozen={Boolean(frozenRows || frozenCols)}
           onFreeze={setFreeze}
+          onValidation={(rule) => {
+            if (!selection) return;
+            if (rule) onStructure({ kind: "addValidation", ...selection, rule }, `数据验证 ${rangeLabel(selection)}`);
+            else onStructure({ kind: "clearValidation", ...selection }, `清除数据验证 ${rangeLabel(selection)}`);
+          }}
           onConditional={(rule) => {
             if (!selection) return;
             if (rule) onStructure({ kind: "addConditional", ...selection, rule }, `条件格式 ${rangeLabel(selection)}`);
@@ -800,7 +840,11 @@ export default function SheetPreview({
         )}
       </div>
       <div className="flex h-7 shrink-0 items-center gap-3 border-t px-3 text-xs text-muted-foreground">
-        {activeInfo?.old !== undefined ? (
+        {activeInvalid ? (
+          <span className="min-w-0 truncate rounded bg-red-500/10 px-1.5 text-red-700 dark:text-red-400">
+            {activeInfo?.address} 不符合数据验证：{activeInvalid}
+          </span>
+        ) : activeInfo?.old !== undefined ? (
           <span className="min-w-0 truncate rounded bg-amber-500/15 px-1.5 text-amber-700 dark:text-amber-400">
             {activeInfo.address} 原值：{activeInfo.old}
           </span>
@@ -894,6 +938,7 @@ function FormatBar({
   frozen,
   onFreeze,
   onConditional,
+  onValidation,
 }: {
   style?: CellStyle;
   disabled: boolean;
@@ -904,8 +949,9 @@ function FormatBar({
   onFreeze: (rows: number, cols: number) => void;
   /** null: remove the rules overlapping the selection. */
   onConditional: (rule: ConditionalRule | null) => void;
+  onValidation: (rule: DataValidation["rule"] | null) => void;
 }) {
-  const [open, setOpen] = useState<"color" | "fill" | "freeze" | "cf" | null>(null);
+  const [open, setOpen] = useState<"color" | "fill" | "freeze" | "cf" | "dv" | null>(null);
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(null);
@@ -1014,6 +1060,19 @@ function FormatBar({
             onApply={(rule) => {
               setOpen(null);
               onConditional(rule);
+            }}
+          />
+        )}
+      </div>
+      <div className="relative">
+        <button type="button" title="数据验证" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "dv" ? null : "dv")}>
+          <ListChecks />
+        </button>
+        {open === "dv" && (
+          <ValidationForm
+            onApply={(rule) => {
+              setOpen(null);
+              onValidation(rule);
             }}
           />
         )}
@@ -1188,6 +1247,57 @@ function ConditionalForm({ onApply }: { onApply: (rule: ConditionalRule | null) 
       <div className="flex items-center justify-between pt-0.5">
         <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => onApply(null)}>
           清除选区内的规则
+        </button>
+        <button type="button" disabled={!valid} className="rounded bg-primary px-2.5 py-1 text-primary-foreground disabled:opacity-40" onClick={submit}>
+          应用
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Small form: restrict the selection to a dropdown list or a number range. */
+function ValidationForm({ onApply }: { onApply: (rule: DataValidation["rule"] | null) => void }) {
+  const [type, setType] = useState<"list" | "number">("list");
+  const [items, setItems] = useState("");
+  const [min, setMin] = useState("");
+  const [max, setMax] = useState("");
+  const [integer, setInteger] = useState(false);
+  const num = (t: string) => (t.trim() !== "" && Number.isFinite(Number(t)) ? Number(t) : undefined);
+  const values = items.split(/[,，、\n]/).map((x) => x.trim()).filter(Boolean);
+  const valid = type === "list" ? values.length > 0 : num(min) !== undefined || num(max) !== undefined;
+  const submit = () => {
+    if (!valid) return;
+    onApply(type === "list" ? { type, values: [...new Set(values)] } : { type, min: num(min), max: num(max), integer });
+  };
+  const field = "h-7 w-full rounded border bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring";
+  return (
+    <div
+      className="absolute top-7 right-0 z-50 flex w-60 flex-col gap-2 rounded-md border bg-popover p-2.5 text-xs text-popover-foreground shadow-md"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="font-medium">限制选区可以填写的内容</div>
+      <select className={field} value={type} onChange={(e) => setType(e.target.value as typeof type)}>
+        <option value="list">下拉列表</option>
+        <option value="number">数字范围</option>
+      </select>
+      {type === "list" ? (
+        <input className={field} value={items} placeholder="选项，用逗号分隔：待办,进行中,完成" onChange={(e) => setItems(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} autoFocus />
+      ) : (
+        <>
+          <div className="flex items-center gap-1.5">
+            <input className={field} value={min} placeholder="最小值" onChange={(e) => setMin(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} autoFocus />
+            <span className="text-muted-foreground">到</span>
+            <input className={field} value={max} placeholder="最大值" onChange={(e) => setMax(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />
+          </div>
+          <label className="flex items-center gap-1.5">
+            <input type="checkbox" checked={integer} onChange={(e) => setInteger(e.target.checked)} /> 只允许整数
+          </label>
+        </>
+      )}
+      <div className="flex items-center justify-between pt-0.5">
+        <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => onApply(null)}>
+          清除选区内的验证
         </button>
         <button type="button" disabled={!valid} className="rounded bg-primary px-2.5 py-1 text-primary-foreground disabled:opacity-40" onClick={submit}>
           应用

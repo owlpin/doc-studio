@@ -145,8 +145,30 @@ function applyConditional(ws: Worksheet, fs: SheetState) {
   }
 }
 
+/** Data validations added in the draft (dropdown lists / number ranges), with an error message. */
+function applyValidations(ws: Worksheet, fs: SheetState) {
+  // Present at runtime, missing from ExcelJS's typings.
+  const dv = (ws as unknown as { dataValidations: { add(ref: string, v: Record<string, unknown>): void } }).dataValidations;
+  for (const v of fs.validations ?? []) {
+    const ref = `${colLetterOf(v.c0)}${v.r0 + 1}:${colLetterOf(v.c1)}${v.r1 + 1}`;
+    const base = { allowBlank: true, showErrorMessage: true, errorStyle: "stop", errorTitle: "输入无效" };
+    if (v.rule.type === "list") {
+      const list = v.rule.values.map((x) => x.replace(/"/g, '""')).join(",");
+      dv.add(ref, { ...base, type: "list", formulae: [`"${list}"`], error: `请从列表中选择：${v.rule.values.join("、").slice(0, 200)}` });
+    } else {
+      const { min, max, integer } = v.rule;
+      const type = integer ? "whole" : "decimal";
+      const operator = min !== undefined && max !== undefined ? "between" : min !== undefined ? "greaterThanOrEqual" : "lessThanOrEqual";
+      const formulae = min !== undefined && max !== undefined ? [min, max] : [min ?? max ?? 0];
+      const range = min !== undefined && max !== undefined ? `${min} 到 ${max}` : min !== undefined ? `≥ ${min}` : `≤ ${max}`;
+      dv.add(ref, { ...base, type, operator, formulae, error: `请输入${integer ? "整数" : "数字"}（${range}）` });
+    }
+  }
+}
+
 function applyStyles(ws: Worksheet, fs: SheetState) {
   applyConditional(ws, fs);
+  applyValidations(ws, fs);
   if (fs.freeze) {
     const { rows, cols } = fs.freeze;
     ws.views = rows || cols ? [{ state: "frozen", xSplit: cols, ySplit: rows, topLeftCell: `${colLetterOf(cols)}${rows + 1}` }] : [{ state: "normal" }];

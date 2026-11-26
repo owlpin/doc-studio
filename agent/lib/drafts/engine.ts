@@ -1,7 +1,7 @@
 import { colLetter } from "../formats/excel/a1";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
 import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
-import type { CellStyle, ConditionalFormat, DraftOp } from "./ops";
+import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "./ops";
 
 /**
  * A sheet inside a draft. Besides the values it tracks provenance: rowOrigin[r] / colOrigin[c]
@@ -24,6 +24,8 @@ export type SheetState = SheetGrid & {
   freeze?: { rows: number; cols: number };
   /** Conditional formats added in the draft (ranges follow row/column inserts and deletes). */
   conditional?: ConditionalFormat[];
+  /** Data validations added in the draft (ranges follow row/column inserts and deletes). */
+  validations?: DataValidation[];
 };
 
 /** The sheet of `before` that `s` descends from (by identity, not by its current name). */
@@ -307,15 +309,24 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       }
       return `设置 ${(op.r1 - op.r0 + 1) * (op.c1 - op.c0 + 1)} 个单元格的格式`;
     }
+    case "addValidation": {
+      // A new rule replaces older ones on the cells it covers (as in Excel); the rest keep theirs.
+      s.validations = [...subtractRect(s.validations ?? [], op), { r0: op.r0, r1: op.r1, c0: op.c0, c1: op.c1, rule: op.rule }];
+      return `添加数据验证（${colLetter(op.c0)}${op.r0 + 1}:${colLetter(op.c1)}${op.r1 + 1}）`;
+    }
+    case "clearValidation": {
+      s.validations = subtractRect(s.validations ?? [], op);
+      return `清除 ${colLetter(op.c0)}${op.r0 + 1}:${colLetter(op.c1)}${op.r1 + 1} 的数据验证`;
+    }
     case "addConditional": {
       const cf: ConditionalFormat = { r0: op.r0, r1: op.r1, c0: op.c0, c1: op.c1, ...op.rule };
       s.conditional = [...(s.conditional ?? []), cf];
       return `添加条件格式（${colLetter(op.c0)}${op.r0 + 1}:${colLetter(op.c1)}${op.r1 + 1}）`;
     }
     case "clearConditional": {
-      const before = s.conditional?.length ?? 0;
-      s.conditional = (s.conditional ?? []).filter((f) => f.r1 < op.r0 || f.r0 > op.r1 || f.c1 < op.c0 || f.c0 > op.c1);
-      return `移除 ${before - s.conditional.length} 条条件格式`;
+      // Like Excel's "clear rules from selected cells": rules keep applying outside the selection.
+      s.conditional = subtractRect(s.conditional ?? [], op);
+      return `清除 ${colLetter(op.c0)}${op.r0 + 1}:${colLetter(op.c1)}${op.r1 + 1} 的条件格式`;
     }
     case "freeze":
       s.freeze = { rows: op.rows, cols: op.cols };
@@ -710,13 +721,32 @@ export function translateFormula(f: string, dRow: number, dCol: number): string 
   });
 }
 
-function shiftConditional(s: SheetState, axis: "row" | "col", at: number, delta: number) {
-  if (!s.conditional?.length) return;
-  s.conditional = s.conditional.flatMap((f) => {
-    const span = axis === "row" ? shiftSpan(f.r0, f.r1, at, delta) : shiftSpan(f.c0, f.c1, at, delta);
-    if (!span) return []; // its whole range was deleted
-    return [axis === "row" ? { ...f, r0: span[0], r1: span[1] } : { ...f, c0: span[0], c1: span[1] }];
+type Rect = { r0: number; r1: number; c0: number; c1: number };
+
+/** Ranged rules minus the rectangle `cut`: overlapped rules are split into the parts outside it. */
+export function subtractRect<T extends Rect>(list: T[], cut: Rect): T[] {
+  return list.flatMap((f) => {
+    if (f.r1 < cut.r0 || f.r0 > cut.r1 || f.c1 < cut.c0 || f.c0 > cut.c1) return [f];
+    const parts: T[] = [];
+    if (f.r0 < cut.r0) parts.push({ ...f, r1: cut.r0 - 1 }); // above
+    if (f.r1 > cut.r1) parts.push({ ...f, r0: cut.r1 + 1 }); // below
+    const r0 = Math.max(f.r0, cut.r0);
+    const r1 = Math.min(f.r1, cut.r1);
+    if (f.c0 < cut.c0) parts.push({ ...f, r0, r1, c1: cut.c0 - 1 }); // left
+    if (f.c1 > cut.c1) parts.push({ ...f, r0, r1, c0: cut.c1 + 1 }); // right
+    return parts;
   });
+}
+
+function shiftConditional(s: SheetState, axis: "row" | "col", at: number, delta: number) {
+  const shift = <T extends { r0: number; r1: number; c0: number; c1: number }>(list: T[] | undefined): T[] | undefined =>
+    list?.flatMap((f) => {
+      const span = axis === "row" ? shiftSpan(f.r0, f.r1, at, delta) : shiftSpan(f.c0, f.c1, at, delta);
+      if (!span) return []; // its whole range was deleted
+      return [axis === "row" ? { ...f, r0: span[0], r1: span[1] } : { ...f, c0: span[0], c1: span[1] }];
+    });
+  if (s.conditional?.length) s.conditional = shift(s.conditional);
+  if (s.validations?.length) s.validations = shift(s.validations);
 }
 
 function shiftAllFormulas(state: DraftState, target: string, axis: "row" | "col", at: number, delta: number) {

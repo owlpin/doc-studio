@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { drafts, loadExcelDoc } from "../lib/excel-context";
 import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
-import { cellStyleSchema, conditionalRuleSchema, type DraftOp } from "../lib/drafts/ops";
+import { cellStyleSchema, conditionalRuleSchema, validationRuleSchema, type DraftOp } from "../lib/drafts/ops";
 import { parseRange } from "../lib/formats/excel/a1";
 import { findSheet } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
@@ -22,6 +22,12 @@ const actionSchema = z.discriminatedUnion("type", [
   }),
   z.object({ type: z.literal("clearConditional"), range }),
   z.object({
+    type: z.literal("validation"),
+    range,
+    rule: validationRuleSchema.describe("数据验证：{ type: 'list', values: [...] } 下拉列表，或 { type: 'number', min, max, integer } 数字范围"),
+  }),
+  z.object({ type: z.literal("clearValidation"), range }),
+  z.object({
     type: z.literal("freeze"),
     rows: z.number().int().min(0).max(1000).describe("冻结顶部几行（如表头所在行号）"),
     cols: z.number().int().min(0).max(100).describe("冻结左侧几列"),
@@ -35,7 +41,8 @@ export default defineTool({
   label: { start: ({ actions }) => `设置格式（${actions.length} 项）` },
   description:
     "设置表格格式，写入草稿（原文件不变，格式叠加在原有样式上）：style 加粗/斜体/文字色/填充色/对齐/数字格式（如 #,##0.00、0.0%、yyyy-mm-dd）；" +
-    "conditional 条件格式（按大小比较、区间或文本包含突出显示，保存为真正的 Excel 条件格式）；freeze 冻结窗格。颜色用 6 位十六进制。",
+    "conditional 条件格式（按大小比较、区间或文本包含突出显示，保存为真正的 Excel 条件格式）；validation 数据验证（下拉列表或数字范围，" +
+    "预览中不符合的值标红）；freeze 冻结窗格。颜色用 6 位十六进制。",
   inputSchema: z.object({
     docId: docIdSchema,
     sheet: sheetSchema,
@@ -55,10 +62,18 @@ export default defineTool({
       const box = { sheet: grid.name, r0: r.r0, r1: r.r1, c0: r.c0, c1: r.c1 };
       if (a.type === "style") return { kind: "format", ...box, style: a.style };
       if (a.type === "conditional") return { kind: "addConditional", ...box, rule: a.rule };
+      if (a.type === "validation") return { kind: "addValidation", ...box, rule: a.rule };
+      if (a.type === "clearValidation") return { kind: "clearValidation", ...box };
       return { kind: "clearConditional", ...box };
     });
     const label = actions
-      .map((a) => (a.type === "freeze" ? (a.rows || a.cols ? "冻结窗格" : "取消冻结") : `${a.type === "style" ? "格式" : "条件格式"} ${a.range.toUpperCase()}`))
+      .map((a) =>
+        a.type === "freeze"
+          ? a.rows || a.cols
+            ? "冻结窗格"
+            : "取消冻结"
+          : `${a.type === "style" ? "格式" : a.type.includes("alidation") ? "数据验证" : "条件格式"} ${a.range.toUpperCase()}`,
+      )
       .slice(0, 3)
       .join("、");
     const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label, ops });

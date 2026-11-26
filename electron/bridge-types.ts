@@ -1,9 +1,9 @@
 import type { DocMeta } from "../agent/lib/document-store";
 import type { SheetDiff } from "../agent/lib/drafts/engine";
-import type { CellStyle, ConditionalFormat, DraftOp } from "../agent/lib/drafts/ops";
+import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../agent/lib/drafts/ops";
 import type { Cell } from "../agent/lib/formats/excel/read";
 
-export type { Cell, CellStyle, ConditionalFormat, DocMeta, DraftOp, SheetDiff };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, SheetDiff };
 
 export type DraftInfo = {
   /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
@@ -30,6 +30,8 @@ export type DocPreview =
       freeze: { rows: number; cols: number } | null;
       /** Conditional formats added in the draft. */
       conditional: ConditionalFormat[];
+      /** Data validations added in the draft. */
+      validations: DataValidation[];
       /** [row, col, formula without "="] for the rows included. */
       formulas: [number, number, string][];
       /** [row, col, formatting override] for the rows included. */

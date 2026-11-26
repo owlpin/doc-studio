@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { clipRows, loadExcelDoc, toMarkdownTable } from "../lib/excel-context";
 import { colLetter, parseRange, rangeRef } from "../lib/formats/excel/a1";
-import type { CellStyle, ConditionalFormat } from "../lib/drafts/ops";
+import type { CellStyle, ConditionalFormat, DataValidation } from "../lib/drafts/ops";
 import { findSheet } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 
@@ -22,6 +22,7 @@ export default defineTool({
     const grid = findSheet(wb, sheet) as ReturnType<typeof findSheet> & {
       styles?: (Record<number, CellStyle> | undefined)[];
       conditional?: ConditionalFormat[];
+      validations?: DataValidation[];
       freeze?: { rows: number; cols: number };
     };
     const full = parseRange(range ?? "A1", grid.rowCount, grid.colCount);
@@ -53,6 +54,7 @@ export default defineTool({
       /** Formatting set in the draft (the file's own styles aren't read). */
       styles,
       conditional: (grid.conditional ?? []).map((f) => `${rangeRef(f)}: ${JSON.stringify(f.when)} → ${JSON.stringify(f.style)}`),
+      validations: (grid.validations ?? []).map((v) => `${rangeRef(v)}: ${JSON.stringify(v.rule)}`),
       freeze: grid.freeze ?? null,
     };
   },
@@ -66,6 +68,7 @@ export default defineTool({
         (out.formulas.length ? `\n公式：\n${out.formulas.join("\n")}` : "") +
         (out.styles.length ? `\n草稿中设置的格式：\n${out.styles.join("\n")}` : "") +
         (out.conditional.length ? `\n草稿中添加的条件格式：\n${out.conditional.join("\n")}` : "") +
+        (out.validations.length ? `\n草稿中添加的数据验证：\n${out.validations.join("\n")}` : "") +
         (out.freeze ? `\n冻结窗格：前 ${out.freeze.rows} 行、前 ${out.freeze.cols} 列` : ""),
     };
   },

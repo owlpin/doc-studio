@@ -266,6 +266,7 @@ export function PreviewPanel({
                 rowCount={excel.rowCount}
                 freeze={excel.freeze}
                 conditional={excel.conditional}
+                validations={excel.validations}
                 colCount={excel.colCount}
                 diff={excel.diff}
                 mode={mode}

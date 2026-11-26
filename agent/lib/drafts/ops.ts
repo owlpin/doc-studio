@@ -38,6 +38,19 @@ export const conditionalRuleSchema = z.object({
   style: z.object({ fill: hex.optional(), color: hex.optional(), bold: z.boolean().optional() }),
 });
 export type ConditionalRule = z.infer<typeof conditionalRuleSchema>;
+
+/** Data validation: what a cell may contain (a dropdown list, or a number range). */
+export const validationRuleSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("list"), values: z.array(z.string().min(1)).min(1).max(200).describe("允许的选项（下拉列表）") }),
+  z.object({
+    type: z.literal("number"),
+    min: z.number().optional(),
+    max: z.number().optional(),
+    integer: z.boolean().default(false).describe("只允许整数"),
+  }),
+]);
+export type ValidationRule = z.infer<typeof validationRuleSchema>;
+export type DataValidation = { r0: number; r1: number; c0: number; c1: number; rule: ValidationRule };
 export type ConditionalFormat = ConditionalRule & { r0: number; r1: number; c0: number; c1: number };
 
 export const draftOpSchema = z.discriminatedUnion("kind", [
@@ -81,6 +94,23 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
   /** Remove conditional formats overlapping the range. */
   z.object({
     kind: z.literal("clearConditional"),
+    sheet: z.string(),
+    r0: z.number().int().min(0),
+    r1: z.number().int().min(0),
+    c0: z.number().int().min(0),
+    c1: z.number().int().min(0),
+  }),
+  z.object({
+    kind: z.literal("addValidation"),
+    sheet: z.string(),
+    r0: z.number().int().min(0),
+    r1: z.number().int().min(0),
+    c0: z.number().int().min(0),
+    c1: z.number().int().min(0),
+    rule: validationRuleSchema,
+  }),
+  z.object({
+    kind: z.literal("clearValidation"),
     sheet: z.string(),
     r0: z.number().int().min(0),
     r1: z.number().int().min(0),

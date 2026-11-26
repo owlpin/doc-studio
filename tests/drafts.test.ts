@@ -114,6 +114,20 @@ describe("engine", () => {
     expect(c.sheets[0]!.rows[3]).toBe(a.sheets[0]!.rows[3]);
   });
 
+  it("subtractRect splits overlapped ranges", async () => {
+    const { subtractRect } = await import("../agent/lib/drafts/engine");
+    const parts = subtractRect([{ r0: 0, r1: 9, c0: 0, c1: 4, id: 1 }], { r0: 3, r1: 5, c0: 1, c1: 2 });
+    expect(parts).toEqual([
+      { r0: 0, r1: 2, c0: 0, c1: 4, id: 1 },
+      { r0: 6, r1: 9, c0: 0, c1: 4, id: 1 },
+      { r0: 3, r1: 5, c0: 0, c1: 0, id: 1 },
+      { r0: 3, r1: 5, c0: 3, c1: 4, id: 1 },
+    ]);
+    const cells = parts.reduce((n, p) => n + (p.r1 - p.r0 + 1) * (p.c1 - p.c0 + 1), 0);
+    expect(cells).toBe(50 - 6);
+    expect(subtractRect([{ r0: 0, r1: 1, c0: 0, c1: 1 }], { r0: 0, r1: 5, c0: 0, c1: 5 })).toEqual([]);
+  });
+
   it("sortRows sorts below the header, keeps titles and blanks, moves formulas", () => {
     const g = {
       definedNames: [],
@@ -462,7 +476,11 @@ describe("draft service + writer", () => {
     await add([{ kind: "insertRows", sheet: "销售", at: 0, count: 1 }]);
     let p = await service.preview(docId, "销售");
     expect(p.conditional.map((f) => [f.r0, f.r1, f.c0])).toEqual([[3, 7, 4], [3, 7, 1]]);
+    // Clearing part of a range keeps the rule on the rest; clearing all of it removes it.
     await add([{ kind: "clearConditional", sheet: "销售", r0: 3, r1: 3, c0: 1, c1: 1 }]);
+    p = await service.preview(docId, "销售");
+    expect(p.conditional.filter((f) => f.c0 === 1).map((f) => [f.r0, f.r1])).toEqual([[4, 7]]);
+    await add([{ kind: "clearConditional", sheet: "销售", r0: 3, r1: 7, c0: 1, c1: 1 }]);
     p = await service.preview(docId, "销售");
     expect(p.conditional).toHaveLength(1);
     const ws = (await openSaved((await service.commit(docId)).meta.id)).getWorksheet("销售")!;
@@ -511,5 +529,33 @@ describe("draft service + writer", () => {
     expect(rows.slice(2, 7).map((r) => r[4])).toEqual([50, 30, 30, 20, 20]);
     expect(rows[0]![0]).toBe("2026 年销售明细");
     await service.discard(docId);
+  });
+
+  it("data validation: lists and number ranges are saved, follow inserts, newer rules replace older", async () => {
+    const service = drafts();
+    const docId = await importSales("数据验证.xlsx");
+    await run(formatTool, {
+      docId,
+      sheet: "销售",
+      actions: [
+        { type: "validation", range: "B3:B7", rule: { type: "list", values: ["华东", "华南", "华北"] } },
+        { type: "validation", range: "D3:D7", rule: { type: "number", min: 0, max: 1000, integer: true } },
+        { type: "validation", range: "D3:D4", rule: { type: "number", min: 1 } }, // replaces D3:D4 only
+      ],
+    });
+    await service.addEntry(docId, { author: "user", label: "i", ops: [{ kind: "insertRows", sheet: "销售", at: 0, count: 1 }] });
+    const p = await service.preview(docId, "销售");
+    expect(p.validations.map((v) => [v.r0, v.r1, v.c0, v.rule.type === "number" ? v.rule.min : "list"])).toEqual([
+      [3, 7, 1, "list"],
+      [5, 7, 3, 0], // D5:D7 (now D6:D8) keeps the 0–1000 rule
+      [3, 4, 3, 1],
+    ]);
+    const ws = (await openSaved((await service.commit(docId)).meta.id)).getWorksheet("销售")!;
+    const model = (ws as any).dataValidations.model as Record<string, any>;
+    const list = Object.entries(model).find(([, v]) => v?.type === "list");
+    expect(list?.[1]).toMatchObject({ type: "list", formulae: ['"华东,华南,华北"'], showErrorMessage: true });
+    const nums = Object.values(model).filter((v: any) => v?.type === "decimal" || v?.type === "whole");
+    expect(nums).toContainEqual(expect.objectContaining({ type: "decimal", operator: "greaterThanOrEqual", formulae: [1] }));
+    expect(nums).toContainEqual(expect.objectContaining({ type: "whole", operator: "between", formulae: [0, 1000] }));
   });
 });
