@@ -10,7 +10,7 @@ export function store(): DocumentStore {
 
 let sharedDrafts: DraftService | undefined;
 export function drafts(): DraftService {
-  return (sharedDrafts ??= new DraftService(store(), readWorkbook));
+  return (sharedDrafts ??= new DraftService(store(), (p) => readWorkbook(p, { persist: true })));
 }
 
 export type LoadedSheet = {

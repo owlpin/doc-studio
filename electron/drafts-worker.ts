@@ -9,7 +9,7 @@ import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 
 const store = new DocumentStore((workerData as { root: string }).root);
-const drafts = new DraftService(store, readWorkbook);
+const drafts = new DraftService(store, (p) => readWorkbook(p, { persist: true }));
 
 const api = {
   preview: (docId: string, sheet?: string) => drafts.preview(docId, sheet),

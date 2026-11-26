@@ -37,6 +37,7 @@ export function PreviewPanel({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const gridBox = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
 
@@ -137,6 +138,7 @@ export function PreviewPanel({
   async function commit() {
     if (!doc || !bridge) return;
     setBusy(true);
+    setSaving(true);
     try {
       const { meta, warnings } = await bridge.drafts.commit(doc.id);
       flash(`已保存为「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
@@ -145,6 +147,7 @@ export function PreviewPanel({
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
     } finally {
       setBusy(false);
+      setSaving(false);
     }
   }
 
@@ -210,7 +213,13 @@ export function PreviewPanel({
             放弃
           </Button>
           <Button size="xs" disabled={busy} onClick={() => void commit()}>
-            保存为新版本
+            {saving ? (
+              <>
+                <Loader2 className="animate-spin" /> 保存中…
+              </>
+            ) : (
+              "保存为新版本"
+            )}
           </Button>
         </div>
       )}

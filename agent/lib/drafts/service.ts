@@ -49,7 +49,7 @@ let nextBaseId = 1;
 type Checkpoint = { ids: string[]; state: DraftState; heavy: boolean };
 const KEEP_HEAVY = 4;
 const KEEP_LIGHT = 2;
-const KEEP_DOCS = 4;
+const KEEP_DOCS = 2;
 const isHeavy = (ops: DraftOp[]) => ops.some((o) => o.kind !== "setCells");
 
 /** Rows touched by cell-only ops (null when an op can move rows or columns). */
@@ -89,7 +89,11 @@ export class DraftService {
     const d = draft === undefined ? await this.drafts.read(docId) : draft;
     const version = d?.version ?? -1;
     const hit = this.cache.get(docId);
-    if (hit && hit.base === base && hit.version === version) return { ...hit.value, meta, draft: d };
+    if (hit && hit.base === base && hit.version === version) {
+      this.cache.delete(docId);
+      this.cache.set(docId, hit); // LRU bump
+      return { ...hit.value, meta, draft: d };
+    }
 
     const initial = hit && hit.base === base ? hit.value.initial : initialState(base);
     const entries = d?.entries ?? [];
@@ -110,8 +114,10 @@ export class DraftService {
       this.remember(docId, base, [...appliedEntries, ...pending].map((e) => e.id), composeOrigins(current, applied), true);
     }
     const value: Materialized = { meta, path, draft: d, initial, applied, reviewBase, current, pending };
+    this.cache.delete(docId);
     this.cache.set(docId, { base, version, value });
-    if (this.cache.size > 8) this.cache.delete(this.cache.keys().next().value!);
+    // A big sheet's states hold ~150 MB; reloading an evicted one is cheap (parsed-grid cache).
+    if (this.cache.size > KEEP_DOCS) this.cache.delete(this.cache.keys().next().value!);
     return value;
   }
 

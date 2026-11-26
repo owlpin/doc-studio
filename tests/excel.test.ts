@@ -1,6 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { DocumentStore, derivedName } from "../agent/lib/document-store";
 import { colIndex, colLetter, parseRange } from "../agent/lib/formats/excel/a1";
 import { compileExpr, toNumber } from "../agent/lib/formats/excel/expr";
@@ -156,4 +156,35 @@ describe("document store", () => {
     await expect(store.get("../../etc")).rejects.toThrow(/无效/);
     await expect(store.importFile(path.join(dir, "x.pdf"))).rejects.toThrow(/不支持/);
   });
+});
+
+describe("parsed-grid cache", () => {
+  it("persists slow parses next to the file and reuses them in a fresh process", async () => {
+    const { mkdtemp } = await import("node:fs/promises");
+    const os = await import("node:os");
+    const p = await import("node:path");
+    const fs = await import("node:fs");
+    const d = await mkdtemp(p.join(os.tmpdir(), "grid-"));
+    const f = p.join(d, "file.csv");
+    const lines = ["a,b"];
+    for (let i = 0; i < 300_000; i++) lines.push(`${i},x${i}`);
+    fs.writeFileSync(f, lines.join("\n"));
+    const first = await readWorkbook(f, { persist: true, persistMinMs: 0 });
+    const cachePath = p.join(d, ".file.csv.grid");
+    for (let i = 0; i < 50 && !fs.existsSync(cachePath); i++) await new Promise((r) => setTimeout(r, 50));
+    expect(fs.existsSync(cachePath)).toBe(true);
+    // Simulate another process: a fresh module instance has an empty memory cache.
+    vi.resetModules();
+    const fresh = await import("../agent/lib/formats/excel/read");
+    const t0 = performance.now();
+    const again = await fresh.readWorkbook(f, { persist: true });
+    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(again.sheets[0]!.rows[123_456]).toEqual(first.sheets[0]!.rows[123_456]);
+    expect(again.sheets[0]!.rowCount).toBe(300_001);
+    // A changed file is parsed again, not served from the stale cache.
+    fs.appendFileSync(f, "\nend,y");
+    vi.resetModules();
+    const changed = await (await import("../agent/lib/formats/excel/read")).readWorkbook(f, { persist: true });
+    expect(changed.sheets[0]!.rowCount).toBe(300_002);
+  }, 60_000);
 });

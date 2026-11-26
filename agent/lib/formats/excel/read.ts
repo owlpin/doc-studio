@@ -1,4 +1,7 @@
-import { readFile, stat } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import v8 from "node:v8";
 import { colLetter } from "./a1";
 
 export type Cell = string | number | boolean | null;
@@ -24,11 +27,27 @@ export type WorkbookGrid = {
   definedNames: { name: string; ref: string }[];
 };
 
-const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid }>();
-const CACHE_LIMIT = 6;
+const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid; cells: number }>();
+/** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
+const CELL_BUDGET = 2_000_000;
+/** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
+const GRID_FORMAT = 1;
+/** Only persist parses slow enough to be worth it. */
+const PERSIST_MIN_MS = 300;
 
-/** Read any supported spreadsheet (xlsx/xlsm/xls/csv) into plain grids. Cached by mtime. */
-export async function readWorkbook(filePath: string): Promise<WorkbookGrid> {
+const cellsOf = (wb: WorkbookGrid) => wb.sheets.reduce((n, s) => n + s.rows.length * Math.max(1, s.colCount), 0);
+const gridCachePath = (filePath: string) => path.join(path.dirname(filePath), `.${path.basename(filePath)}.grid`);
+
+/**
+ * Read any supported spreadsheet (xlsx/xlsm/xls/csv) into plain grids. Cached in memory by
+ * mtime. `persist` also keeps the parsed result next to the file (v8-serialized): loading it
+ * takes ~60 ms instead of ~2 s for a 200k-row workbook, and the other process (agent server /
+ * preview worker) and later app launches reuse it. Only for files we own (the workspace).
+ */
+export async function readWorkbook(
+  filePath: string,
+  opts: { persist?: boolean; persistMinMs?: number } = {},
+): Promise<WorkbookGrid> {
   const st = await stat(filePath);
   const hit = cache.get(filePath);
   if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) {
@@ -36,10 +55,46 @@ export async function readWorkbook(filePath: string): Promise<WorkbookGrid> {
     cache.set(filePath, hit); // LRU bump
     return hit.wb;
   }
-  const wb = await parseWorkbook(filePath);
-  cache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, wb });
-  while (cache.size > CACHE_LIMIT) cache.delete(cache.keys().next().value!);
+  let wb = opts.persist ? await readPersisted(filePath, st) : undefined;
+  if (!wb) {
+    const t0 = performance.now();
+    wb = await parseWorkbook(filePath);
+    if (opts.persist && performance.now() - t0 >= (opts.persistMinMs ?? PERSIST_MIN_MS)) void persist(filePath, st, wb);
+  }
+  cache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, wb, cells: cellsOf(wb) });
+  let total = 0;
+  for (const e of cache.values()) total += e.cells;
+  // Evict least recently used workbooks over the budget (always keep the newest one).
+  for (const [key, e] of cache) {
+    if (total <= CELL_BUDGET || cache.size <= 1) break;
+    cache.delete(key);
+    total -= e.cells;
+  }
   return wb;
+}
+
+type Persisted = { format: number; size: number; mtimeMs: number; wb: WorkbookGrid };
+
+async function readPersisted(filePath: string, st: { size: number; mtimeMs: number }): Promise<WorkbookGrid | undefined> {
+  try {
+    const data = v8.deserialize(await readFile(gridCachePath(filePath))) as Persisted;
+    if (data.format === GRID_FORMAT && data.size === st.size && data.mtimeMs === st.mtimeMs) return data.wb;
+  } catch {
+    // missing or unreadable cache: parse the file
+  }
+  return undefined;
+}
+
+async function persist(filePath: string, st: { size: number; mtimeMs: number }, wb: WorkbookGrid) {
+  const target = gridCachePath(filePath);
+  const tmp = `${target}.${randomBytes(4).toString("hex")}.tmp`;
+  try {
+    const data: Persisted = { format: GRID_FORMAT, size: st.size, mtimeMs: st.mtimeMs, wb };
+    await writeFile(tmp, v8.serialize(data));
+    await rename(tmp, target); // atomic: a concurrent reader sees the old file or the new one
+  } catch {
+    await rm(tmp, { force: true }).catch(() => {});
+  }
 }
 
 async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
