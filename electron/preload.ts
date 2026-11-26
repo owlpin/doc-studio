@@ -12,6 +12,7 @@ const bridge: DocStudioBridge = {
   saveAs: (docId, sheet) => ipcRenderer.invoke("docs:saveAs", docId, sheet),
   removeDoc: (docId) => ipcRenderer.invoke("docs:remove", docId),
   openExternal: (docId) => ipcRenderer.invoke("docs:openExternal", docId),
+  clientApp: (docId) => ipcRenderer.invoke("docs:clientApp", docId),
   onExternalImported: (cb) => {
     const listener = (_e: unknown, info: ExternalImport) => cb(info);
     ipcRenderer.on("docs:externalImported", listener);

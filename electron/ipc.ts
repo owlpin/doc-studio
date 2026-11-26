@@ -6,6 +6,7 @@ import { DocumentStore } from "../agent/lib/document-store";
 import { IMPORT_FILTERS } from "../agent/lib/formats/registry";
 import type { DocPreview, ProviderPatch } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
+import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
 import { resetToPreset, saveProvider, settingsView, testProvider } from "./settings";
 
@@ -29,6 +30,10 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   void external.restore().catch((e) => console.error("[doc-studio] restoring client sessions:", e));
   app.on("will-quit", () => external.close());
   ipcMain.handle("docs:openExternal", (_e, docId: string) => external.open(String(docId)));
+  ipcMain.handle("docs:clientApp", async (_e, docId: string) => {
+    const meta = await store.get(String(docId));
+    return clientAppFor(store.filePath(meta), meta.ext);
+  });
 
   ipcMain.handle("docs:list", () => store.list());
 

@@ -1,10 +1,11 @@
-import { ExternalLink, FileSpreadsheet, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
+import { FileSpreadsheet, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
+import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
 import { docIcon } from "./docIcon";
 
 type Props = {
@@ -104,6 +105,7 @@ function DocRow({
   onOpenExternal: (docId: string) => void;
 }) {
   const { Icon, color } = docIcon(doc.format);
+  const clientApp = useClientApp(doc);
   const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
   return (
     <div
@@ -136,14 +138,14 @@ function DocRow({
       <button
         type="button"
         aria-label="在客户端中打开"
-        title="在客户端中打开（Word / Excel / WPS 等）· 也可双击文档"
+        title={`${clientAppLabel(clientApp)} · 也可双击文档`}
         onClick={(e) => {
           e.stopPropagation();
           onOpenExternal(doc.id);
         }}
         className="invisible shrink-0 rounded p-0.5 text-muted-foreground group-hover:visible hover:text-foreground"
       >
-        <ExternalLink className="size-3.5" />
+        <ClientAppIcon app={clientApp} className="size-3.5" />
       </button>
       <button
         type="button"

@@ -1,10 +1,11 @@
-import { AlertCircle, Check, Download, ExternalLink, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Download, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { bridge, type DocMeta, type DocPreview } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
+import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
 import { docIcon } from "../docs/docIcon";
 import { colLetter } from "./rangeLabel";
 import type { SheetSelection } from "./SheetPreview";
@@ -47,6 +48,7 @@ export function PreviewPanel({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const clientApp = useClientApp(doc);
   const [saving, setSaving] = useState(false);
   const gridBox = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
@@ -199,10 +201,10 @@ export function PreviewPanel({
             </>
           )}
           <IconButton
-            label={`在客户端中打开（Word / Excel / WPS 等）${unsaved ? "，含未保存的 AI 修改" : ""} · 在客户端保存后自动导入为新版本`}
+            label={`${clientAppLabel(clientApp)}${unsaved ? "（含未保存的 AI 修改）" : ""} · 在其中保存后自动导入为新版本`}
             onClick={() => onOpenExternal(doc.id)}
           >
-            <ExternalLink />
+            <ClientAppIcon app={clientApp} />
           </IconButton>
           <IconButton
             label={mode === "clean" ? "另存为…" : "有未保存的修改：先保存为新版本再导出"}
