@@ -1,13 +1,11 @@
-import { DocumentStore, type DocMeta } from "./document-store";
+import { store } from "./context";
+import type { DocMeta } from "./document-store";
 import { DraftService, type Materialized } from "./drafts/service";
 import { RecipeStore } from "./drafts/recipes";
 import { findSheet, readWorkbook, type Cell, type SheetGrid, type WorkbookGrid } from "./formats/excel/read";
 import { tableFromGrid, type Table } from "./formats/excel/table";
 
-let shared: DocumentStore | undefined;
-export function store(): DocumentStore {
-  return (shared ??= new DocumentStore());
-}
+export { store };
 
 let sharedRecipes: RecipeStore | undefined;
 export function recipes(): RecipeStore {

@@ -8,6 +8,8 @@ import { RecipeStore, recipeFromDraft } from "../agent/lib/drafts/recipes";
 import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
+import { previewBlocks, previewImages } from "../agent/lib/formats/word/preview";
+import { readDocx } from "../agent/lib/formats/word/read";
 
 const store = new DocumentStore((workerData as { root: string }).root);
 const drafts = new DraftService(store, (p) => readWorkbook(p, { persist: true }));
@@ -29,6 +31,16 @@ const api = {
     const { steps, skipped, source } = await recipeFromDraft(drafts, docId);
     const r = await recipes.save({ name: name.trim(), source, steps });
     return { name: r.name, steps: r.steps.length, skipped };
+  },
+  wordPreview: async (docId: string) => {
+    const path = store.filePath(await store.get(docId));
+    const doc = await readDocx(path);
+    return {
+      blocks: previewBlocks(doc.blocks),
+      images: await previewImages(path, doc.blocks),
+      diff: null,
+      draft: { mode: "clean" as const, entries: [], canUndo: false, canRedo: false },
+    };
   },
   /** One sheet of the saved file as CSV text (for "save as CSV"). */
   sheetCsv: async (docId: string, sheet?: string) =>

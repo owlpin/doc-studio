@@ -49,6 +49,7 @@ const SUGGESTIONS = [
   "按月统计并画出趋势图",
   "生成一份分析报告",
 ];
+const WORD_SUGGESTIONS = ["概括这篇文档的要点", "润色全文，让表达更专业", "检查错别字和语病", "把全文翻译成英文"];
 
 const QUICK_ACTIONS = [
   { label: "清洗", prompt: "清洗选中的区域：去除多余空格、统一数字和日期格式" },
@@ -301,7 +302,7 @@ export function App() {
                     {agent.messages.length === 0 && (
                       <div className="mt-[18vh] flex flex-col items-center gap-4 text-center">
                         <div className="text-lg font-semibold">
-                          今天想处理哪个表格？
+                          今天想处理哪个文档？
                         </div>
                         <p className="flex max-w-full min-w-0 text-sm text-muted-foreground">
                           {activeDoc ? (
@@ -312,11 +313,11 @@ export function App() {
                               </span>
                             </>
                           ) : (
-                            "先在左侧导入或拖入一个 Excel / CSV 文件。"
+                            "先在左侧导入或拖入一个 Excel / CSV / Word 文件。"
                           )}
                         </p>
                         <div className="flex max-w-xl flex-wrap justify-center gap-2">
-                          {SUGGESTIONS.map((s) => (
+                          {(activeDoc?.format === "word" ? WORD_SUGGESTIONS : SUGGESTIONS).map((s) => (
                             <Button
                               key={s}
                               variant="outline"
@@ -497,7 +498,7 @@ export function App() {
           <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
             <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-primary/50 px-16 py-12 text-sm">
               <FileUp className="size-8" />
-              松开以导入 Excel / CSV
+              松开以导入 Excel / CSV / Word
             </div>
           </div>
         )}

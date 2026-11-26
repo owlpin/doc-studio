@@ -1,14 +1,16 @@
-import { AlertCircle, Check, Download, FileSpreadsheet, FileText, Loader2, MoreHorizontal, Plus, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Download, FileSpreadsheet, Loader2, MoreHorizontal, Plus, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { bridge, type DocMeta, type DocPreview, type DraftOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
+import { docIcon } from "../docs/docIcon";
 import { colLetter } from "./rangeLabel";
 import type { CellEdit, SheetSelection, StructureOp } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
+const DocxPreview = lazy(() => import("./DocxPreview"));
 
 type ExcelPreview = Extract<DocPreview, { kind: "excel" }>;
 export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection };
@@ -171,7 +173,7 @@ export function PreviewPanel({
     );
   }
 
-  const Icon = doc.format === "report" ? FileText : FileSpreadsheet;
+  const { Icon } = docIcon(doc.format);
   const pending = excel?.draft.entries.filter((e) => e.status === "pending") ?? [];
   const unsaved = excel?.draft.entries.length ?? 0;
   const editable = Boolean(excel && bridge && mode !== "review" && !busy);
@@ -264,6 +266,10 @@ export function PreviewPanel({
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           <Markdown text={preview.markdown} />
         </div>
+      ) : preview?.kind === "word" && preview.docId === doc.id ? (
+        <Suspense fallback={null}>
+          <DocxPreview blocks={preview.blocks} images={preview.images} />
+        </Suspense>
       ) : excel ? (
         <>
           <div ref={gridBox} className="relative min-h-0 flex-1">

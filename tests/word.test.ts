@@ -184,3 +184,82 @@ describe("writeDocx", () => {
     expect(files["[Content_Types].xml"]!.toString()).toContain("/word/numbering.xml");
   });
 });
+
+describe("model-facing text", async () => {
+  const { inlineMarkup, outline, formatBlock, listNumbers, countWords } = await import("../agent/lib/formats/word/text");
+  const { previewBlocks } = await import("../agent/lib/formats/word/preview");
+
+  it("marks bold/italic with toggling asterisks and escapes literal ones", () => {
+    const para = (runs: Para["runs"]): Para => ({ type: "p", id: "x", role: "p", runs });
+    expect(inlineMarkup(para([{ t: "a", m: {} }, { t: "b", m: { bold: true } }, { t: "c", m: { bold: true, italic: true } }, { t: "d", m: {} }]))).toBe(
+      "a**b*c***d",
+    );
+    expect(inlineMarkup(para([{ t: "2*3\nx", m: {} }]))).toBe("2\\*3↵x");
+  });
+
+  it("formats blocks, numbers lists and builds the outline", async () => {
+    const doc = await readDocx(sample);
+    const numbers = listNumbers(doc.blocks);
+    expect(formatBlock(doc.blocks[2]!)).toBe("[b2 · 正文] 本季度收入**增长 20%**，详见官网⟦脚注1⟧。");
+    expect(formatBlock(doc.blocks[5]!, numbers)).toBe("[b5 · 编号列表] 1. 华东增长最快");
+    expect(formatBlock(doc.blocks[6]!, numbers)).toBe("[b6 · 编号列表] 2. 华南持平");
+    expect(formatBlock(doc.blocks[7]!)).toBe("[b7 · 表格 2行×2列]\n| 区域 | 收入 |\n| 华东 | 120 |");
+    expect(outline(doc.blocks).map((h) => [h.id, h.level, h.end])).toEqual([
+      ["b0", 0, "b9"],
+      ["b1", 1, "b3"],
+      ["b4", 1, "b9"],
+    ]);
+    expect(countWords("Hello world，你好")).toBe(4);
+  });
+
+  it("strips raw XML from preview blocks", async () => {
+    const doc = await readDocx(sample);
+    const json = JSON.stringify(previewBlocks(doc.blocks));
+    expect(json).not.toContain("<w:");
+    expect(json).toContain("word/media/image1.png");
+  });
+});
+
+describe("word read tools", async () => {
+  const { DocumentStore } = await import("../agent/lib/document-store");
+  const inspect = (await import("../agent/tools/word_inspect")).default as any;
+  const read = (await import("../agent/tools/word_read")).default as any;
+  const search = (await import("../agent/tools/word_search")).default as any;
+  const ctx = { abortSignal: new AbortController().signal } as any;
+  const run = async (tool: any, input: unknown) => {
+    const out = await tool.execute(tool.inputSchema.parse(input), ctx);
+    return { out, text: (tool.toModelOutput?.(out)?.value as string) ?? "" };
+  };
+  const docId = (await new DocumentStore().importFile(sample)).id;
+
+  it("word_inspect gives outline, stats and the full text of a short document", async () => {
+    const { out, text } = await run(inspect, { docId });
+    expect(out.stats).toMatchObject({ tables: 1, images: 1, revisions: true });
+    expect(text).toContain("- [b1] 一、概述（b1–b3");
+    expect(text).toContain("[b9 · 正文] 新增的文字");
+    expect(text).toContain("修订记录");
+  });
+
+  it("word_read reads a section or a range", async () => {
+    const { text } = await run(read, { docId, section: "b4" });
+    expect(text.split("\n").filter((l) => l.startsWith("[b")).map((l) => l.slice(1, 3))).toEqual(["b4", "b5", "b6", "b7", "b8", "b9"]);
+    const range = await run(read, { docId, from: "b2", to: "b3" });
+    expect(range.out.text.split("\n")).toHaveLength(2);
+    await expect(run(read, { docId, section: "b2" })).rejects.toThrow(/不是标题/);
+  });
+
+  it("word_search finds text in paragraphs and table cells", async () => {
+    const { out, text } = await run(search, { docId, query: "华东" });
+    expect(out.total).toBe(2);
+    expect(text).toContain("[b5] 【华东】增长最快");
+    expect(text).toContain("[b7 · 第2行第1列]");
+  });
+
+  it("rejects spreadsheet documents", async () => {
+    const { makeSalesXlsx } = await import("./helpers");
+    const x = path.join(dir, "s.xlsx");
+    await makeSalesXlsx(x);
+    const xid = (await new DocumentStore().importFile(x)).id;
+    await expect(run(inspect, { docId: xid })).rejects.toThrow(/不是 Word 文档/);
+  });
+});

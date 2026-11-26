@@ -1,10 +1,11 @@
-import { FileSpreadsheet, FileText, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
+import { FileSpreadsheet, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
+import { docIcon } from "./docIcon";
 
 type Props = {
   docs: DocMeta[];
@@ -49,7 +50,7 @@ export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onRe
             className="mt-2 flex w-full flex-col items-center gap-2 rounded-lg border border-dashed px-3 py-6 text-xs text-muted-foreground hover:bg-accent/50"
           >
             <FileSpreadsheet className="size-6 opacity-50" />
-            导入 Excel / CSV
+            导入 Excel / CSV / Word
           </button>
         )}
         {groups.map(({ root, children }) => (
@@ -99,7 +100,7 @@ function DocRow({
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
 }) {
-  const Icon = doc.format === "report" ? FileText : FileSpreadsheet;
+  const { Icon, color } = docIcon(doc.format);
   const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
   return (
     <div
@@ -114,7 +115,7 @@ function DocRow({
       title={summary ?? doc.name}
     >
       <Icon
-        className={cn("mt-0.5 size-4 shrink-0", doc.format === "report" ? "text-sky-600" : "text-emerald-600", child && "size-3.5")}
+        className={cn("mt-0.5 size-4 shrink-0", color, child && "size-3.5")}
       />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">

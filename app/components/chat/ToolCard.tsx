@@ -167,6 +167,26 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
           {out.workbookDocId && <DocResult docId={out.workbookDocId} name="含「报告」工作表的工作簿" />}
         </div>
       );
+    case "word_inspect":
+      return (
+        <p className="text-muted-foreground">
+          约 {out.stats.words} 字，{out.stats.paragraphs} 个段落
+          {out.stats.tables ? `，${out.stats.tables} 个表格` : ""}
+          {out.stats.images ? `，${out.stats.images} 张图片` : ""}
+          {out.outline.length ? `，${out.outline.length} 个标题` : ""}
+        </p>
+      );
+    case "word_search":
+      return (
+        <ul className="space-y-0.5">
+          {(out.matches as Out[]).slice(0, 20).map((m, i) => (
+            <li key={i} className="truncate">
+              <span className="text-muted-foreground">{m.id}</span> {m.snippet}
+            </li>
+          ))}
+          {!out.total && <li className="text-muted-foreground">没有找到</li>}
+        </ul>
+      );
     case "doc_list":
       return <p className="text-muted-foreground">工作区共 {(out.docs as unknown[]).length} 个文档</p>;
     default:

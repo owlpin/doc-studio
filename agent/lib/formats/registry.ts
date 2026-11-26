@@ -15,11 +15,19 @@ const BY_EXTENSION: Record<string, DocFormat> = {
   md: "report",
 };
 
-export const IMPORTABLE_EXTENSIONS = ["xlsx", "xlsm", "xls", "csv"] as const;
+export const IMPORTABLE_EXTENSIONS = ["xlsx", "xlsm", "xls", "csv", "docx"] as const;
+
+/** Open-dialog filters, by kind of document. */
+export const IMPORT_FILTERS = [
+  { name: "支持的文档", extensions: [...IMPORTABLE_EXTENSIONS] },
+  { name: "表格", extensions: ["xlsx", "xlsm", "xls", "csv"] },
+  { name: "Word 文档", extensions: ["docx"] },
+];
 
 export function formatForPath(filePath: string): { format: DocFormat; ext: string } {
   const ext = path.extname(filePath).slice(1).toLowerCase();
   const format = BY_EXTENSION[ext];
+  if (ext === "doc") throw new Error("暂不支持旧版 .doc 文件，请先在 Word / WPS 中另存为 .docx");
   if (!format) {
     throw new Error(`不支持的文件类型 .${ext}（支持：${IMPORTABLE_EXTENSIONS.join(", ")}）`);
   }

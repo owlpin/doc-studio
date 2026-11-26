@@ -3,8 +3,9 @@ import type { SheetDiff } from "../agent/lib/drafts/engine";
 import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../agent/lib/drafts/ops";
 import type { RecipeInfo } from "../agent/lib/drafts/recipes";
 import type { Cell } from "../agent/lib/formats/excel/read";
+import type { Block as WordBlock } from "../agent/lib/formats/word/model";
 
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock };
 
 export type DraftInfo = {
   /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
@@ -39,6 +40,16 @@ export type DocPreview =
       styles: [number, number, CellStyle][];
       /** Highlights: vs the saved file (draft) or vs before the pending changes (review). */
       diff: SheetDiff | null;
+      draft: DraftInfo;
+    }
+  | {
+      kind: "word";
+      docId: string;
+      /** Current (draft) content, without raw XML. */
+      blocks: WordBlock[];
+      /** Image zip path -> data URL. */
+      images: Record<string, string>;
+      diff: null;
       draft: DraftInfo;
     }
   | { kind: "report"; docId: string; markdown: string };

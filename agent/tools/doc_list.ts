@@ -1,6 +1,6 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { store } from "../lib/excel-context";
+import { store } from "../lib/context";
 
 export default defineTool({
   label: { start: () => "查看工作区文档" },

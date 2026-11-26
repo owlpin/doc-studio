@@ -1,0 +1,148 @@
+import { type Block, cellText, headingLevel, isInline, isText, type Para, paraText, ROLE_LABEL, type WordDoc } from "./model";
+
+/**
+ * How the model sees a Word document: one line per block, tagged with its id.
+ *
+ *   [b2 · 正文] 本季度收入**增长 20%**，详见官网⟦脚注1⟧。
+ *
+ * Inline markup: `**bold**`, `*italic*`, `↵` for a line break, `\*` for a literal asterisk.
+ * `⟦…⟧` placeholders stand for images, footnotes, fields and other objects.
+ */
+
+export const LINE_BREAK = "↵";
+
+const escapeText = (s: string) => s.replace(/\\/g, "\\\\").replace(/\*/g, "\\*").replace(/\n/g, LINE_BREAK);
+
+/** A paragraph's text with bold/italic markup. */
+export function inlineMarkup(p: Para): string {
+  let out = "";
+  let bold = false;
+  let italic = false;
+  const set = (b: boolean, i: boolean) => {
+    // Markers toggle: `*` italic, `**` bold, `***` both (see parseInlineMarkup).
+    out += "*".repeat((b !== bold ? 2 : 0) + (i !== italic ? 1 : 0));
+    bold = b;
+    italic = i;
+  };
+  for (const r of p.runs) {
+    if (isText(r)) {
+      // Markup around whitespace-only text is noise: keep the current state.
+      if (r.t.trim()) set(!!r.m.bold, !!r.m.italic);
+      out += escapeText(r.t);
+    } else if (isInline(r)) {
+      set(false, false);
+      out += r.inline;
+    }
+  }
+  set(false, false);
+  return out;
+}
+
+/** Numbers of numbered list items, per block id (restarting per list and level like Word does by default). */
+export function listNumbers(blocks: Block[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const counters = new Map<string, number[]>();
+  for (const b of blocks) {
+    if (b.type !== "p" || !b.list) continue;
+    const key = b.list.numId ?? "new";
+    const c = counters.get(key) ?? [];
+    c[b.list.level] = (c[b.list.level] ?? 0) + 1;
+    c.length = b.list.level + 1;
+    counters.set(key, c);
+    if (b.list.ordered) out.set(b.id, `${c[b.list.level]}.`);
+  }
+  return out;
+}
+
+export function blockTag(b: Block): string {
+  if (b.type === "table") return `表格 ${b.rows.length}行×${Math.max(0, ...b.rows.map((r) => r.cells.length))}列`;
+  if (b.type === "opaque") return `${b.label} · 只读`;
+  const parts: string[] = [b.list ? (b.list.ordered ? "编号列表" : "项目符号") : ROLE_LABEL[b.role]];
+  if (b.list && b.list.level > 0) parts.push(`${b.list.level + 1}级`);
+  if (b.align && b.align !== "left") parts.push({ center: "居中", right: "右对齐", justify: "两端对齐", left: "" }[b.align]);
+  if (b.locked) parts.push("只读");
+  return parts.join(" · ");
+}
+
+const cellEsc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, LINE_BREAK);
+
+/** Model-facing text of one block. */
+export function formatBlock(b: Block, numbers?: Map<string, string>, maxChars = 4000): string {
+  if (b.type === "table") {
+    const rows = b.rows.map((r) => `| ${r.cells.map((c) => cellEsc(cellText(c))).join(" | ")} |`);
+    return `[${b.id} · ${blockTag(b)}]\n${rows.join("\n")}`;
+  }
+  if (b.type === "opaque") return `[${b.id} · ${blockTag(b)}] ${clip(b.text.replace(/\n/g, LINE_BREAK), 300)}`;
+  const marker = b.list ? `${"  ".repeat(b.list.level)}${numbers?.get(b.id) ?? "-"} ` : "";
+  return `[${b.id} · ${blockTag(b)}] ${marker}${clip(inlineMarkup(b), maxChars)}`;
+}
+
+function clip(s: string, max: number) {
+  return s.length > max ? `${s.slice(0, max)}…（共 ${s.length} 字符，已截断）` : s;
+}
+
+/** Word-style count: each CJK character is a word, plus runs of other non-space characters. */
+export function countWords(text: string): number {
+  const cjk = text.match(/[㐀-鿿豈-﫿぀-ヿ가-힯]/g)?.length ?? 0;
+  const rest = text.replace(/[㐀-鿿豈-﫿぀-ヿ가-힯]/g, " ").match(/[A-Za-z0-9][\w'’.-]*/g)?.length ?? 0;
+  return cjk + rest;
+}
+
+export type OutlineItem = { id: string; level: number; text: string; end: string; words: number };
+
+/** Headings with the block range their section spans (up to the next heading of the same or higher level). */
+export function outline(blocks: Block[]): OutlineItem[] {
+  const heads: { i: number; level: number }[] = [];
+  blocks.forEach((b, i) => {
+    if (b.type === "p" && headingLevel(b.role) >= 0) heads.push({ i, level: headingLevel(b.role) });
+  });
+  return heads.map((h, k) => {
+    let end = blocks.length - 1;
+    for (const n of heads.slice(k + 1))
+      if (n.level <= h.level) {
+        end = n.i - 1;
+        break;
+      }
+    const b = blocks[h.i] as Para;
+    const words = blocks.slice(h.i, end + 1).reduce((s, x) => s + countWords(blockTextFor(x)), 0);
+    return { id: b.id, level: headingLevel(b.role), text: paraText(b, "text"), end: blocks[end]!.id, words };
+  });
+}
+
+function blockTextFor(b: Block): string {
+  if (b.type === "p") return paraText(b, "text");
+  if (b.type === "opaque") return b.text;
+  return b.rows.map((r) => r.cells.map((c) => c.paras.map((p) => paraText(p, "text")).join(" ")).join(" ")).join(" ");
+}
+
+export function docStats(doc: WordDoc) {
+  let paragraphs = 0;
+  let tables = 0;
+  let images = 0;
+  let words = 0;
+  let revisions = false;
+  let locked = 0;
+  const visit = (p: Para) => {
+    for (const r of p.runs) if (isInline(r) && r.kind === "image") images++;
+    if (p.revisions) revisions = true;
+  };
+  for (const b of doc.blocks) {
+    words += countWords(blockTextFor(b));
+    if (b.type === "p") {
+      if (paraText(b).trim()) paragraphs++;
+      if (b.locked) locked++;
+      visit(b);
+    } else if (b.type === "table") {
+      tables++;
+      for (const r of b.rows) for (const c of r.cells) c.paras.forEach(visit);
+    }
+  }
+  return { blocks: doc.blocks.length, paragraphs, tables, images, words, revisions, locked };
+}
+
+/** Index of a block id (top-level), or throw a model-friendly error. */
+export function indexOfBlock(blocks: Block[], id: string): number {
+  const i = blocks.findIndex((b) => b.id === id);
+  if (i < 0) throw new Error(`找不到块 ${id}。块 id 来自 word_inspect / word_read 的输出（如 b12）；修改后 id 不变，新插入的块 id 以 n 开头。`);
+  return i;
+}

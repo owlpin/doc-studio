@@ -4,7 +4,7 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DocumentStore } from "../agent/lib/document-store";
 import { draftOpSchema } from "../agent/lib/drafts/ops";
-import { IMPORTABLE_EXTENSIONS } from "../agent/lib/formats/registry";
+import { IMPORT_FILTERS } from "../agent/lib/formats/registry";
 import type { DocPreview, ProviderPatch } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { resetToPreset, saveProvider, settingsView, testProvider } from "./settings";
@@ -21,7 +21,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     const res = await dialog.showOpenDialog(win, {
       title: "导入文件",
       properties: ["openFile", "multiSelections"],
-      filters: [{ name: "表格", extensions: [...IMPORTABLE_EXTENSIONS] }],
+      filters: IMPORT_FILTERS,
     });
     if (res.canceled) return [];
     return Promise.all(res.filePaths.map((p) => store.importFile(p)));
@@ -44,6 +44,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     const meta = await store.get(docId);
     const file = store.filePath(meta);
     if (meta.format === "report") return { kind: "report", docId, markdown: await readFile(file, "utf8") };
+    if (meta.format === "word") return { kind: "word", docId, ...(await drafts.call("wordPreview", docId)) };
     return { kind: "excel", docId, ...(await drafts.call("preview", docId, sheet)) };
   });
 
@@ -72,7 +73,9 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     const filters =
       meta.format === "report"
         ? [{ name: "Markdown", extensions: ["md"] }]
-        : [
+        : meta.format === "word"
+          ? [{ name: "Word 文档", extensions: ["docx"] }]
+          : [
             // Keep the document's own format: .xlsm bytes saved as .xlsx won't open in Excel.
             { name: "Excel 工作簿", extensions: [["xls", "xlsm", "csv"].includes(meta.ext) ? meta.ext : "xlsx"] },
             { name: "CSV（当前工作表）", extensions: ["csv"] },

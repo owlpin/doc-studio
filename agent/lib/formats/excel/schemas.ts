@@ -2,7 +2,7 @@ import { z } from "zod";
 
 /** Shared Zod schemas for Excel tools (input validation + model-facing JSON Schema). */
 
-export const docIdSchema = z.string().describe("文档 ID（d_ 开头），来自 doc_list 或用户当前选中的文档");
+export { docIdSchema } from "../../schemas";
 export const sheetSchema = z
   .string()
   .optional()

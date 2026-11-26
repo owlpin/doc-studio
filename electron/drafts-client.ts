@@ -24,7 +24,7 @@ export class DraftsClient {
     const fail = (error: Error) => {
       if (this.worker !== w) return;
       this.worker = undefined;
-      for (const p of this.pending.values()) p.reject(new Error(`表格处理进程异常退出：${error.message}`));
+      for (const p of this.pending.values()) p.reject(new Error(`文档处理进程异常退出：${error.message}`));
       this.pending.clear();
     };
     w.on("error", fail);
