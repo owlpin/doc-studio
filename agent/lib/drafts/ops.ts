@@ -8,6 +8,22 @@ import { transformOpSchema } from "../formats/excel/schemas";
  */
 const cellValue = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
+const hex = z.string().regex(/^[0-9A-Fa-f]{6}$/, "颜色用 6 位十六进制，如 FF0000");
+/**
+ * Formatting applied on top of the file's own style. `null` removes that override (back to the
+ * file's style); `clear: true` resets the cell to no formatting at all, like Excel's 清除格式.
+ */
+export const cellStyleSchema = z.object({
+  clear: z.literal(true).optional(),
+  bold: z.boolean().nullable().optional(),
+  italic: z.boolean().nullable().optional(),
+  color: hex.nullable().optional().describe("文字颜色"),
+  fill: hex.nullable().optional().describe("填充色"),
+  align: z.enum(["left", "center", "right"]).nullable().optional(),
+  numFmt: z.string().max(64).nullable().optional().describe("数字格式，如 #,##0.00、0.0%、yyyy-mm-dd"),
+});
+export type CellStyle = Omit<z.infer<typeof cellStyleSchema>, "clear"> & { clear?: true };
+
 export const draftOpSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("setCells"),
@@ -28,6 +44,15 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("deleteRows"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
   z.object({ kind: z.literal("insertCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
   z.object({ kind: z.literal("deleteCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1) }),
+  z.object({
+    kind: z.literal("format"),
+    sheet: z.string(),
+    r0: z.number().int().min(0),
+    r1: z.number().int().min(0),
+    c0: z.number().int().min(0),
+    c1: z.number().int().min(0),
+    style: cellStyleSchema,
+  }),
   /**
    * Sort the data rows below the header by one column (stable; blanks last). The header row is
    * detected at apply time; rows above it (titles) stay in place and formulas move with rows.

@@ -97,6 +97,7 @@ export async function writeDraft(opts: {
       fs.rows.forEach((row, r) => row.forEach((v, c) => {
         if (v !== null || fs.formulas[r]?.[c]) writeValue(ws.getCell(r + 1, c + 1), v, fs.formulas[r]?.[c], undefined);
       }));
+      applyStyles(ws, fs);
       continue;
     }
     used.add(ws);
@@ -108,6 +109,7 @@ export async function writeDraft(opts: {
       fs.colOrigin.every((o, i) => o === i);
     if (identity) patchCells(ws, bs, fs, writeValue);
     else warnings.push(...rebuildSheet(ws, bs, fs, writeValue));
+    applyStyles(ws, fs);
   }
   for (const ws of [...source.values()]) if (!used.has(ws)) wb.removeWorksheet(ws.id);
   // Two passes so swapping names (A <-> B) never collides; orderNo sets the tab order.
@@ -119,6 +121,28 @@ export async function writeDraft(opts: {
   if (wroteFormula) wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
   await wb.xlsx.writeFile(outPath);
   return warnings;
+}
+
+/** Formatting set in the draft, merged over each cell's existing style. */
+function applyStyles(ws: Worksheet, fs: SheetState) {
+  fs.styles.forEach((rec, r) => {
+    if (!rec) return;
+    for (const [k, st] of Object.entries(rec)) {
+      const cell = ws.getCell(r + 1, Number(k) + 1);
+      // ExcelJS may share one style object between cells: detach before changing it.
+      cell.style = st.clear ? {} : { ...cell.style };
+      if (st.bold !== undefined || st.italic !== undefined || st.color !== undefined) {
+        const font = { ...(st.clear ? {} : cell.font) } as NonNullable<Style["font"]>;
+        if (st.bold !== undefined && st.bold !== null) font.bold = st.bold;
+        if (st.italic !== undefined && st.italic !== null) font.italic = st.italic;
+        if (st.color) font.color = { argb: `FF${st.color.toUpperCase()}` };
+        cell.font = font;
+      }
+      if (st.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${st.fill.toUpperCase()}` } };
+      if (st.align) cell.alignment = { ...(st.clear ? {} : cell.alignment), horizontal: st.align };
+      if (st.numFmt) cell.numFmt = st.numFmt;
+    }
+  });
 }
 
 /** Cell values, styles, sizes, merges and frozen panes of `src` into the empty `dst`. */

@@ -262,6 +262,7 @@ export function PreviewPanel({
                 rev={excel.rev}
                 initialRows={excel.rows}
                 initialFormulas={excel.formulas}
+                initialStyles={excel.styles}
                 rowCount={excel.rowCount}
                 colCount={excel.colCount}
                 diff={excel.diff}

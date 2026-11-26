@@ -13,7 +13,8 @@ import {
   type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { bridge, type Cell, type SheetDiff } from "@/lib/bridge";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, RemoveFormatting } from "lucide-react";
+import { bridge, type Cell, type CellStyle, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
 import { cn } from "@/lib/utils";
 
@@ -21,7 +22,8 @@ export type CellEdit = { r: number; c: number; v: Cell; f?: string };
 export type StructureOp =
   | { kind: "insertRows" | "deleteRows" | "insertCols" | "deleteCols"; at: number; count: number }
   | { kind: "clearRange"; r0: number; r1: number; c0: number; c1: number }
-  | { kind: "sortRows"; col: number; desc: boolean };
+  | { kind: "sortRows"; col: number; desc: boolean }
+  | { kind: "format"; r0: number; r1: number; c0: number; c1: number; style: CellStyle };
 /** 0-based, inclusive, in sheet coordinates. */
 export type SheetSelection = { r0: number; c0: number; r1: number; c1: number };
 
@@ -33,6 +35,7 @@ type Props = {
   /** First window of rows (from the preview) and the total row count. */
   initialRows: Cell[][];
   initialFormulas: [number, number, string][];
+  initialStyles: [number, number, CellStyle][];
   rowCount: number;
   colCount: number;
   diff: SheetDiff | null;
@@ -105,8 +108,26 @@ const addr = (r: number, c: number) => `${colLetter(c)}${r + 1}`;
 export const rangeLabel = (s: SheetSelection) =>
   s.r0 === s.r1 && s.c0 === s.c1 ? addr(s.r0, s.c0) : `${addr(s.r0, s.c0)}:${addr(s.r1, s.c1)}`;
 
-function formatValue(v: Cell): string {
+/** Common number formats: [prefix]#,##0[.00][%] (currency symbols, thousands, decimals, percent). */
+function applyNumFmt(v: number, fmt: string): string | undefined {
+  const m = /^"?([^#0"]*)"?([#,0]+)(?:\.(0+))?(%?)$/.exec(fmt.split(";")[0]!.trim());
+  if (!m) return undefined;
+  const [, prefix = "", int = "", dec = "", pct] = m;
+  const x = pct ? v * 100 : v;
+  const body = x.toLocaleString("en-US", {
+    minimumFractionDigits: dec.length,
+    maximumFractionDigits: dec.length,
+    useGrouping: int.includes(","),
+  });
+  return `${prefix.replace(/\\/g, "")}${body}${pct ?? ""}`;
+}
+
+function formatValue(v: Cell, numFmt?: string): string {
   if (v === null) return "";
+  if (typeof v === "number" && numFmt) {
+    const out = applyNumFmt(v, numFmt);
+    if (out !== undefined) return out;
+  }
   if (typeof v === "number") return v.toLocaleString(undefined, { maximumFractionDigits: 10 });
   if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
   return v;
@@ -132,23 +153,31 @@ function showOld(v: Cell): string {
 /** Rows are fetched in chunks as they scroll into view; far-away chunks are evicted. */
 const CHUNK = 500;
 const MAX_CHUNKS = 200;
-type Chunk = { rev: string; rows: Cell[][]; formulas: Map<string, string> };
-type CellInfo = { loaded: false } | { loaded: true; v: Cell; f: string | undefined };
+type Chunk = { rev: string; rows: Cell[][]; formulas: Map<string, string>; styles: Map<string, CellStyle> };
+type CellInfo = { loaded: false } | { loaded: true; v: Cell; f: string | undefined; style: CellStyle | undefined };
 
-function toChunks(from: number, rows: Cell[][], formulas: [number, number, string][], rev: string, rowCount: number) {
+function toChunks(
+  from: number,
+  rows: Cell[][],
+  formulas: [number, number, string][],
+  styles: [number, number, CellStyle][],
+  rev: string,
+  rowCount: number,
+) {
   const out = new Map<number, Chunk>();
   for (let start = from; start < from + rows.length; start += CHUNK) {
     const idx = Math.floor(start / CHUNK);
     const slice = rows.slice(start - from, start - from + CHUNK);
     // Only keep complete chunks (or the last one), so a partial window is never mistaken for a full chunk.
     if (start % CHUNK !== 0 || (slice.length < CHUNK && start + slice.length < rowCount)) continue;
-    out.set(idx, { rev, rows: slice, formulas: new Map() });
+    out.set(idx, { rev, rows: slice, formulas: new Map(), styles: new Map() });
   }
   for (const [r, c, f] of formulas) out.get(Math.floor(r / CHUNK))?.formulas.set(`${r}:${c}`, f);
+  for (const [r, c, st] of styles) out.get(Math.floor(r / CHUNK))?.styles.set(`${r}:${c}`, st);
   return out;
 }
 
-function useRowStore(p: Pick<Props, "docId" | "sheet" | "rev" | "initialRows" | "initialFormulas" | "rowCount">) {
+function useRowStore(p: Pick<Props, "docId" | "sheet" | "rev" | "initialRows" | "initialFormulas" | "initialStyles" | "rowCount">) {
   const chunks = useRef(new Map<number, Chunk>());
   const inflight = useRef(new Map<string, Promise<void>>());
   const [tick, setTick] = useState(0);
@@ -160,7 +189,7 @@ function useRowStore(p: Pick<Props, "docId" | "sheet" | "rev" | "initialRows" | 
   const seeded = useRef<string | null>(null);
   if (seeded.current !== p.rev) {
     seeded.current = p.rev;
-    for (const [idx, ch] of toChunks(0, p.initialRows, p.initialFormulas, p.rev, p.rowCount)) chunks.current.set(idx, ch);
+    for (const [idx, ch] of toChunks(0, p.initialRows, p.initialFormulas, p.initialStyles, p.rev, p.rowCount)) chunks.current.set(idx, ch);
   }
 
   const fetchChunk = useCallback((idx: number): Promise<void> => {
@@ -171,10 +200,11 @@ function useRowStore(p: Pick<Props, "docId" | "sheet" | "rev" | "initialRows" | 
     const job = (async () => {
       try {
         const res = await bridge!.rows(docId, sheet, idx * CHUNK, (idx + 1) * CHUNK);
-        const got = toChunks(res.from, res.rows, res.formulas, res.rev, res.rowCount).get(idx) ?? {
+        const got = toChunks(res.from, res.rows, res.formulas, res.styles, res.rev, res.rowCount).get(idx) ?? {
           rev: res.rev,
           rows: [],
           formulas: new Map(),
+          styles: new Map(),
         };
         chunks.current.set(idx, got);
         if (chunks.current.size > MAX_CHUNKS) {
@@ -210,8 +240,9 @@ function useRowStore(p: Pick<Props, "docId" | "sheet" | "rev" | "initialRows" | 
   const cell = useCallback((r: number, c: number): CellInfo => {
     const idx = Math.floor(r / CHUNK);
     const ch = chunks.current.get(idx);
-    if (!ch) return r >= latest.current.rowCount ? { loaded: true, v: null, f: undefined } : { loaded: false };
-    return { loaded: true, v: ch.rows[r - idx * CHUNK]?.[c] ?? null, f: ch.formulas.get(`${r}:${c}`) };
+    if (!ch) return r >= latest.current.rowCount ? { loaded: true, v: null, f: undefined, style: undefined } : { loaded: false };
+    const key = `${r}:${c}`;
+    return { loaded: true, v: ch.rows[r - idx * CHUNK]?.[c] ?? null, f: ch.formulas.get(key), style: ch.styles.get(key) };
   }, []);
 
   /** Optimistic local update; the next preview replaces it with the real draft state. */
@@ -219,7 +250,8 @@ function useRowStore(p: Pick<Props, "docId" | "sheet" | "rev" | "initialRows" | 
     for (const x of cells) {
       const idx = Math.floor(x.r / CHUNK);
       let ch = chunks.current.get(idx);
-      if (!ch && x.r >= latest.current.rowCount) chunks.current.set(idx, (ch = { rev: latest.current.rev, rows: [], formulas: new Map() }));
+      if (!ch && x.r >= latest.current.rowCount)
+        chunks.current.set(idx, (ch = { rev: latest.current.rev, rows: [], formulas: new Map(), styles: new Map() }));
       if (!ch) continue;
       const i = x.r - idx * CHUNK;
       while (ch.rows.length <= i) ch.rows.push([]);
@@ -243,6 +275,7 @@ export default function SheetPreview({
   rev,
   initialRows,
   initialFormulas,
+  initialStyles,
   rowCount,
   colCount,
   diff,
@@ -255,7 +288,7 @@ export default function SheetPreview({
 }: Props) {
   const dark = useIsDark();
   const colors = palette(dark, mode);
-  const store = useRowStore({ docId, sheet, rev, initialRows, initialFormulas, rowCount });
+  const store = useRowStore({ docId, sheet, rev, initialRows, initialFormulas, initialStyles, rowCount });
   const { cell, tick } = store;
 
   const changed = useMemo(() => new Map((diff?.changed ?? []).map(([r, c, old]) => [`${r}:${c}`, old])), [diff]);
@@ -344,18 +377,25 @@ export default function SheetPreview({
       const r = item.r;
       const info = cell(r, c);
       if (!info.loaded) return { kind: GridCellKind.Loading, allowOverlay: false };
-      const { v, f } = info;
-      const shown = v !== null ? formatValue(v) : f ? `=${f}` : "";
+      const { v, f, style } = info;
+      const shown = v !== null ? formatValue(v, style?.numFmt ?? undefined) : f ? `=${f}` : "";
       const key = `${r}:${c}`;
       const bg = r < rowCount && (addedRows.has(r) || addedCols.has(c)) && (v !== null || f) ? colors.added : changed.has(key) ? colors.changed : undefined;
+      const theme: Partial<Theme> = {};
+      // Change highlights win over the cell's own fill so review stays readable.
+      if (bg) theme.bgCell = bg;
+      else if (style?.fill) theme.bgCell = `#${style.fill}`;
+      if (style?.color) theme.textDark = `#${style.color}`;
+      else if (f && v === null) theme.textDark = colors.muted;
+      if (style?.bold || style?.italic) theme.baseFontStyle = `${style.italic ? "italic " : ""}${style.bold ? "bold " : ""}13px`;
       return {
         kind: GridCellKind.Text,
         data: f ? `=${f}` : v === null ? "" : String(v),
         displayData: shown,
         allowOverlay: editable,
         readonly: !editable,
-        contentAlign: typeof v === "number" ? "right" : undefined,
-        themeOverride: bg ? { bgCell: bg } : f && v === null ? { textDark: colors.muted } : undefined,
+        contentAlign: style?.align ?? (typeof v === "number" ? "right" : undefined),
+        themeOverride: Object.keys(theme).length ? theme : undefined,
       };
     },
     // tick: re-render when fetched chunks arrive
@@ -545,8 +585,37 @@ export default function SheetPreview({
     [activeInfo, editable, cell, store.patch, onEdit],
   );
 
+  // ---- formatting (toolbar + ⌘B / ⌘I)
+  const activeStyle = useMemo(() => {
+    const at = activeInfo?.cell;
+    if (!at) return undefined;
+    const info = cell(at.r, at.c);
+    return info.loaded ? info.style : undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeInfo, cell, tick]);
+  const applyFormat = useCallback(
+    (style: CellStyle, what: string) => {
+      if (!selection || !editable) return;
+      onStructure({ kind: "format", ...selection, style }, `${what} ${rangeLabel(selection)}`);
+    },
+    [selection, editable, onStructure],
+  );
+  const onGridKeyDown = useCallback(
+    (e: { metaKey: boolean; ctrlKey: boolean; key: string; preventDefault: () => void; cancel?: () => void }) => {
+      if (!(e.metaKey || e.ctrlKey) || !editable) return;
+      const k = e.key.toLowerCase();
+      if (k === "b") applyFormat({ bold: !activeStyle?.bold }, activeStyle?.bold ? "取消加粗" : "加粗");
+      else if (k === "i") applyFormat({ italic: !activeStyle?.italic }, activeStyle?.italic ? "取消斜体" : "斜体");
+      else return;
+      e.preventDefault();
+      e.cancel?.();
+    },
+    [editable, applyFormat, activeStyle],
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {editable && <FormatBar style={activeStyle} disabled={!selection} onApply={applyFormat} />}
       <FormulaBar
         address={activeInfo?.address ?? ""}
         raw={activeInfo?.raw ?? ""}
@@ -576,6 +645,7 @@ export default function SheetPreview({
           onPaste={editable}
           onDelete={() => editable}
           fillHandle={editable}
+          onKeyDown={onGridKeyDown}
           onColumnResize={(col, size) => setWidths((w) => ({ ...w, [col.id ?? ""]: size }))}
           onCellContextMenu={([col, row], e) => {
             if (!editable) return;
@@ -712,6 +782,125 @@ function FormulaBar({
         }}
       />
       {result !== undefined && !focused && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">= {result}</span>}
+    </div>
+  );
+}
+
+const COLORS = ["000000", "595959", "C00000", "E36C09", "BF8F00", "00B050", "0070C0", "7030A0"];
+const FILLS = ["FFF2CC", "FCE4D6", "E2EFDA", "DDEBF7", "EDE7F6", "F2F2F2", "FFFF00", "FFC7CE"];
+const NUM_FORMATS: [string, string | null][] = [
+  ["常规", null],
+  ["数值 0.00", "0.00"],
+  ["千分位 1,234", "#,##0"],
+  ["千分位 1,234.00", "#,##0.00"],
+  ["百分比 12%", "0%"],
+  ["百分比 12.34%", "0.00%"],
+  ["货币 ¥1,234.00", "¥#,##0.00"],
+  ["日期 2026-01-31", "yyyy-mm-dd"],
+];
+
+/** Formatting toolbar acting on the current selection. */
+function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: boolean; onApply: (s: CellStyle, what: string) => void }) {
+  const [open, setOpen] = useState<"color" | "fill" | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(null);
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  const mod = UNDO_KEY.startsWith("⌘") ? "⌘" : "Ctrl+";
+  const btn = (active: boolean) =>
+    cn("flex size-6 items-center justify-center rounded hover:bg-accent disabled:opacity-40 [&_svg]:size-3.5", active && "bg-accent text-foreground");
+  const swatches = (kind: "color" | "fill") => (
+    <div
+      className="absolute top-7 left-0 z-50 grid w-max grid-cols-4 gap-1 rounded-md border bg-popover p-1.5 shadow-md"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      {(kind === "color" ? COLORS : FILLS).map((c) => (
+        <button
+          key={c}
+          type="button"
+          aria-label={`#${c}`}
+          className="size-5 rounded border"
+          style={{ background: `#${c}` }}
+          onClick={() => {
+            setOpen(null);
+            onApply(kind === "color" ? { color: c } : { fill: c }, kind === "color" ? "文字颜色" : "填充色");
+          }}
+        />
+      ))}
+      <button
+        type="button"
+        className="col-span-4 rounded px-1 py-0.5 text-left text-xs hover:bg-accent"
+        onClick={() => {
+          setOpen(null);
+          onApply(kind === "color" ? { color: null } : { fill: null }, kind === "color" ? "清除文字颜色" : "清除填充色");
+        }}
+      >
+        {kind === "color" ? "默认颜色" : "无填充"}
+      </button>
+    </div>
+  );
+  return (
+    <div className="flex h-8 shrink-0 items-center gap-0.5 border-b px-2 text-muted-foreground">
+      <button type="button" title={`加粗（${mod}B）`} disabled={disabled} className={btn(Boolean(style?.bold))} onClick={() => onApply({ bold: !style?.bold }, style?.bold ? "取消加粗" : "加粗")}>
+        <Bold />
+      </button>
+      <button type="button" title={`斜体（${mod}I）`} disabled={disabled} className={btn(Boolean(style?.italic))} onClick={() => onApply({ italic: !style?.italic }, style?.italic ? "取消斜体" : "斜体")}>
+        <Italic />
+      </button>
+      <div className="relative">
+        <button type="button" title="文字颜色" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "color" ? null : "color")}>
+          <Baseline style={style?.color ? { color: `#${style.color}` } : undefined} />
+        </button>
+        {open === "color" && swatches("color")}
+      </div>
+      <div className="relative">
+        <button type="button" title="填充色" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "fill" ? null : "fill")}>
+          <PaintBucket style={style?.fill ? { color: `#${style.fill}` } : undefined} />
+        </button>
+        {open === "fill" && swatches("fill")}
+      </div>
+      <span className="mx-1 h-4 w-px bg-border" />
+      {(
+        [
+          ["left", AlignLeft, "左对齐"],
+          ["center", AlignCenter, "居中"],
+          ["right", AlignRight, "右对齐"],
+        ] as const
+      ).map(([a, Icon, label]) => (
+        <button
+          key={a}
+          type="button"
+          title={label}
+          disabled={disabled}
+          className={btn(style?.align === a)}
+          onClick={() => onApply({ align: style?.align === a ? null : a }, label)}
+        >
+          <Icon />
+        </button>
+      ))}
+      <span className="mx-1 h-4 w-px bg-border" />
+      <select
+        title="数字格式"
+        disabled={disabled}
+        className="h-6 rounded bg-transparent px-1 text-xs outline-none hover:bg-accent disabled:opacity-40"
+        value={style?.numFmt ?? ""}
+        onChange={(e) => {
+          const fmt = NUM_FORMATS.find(([, f]) => (f ?? "") === e.target.value);
+          if (fmt) onApply({ numFmt: fmt[1] }, `数字格式「${fmt[0].split(" ")[0]}」`);
+        }}
+      >
+        {NUM_FORMATS.map(([label, f]) => (
+          <option key={label} value={f ?? ""}>
+            {label}
+          </option>
+        ))}
+        {style?.numFmt && !NUM_FORMATS.some(([, f]) => f === style.numFmt) && <option value={style.numFmt}>{style.numFmt}</option>}
+      </select>
+      <button type="button" title="清除格式" disabled={disabled} className={btn(false)} onClick={() => onApply({ clear: true }, "清除格式")}>
+        <RemoveFormatting />
+      </button>
     </div>
   );
 }

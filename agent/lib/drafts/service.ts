@@ -14,7 +14,7 @@ import {
   type DraftState,
   type SheetDiff,
 } from "./engine";
-import type { DraftEntry, DraftFile, DraftOp } from "./ops";
+import type { CellStyle, DraftEntry, DraftFile, DraftOp } from "./ops";
 import { DraftStore } from "./store";
 
 export type Materialized = {
@@ -52,7 +52,9 @@ const KEEP_HEAVY = 4;
 const KEEP_LIGHT = 2;
 const KEEP_DOCS = 2;
 const SHEET_OPS = new Set<DraftOp["kind"]>(["addSheet", "renameSheet", "deleteSheet", "duplicateSheet", "moveSheet"]);
-const isHeavy = (ops: DraftOp[]) => ops.some((o) => o.kind !== "setCells");
+/** Ops worth a checkpoint: expensive to replay (cell edits, formatting and renames are cheap). */
+const HEAVY = new Set<DraftOp["kind"]>(["transform", "sortRows", "insertRows", "deleteRows", "insertCols", "deleteCols", "duplicateSheet"]);
+const isHeavy = (ops: DraftOp[]) => ops.some((o) => HEAVY.has(o.kind));
 
 /** Rows touched by cell-only ops (null when an op can move rows or columns). */
 function touchedRows(ops: DraftOp[]): number[] | null {
@@ -60,6 +62,7 @@ function touchedRows(ops: DraftOp[]): number[] | null {
   for (const o of ops) {
     if (o.kind === "setCells") for (const c of o.cells) rows.push(c.r);
     else if (o.kind === "clearRange") for (let r = o.r0; r <= o.r1; r++) rows.push(r);
+    else if (o.kind === "format") continue; // formatting never changes values
     else return null;
   }
   return rows;
@@ -315,11 +318,14 @@ export class DraftService {
   private slice(s: DraftState["sheets"][number], from: number, to: number) {
     const rows = s.rows.slice(from, to) as Cell[][];
     const formulas: [number, number, string][] = [];
-    for (let r = from; r < Math.min(to, s.formulas.length); r++) {
+    const styles: [number, number, CellStyle][] = [];
+    for (let r = from; r < to; r++) {
       const f = s.formulas[r];
       if (f) for (const [c, text] of Object.entries(f)) formulas.push([r, Number(c), text]);
+      const st = s.styles[r];
+      if (st) for (const [c, style] of Object.entries(st)) styles.push([r, Number(c), style]);
     }
-    return { rows, formulas };
+    return { rows, formulas, styles };
   }
 
   /** A window of rows [from, to) of the current (draft) content, for lazy loading in the grid. */
@@ -340,7 +346,7 @@ export class DraftService {
     const before = mode === "review" ? m.reviewBase : m.initial;
     const diff = mode === "clean" ? null : diffSheet(originSheet(before, s), s);
     if (diff && mode === "draft") diff.removedRows = []; // ghosts only while reviewing
-    const { rows, formulas } = this.slice(s, 0, PREVIEW_WINDOW);
+    const { rows, formulas, styles } = this.slice(s, 0, PREVIEW_WINDOW);
     const entries = m.draft?.entries ?? [];
     return {
       sheets: state.sheets.map((x) => ({ name: x.name, hidden: x.hidden, rowCount: x.rowCount, colCount: x.colCount })),
@@ -350,6 +356,7 @@ export class DraftService {
       rev: this.rev(m, this.cache.get(docId)?.base),
       colCount: s.colCount,
       formulas,
+      styles,
       diff,
       draft: {
         mode,

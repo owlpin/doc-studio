@@ -1,9 +1,9 @@
 import type { DocMeta } from "../agent/lib/document-store";
 import type { SheetDiff } from "../agent/lib/drafts/engine";
-import type { DraftOp } from "../agent/lib/drafts/ops";
+import type { CellStyle, DraftOp } from "../agent/lib/drafts/ops";
 import type { Cell } from "../agent/lib/formats/excel/read";
 
-export type { Cell, DocMeta, DraftOp, SheetDiff };
+export type { Cell, CellStyle, DocMeta, DraftOp, SheetDiff };
 
 export type DraftInfo = {
   /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
@@ -28,6 +28,8 @@ export type DocPreview =
       colCount: number;
       /** [row, col, formula without "="] for the rows included. */
       formulas: [number, number, string][];
+      /** [row, col, formatting override] for the rows included. */
+      styles: [number, number, CellStyle][];
       /** Highlights: vs the saved file (draft) or vs before the pending changes (review). */
       diff: SheetDiff | null;
       draft: DraftInfo;
@@ -41,6 +43,7 @@ export type SheetRows = {
   rev: string;
   rows: Cell[][];
   formulas: [number, number, string][];
+  styles: [number, number, CellStyle][];
 };
 
 export type ProviderView = {

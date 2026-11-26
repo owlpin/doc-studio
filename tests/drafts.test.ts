@@ -387,4 +387,57 @@ describe("draft service + writer", () => {
     expect(r.entry.status).toBe("pending");
     await drafts().discard(docId);
   });
+
+  it("formatting follows rows, merges over the file's style and is saved", async () => {
+    const docId = await importSales("格式.xlsx");
+    const service = drafts();
+    const add = (ops: any[]) => service.addEntry(docId, { author: "user", label: "f", ops });
+    const sheet = "销售";
+    // Header row bold + fill; B3 red text; amounts with thousands separators.
+    await add([{ kind: "format", sheet, r0: 1, r1: 1, c0: 0, c1: 5, style: { bold: true, fill: "FFF2CC" } }]);
+    await add([{ kind: "format", sheet, r0: 2, r1: 2, c0: 1, c1: 1, style: { color: "FF0000", align: "center" } }]);
+    await add([{ kind: "format", sheet, r0: 2, r1: 6, c0: 4, c1: 4, style: { numFmt: "#,##0.00" } }]);
+    let p = await service.preview(docId, sheet);
+    expect(p.styles).toContainEqual([2, 1, { color: "FF0000", align: "center" }]);
+    // Insert a row above row 3 and sort: B3's formatting moves with its row (华东 -> row 4, then wherever 华东 goes).
+    await add([{ kind: "insertRows", sheet, at: 2, count: 1 }]);
+    p = await service.preview(docId, sheet);
+    expect(p.styles).toContainEqual([3, 1, { color: "FF0000", align: "center" }]);
+    // null removes one attribute; clear resets.
+    await add([{ kind: "format", sheet, r0: 3, r1: 3, c0: 1, c1: 1, style: { align: null } }]);
+    await add([{ kind: "format", sheet, r0: 1, r1: 1, c0: 5, c1: 5, style: { clear: true } }]);
+    p = await service.preview(docId, sheet);
+    expect(p.styles).toContainEqual([3, 1, { color: "FF0000" }]);
+    expect(p.styles).toContainEqual([1, 5, { clear: true }]);
+
+    const { meta } = await service.commit(docId);
+    const ws = (await openSaved(meta.id)).getWorksheet(sheet)!;
+    expect(ws.getCell("A2").font?.bold).toBe(true);
+    expect((ws.getCell("A2").fill as any)?.fgColor?.argb).toBe("FFFFF2CC");
+    expect(ws.getCell("F2").font?.bold).toBeFalsy(); // cleared
+    expect(ws.getCell("B4").font?.color?.argb).toBe("FFFF0000");
+    expect(ws.getCell("B4").value).toBe("华东");
+    expect(ws.getCell("B5").font?.color?.argb).toBeUndefined(); // shared styles were not mutated
+    expect(ws.getCell("E4").numFmt).toBe("#,##0.00");
+    expect(ws.getCell("A4").value).toBeInstanceOf(Date); // date format kept beside the new formats
+  });
+
+  it("formatting moves through transforms and sorting", () => {
+    const g = {
+      definedNames: [],
+      sheets: [{
+        name: "S", hidden: false, merges: [], formulaCount: 0, referencedSheets: [], rowCount: 4, colCount: 2,
+        rows: [["名", "数"], ["b", 2], ["a", 1], ["b", 2]],
+      }],
+    };
+    const st = cloneState(initialState(g as any));
+    applyOps(st, [{ kind: "format", sheet: "S", r0: 2, r1: 2, c0: 0, c1: 1, style: { bold: true } }]);
+    applyOps(st, [{ kind: "sortRows", sheet: "S", col: 0, desc: false }]);
+    expect(st.sheets[0]!.styles[1]).toEqual({ 0: { bold: true }, 1: { bold: true } }); // "a" moved to row 2
+    applyOps(st, [{ kind: "transform", sheet: "S", headerRow: 0, ops: [{ op: "reorderColumns", columns: ["数", "名"] }, { op: "dedupe", keep: "first" }] }]);
+    const out = st.sheets[0]!;
+    expect(out.rows).toEqual([["数", "名"], [1, "a"], [2, "b"]]);
+    expect(out.styles[1]).toEqual({ 0: { bold: true }, 1: { bold: true } });
+    expect(out.styles[2]).toBeUndefined();
+  });
 });

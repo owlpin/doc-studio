@@ -1,7 +1,7 @@
 import { colLetter } from "../formats/excel/a1";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
 import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
-import type { DraftOp } from "./ops";
+import type { CellStyle, DraftOp } from "./ops";
 
 /**
  * A sheet inside a draft. Besides the values it tracks provenance: rowOrigin[r] / colOrigin[c]
@@ -12,6 +12,8 @@ import type { DraftOp } from "./ops";
  */
 export type SheetState = SheetGrid & {
   formulas: (Record<number, string> | undefined)[];
+  /** Formatting overrides (on top of the file's style), row-aligned and moving with rows like formulas. */
+  styles: (Record<number, CellStyle> | undefined)[];
   rowOrigin: (number | null)[];
   colOrigin: (number | null)[];
   /** Name of this sheet in the starting state (null = sheet added since). Survives renames. */
@@ -42,6 +44,7 @@ export function initialState(wb: WorkbookGrid): DraftState {
     sheets: wb.sheets.map((g) => ({
       ...g,
       formulas: g.formulas ?? [],
+      styles: [],
       rowOrigin: g.rows.map((_, i) => i),
       colOrigin: Array.from({ length: g.colCount }, (_, i) => i),
       sheetOrigin: g.name,
@@ -96,6 +99,7 @@ function own(state: DraftState, i: number): SheetState {
     ...s,
     rows: [...s.rows],
     formulas: [...s.formulas],
+    styles: [...s.styles],
     rowOrigin: [...s.rowOrigin],
     colOrigin: [...s.colOrigin],
     merges: [...s.merges],
@@ -116,21 +120,45 @@ function rowW(s: SheetState, r: number): Cell[] {
   return copy;
 }
 
-/** Formula record of row `r`, copied before its first write (created when `create`). */
-function formulasW(s: SheetState, r: number, create: boolean): Record<number, string> | undefined {
+/** Per-row record (formulas / styles) of row `r`, copied before its first write (created when `create`). */
+function recordW<K extends "formulas" | "styles">(s: SheetState, key: K, r: number, create: boolean): NonNullable<SheetState[K][number]> | undefined {
+  type Rec = NonNullable<SheetState[K][number]>;
+  const list = s[key] as (Rec | undefined)[];
   const mine = owned.get(s)!;
-  while (s.formulas.length <= r) s.formulas.push(undefined);
-  const rec = s.formulas[r];
+  while (list.length <= r) list.push(undefined);
+  const rec = list[r];
   if (!rec) {
     if (!create) return undefined;
-    const fresh: Record<number, string> = {};
+    const fresh = {} as Rec;
     mine.add(fresh);
-    return (s.formulas[r] = fresh);
+    return (list[r] = fresh);
   }
   if (mine.has(rec)) return rec;
-  const copy = { ...rec };
+  const copy = { ...rec } as Rec;
   mine.add(copy);
-  return (s.formulas[r] = copy);
+  return (list[r] = copy);
+}
+const formulasW = (s: SheetState, r: number, create: boolean) => recordW(s, "formulas", r, create);
+
+/** Merge a style change into an override (null removes an attribute; clear resets). */
+function mergeStyle(prev: CellStyle | undefined, change: CellStyle): CellStyle | undefined {
+  const out: CellStyle = change.clear ? { clear: true } : { ...prev };
+  for (const [k, v] of Object.entries(change) as [keyof CellStyle, unknown][]) {
+    if (k === "clear") continue;
+    if (v === null) delete out[k];
+    else if (v !== undefined) (out as Record<string, unknown>)[k] = v;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** A row's per-column record re-keyed through `origins` (new column c came from origins[c]). */
+function remapRecord<T>(src: Record<number, T> | undefined, origins: (number | undefined)[]): Record<number, T> | undefined {
+  if (!src) return undefined;
+  let out: Record<number, T> | undefined;
+  origins.forEach((oc, c) => {
+    if (oc !== undefined && src[oc] !== undefined) (out ??= {})[c] = src[oc]!;
+  });
+  return out;
 }
 
 /** Mark freshly built rows/records as owned so later writes don't copy them again. */
@@ -225,10 +253,13 @@ export function applyOp(state: DraftState, op: DraftOp): string {
         adopt(s, blank);
         s.rows.splice(at, 0, ...blank);
         s.formulas.splice(at, 0, ...new Array(op.count).fill(undefined));
+        while (s.styles.length < at) s.styles.push(undefined);
+        s.styles.splice(at, 0, ...new Array(op.count).fill(undefined));
         s.rowOrigin.splice(at, 0, ...new Array<null>(op.count).fill(null));
       } else {
         s.rows.splice(at, op.count);
         s.formulas.splice(at, op.count);
+        s.styles.splice(at, op.count);
         s.rowOrigin.splice(at, op.count);
       }
       shiftAllFormulas(state, s.name, "row", at, op.kind === "insertRows" ? op.count : -op.count);
@@ -248,10 +279,27 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       else s.colOrigin.splice(at, op.count);
       s.colCount = insert ? s.colCount + op.count : Math.max(0, s.colCount - Math.min(op.count, s.colCount - at));
       s.formulas = s.formulas.map((f) => (f ? remapKeys(f, at, insert ? op.count : -op.count) : f));
+      s.styles = s.styles.map((f) => (f ? remapKeys(f, at, insert ? op.count : -op.count) : f));
       adopt(s, s.formulas);
+      adopt(s, s.styles);
       shiftAllFormulas(state, s.name, "col", at, insert ? op.count : -op.count);
       recount(s);
       return `${insert ? "插入" : "删除"} ${op.count} 列（${colLetter(at)} 列${insert ? "前" : "起"}）`;
+    }
+    case "format": {
+      if (op.r1 < op.r0 || op.c1 < op.c0) return "没有要设置格式的单元格";
+      growCols(s, op.c1 + 1);
+      growRows(s, op.r1 + 1);
+      for (let r = op.r0; r <= op.r1; r++) {
+        const rec = recordW(s, "styles", r, true)!;
+        for (let c = op.c0; c <= op.c1; c++) {
+          const next = mergeStyle(rec[c], op.style);
+          if (next) rec[c] = next;
+          else delete rec[c];
+        }
+        if (!Object.keys(rec).length) s.styles[r] = undefined;
+      }
+      return `设置 ${(op.r1 - op.r0 + 1) * (op.c1 - op.c0 + 1)} 个单元格的格式`;
     }
     case "transform":
       return applyTransformOp(s, op.headerRow, op.ops);
@@ -313,6 +361,7 @@ function applySheetOp(state: DraftState, op: Extract<DraftOp, { kind: "addSheet"
         formulaCount: 0,
         referencedSheets: [],
         formulas: [],
+        styles: [],
         rowOrigin: [],
         colOrigin: [],
         sheetOrigin: null,
@@ -347,6 +396,7 @@ function applySheetOp(state: DraftState, op: Extract<DraftOp, { kind: "addSheet"
         hidden: false,
         rows: [...src.rows],
         formulas: [...src.formulas],
+        styles: [...src.styles],
         rowOrigin: [...src.rowOrigin],
         colOrigin: [...src.colOrigin],
         merges: [...src.merges],
@@ -403,7 +453,10 @@ function sortRowsOp(s: SheetState, col: number, desc: boolean): string {
     for (const [k, text] of Object.entries(f)) out[Number(k)] = translateFormula(text, dst - src, 0);
     return out;
   });
+  const styles = sorted.map((r) => s.styles[r]);
   while (s.formulas.length < end) s.formulas.push(undefined);
+  while (s.styles.length < end) s.styles.push(undefined);
+  s.styles.splice(h + 1, idx.length, ...styles);
   s.rows.splice(h + 1, idx.length, ...rows);
   s.rowOrigin.splice(h + 1, idx.length, ...origins);
   s.formulas.splice(h + 1, idx.length, ...formulas);
@@ -413,8 +466,8 @@ function sortRowsOp(s: SheetState, col: number, desc: boolean): string {
   return `按「${isBlank(name ?? null) ? colLetter(col) + " 列" : String(name)}」${desc ? "降序" : "升序"}排序 ${idx.length} 行`;
 }
 
-function remapKeys(f: Record<number, string>, at: number, delta: number): Record<number, string> | undefined {
-  const out: Record<number, string> = {};
+function remapKeys<T>(f: Record<number, T>, at: number, delta: number): Record<number, T> | undefined {
+  const out: Record<number, T> = {};
   let any = false;
   for (const [k, v] of Object.entries(f)) {
     const c = Number(k);
@@ -510,10 +563,19 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
     formulas[newR] = f;
   });
 
+  // Formatting follows its row and column (dropped columns lose theirs, new ones have none).
+  const colMap = Array.from({ length: newWidth }, (_, c) => origins[c]);
+  const styles: (Record<number, CellStyle> | undefined)[] = [
+    ...s.styles.slice(0, h),
+    remapRecord(s.styles[h], colMap),
+    ...table.rows.map((row) => remapRecord(s.styles[rowSource.get(row)!], colMap)),
+  ];
   s.rows = rows;
   s.rowOrigin = rowOrigin;
   s.colOrigin = colOrigin;
   s.formulas = formulas;
+  s.styles = styles;
+  adopt(s, styles.slice(h));
   s.colCount = width2;
   // Rows/records above the header are shared with the previous state; everything else is new.
   adopt(s, rows.slice(h));
