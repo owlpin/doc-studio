@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,12 +6,29 @@ import { DocumentStore } from "../agent/lib/document-store";
 import { IMPORT_FILTERS } from "../agent/lib/formats/registry";
 import type { DocPreview, ProviderPatch } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
+import { ExternalEditor } from "./external-edit";
 import { resetToPreset, saveProvider, settingsView, testProvider } from "./settings";
 
 export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   const { store } = opts;
   // Parsing, replaying and saving spreadsheets is CPU-heavy: it runs in a worker thread.
   const drafts = new DraftsClient(store.root);
+  const broadcast = (channel: string, payload: unknown) => {
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload);
+  };
+  // "Open in Word/Excel/WPS": a working copy whose saves come back as new versions.
+  const external = new ExternalEditor({
+    store,
+    render: (docId, dir, stem) => drafts.call("render", docId, dir, stem),
+    draftVersion: (docId) => drafts.call("draftVersion", docId),
+    validate: (file) => drafts.call("validate", file),
+    openPath: (file) => shell.openPath(file),
+    onImported: (e) => broadcast("docs:externalImported", e),
+    onError: (message) => broadcast("docs:externalError", message),
+  });
+  void external.restore().catch((e) => console.error("[doc-studio] restoring client sessions:", e));
+  app.on("will-quit", () => external.close());
+  ipcMain.handle("docs:openExternal", (_e, docId: string) => external.open(String(docId)));
 
   ipcMain.handle("docs:list", () => store.list());
 
@@ -91,6 +108,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
 
   ipcMain.handle("docs:remove", async (_e, docId: string) => {
     await drafts.call("discard", docId);
+    await external.forget(docId);
     await store.remove(docId);
   });
   ipcMain.handle("workspace:reveal", async () => {

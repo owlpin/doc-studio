@@ -166,6 +166,14 @@ export class WordDraftService {
   }
 
   /** Save accepted changes as a new version; the draft is cleared. */
+  /** Write the document as the preview shows it (applied and pending changes), without saving a version or touching the draft. */
+  async render(docId: string, outPath: (ext: string) => string): Promise<{ path: string; ext: string; warnings: string[] }> {
+    const m = await this.load(docId);
+    const out = outPath("docx");
+    await writeDocx({ base: m.path, initial: m.initial, final: m.current, outPath: out });
+    return { path: out, ext: "docx", warnings: [] };
+  }
+
   async commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
     const m = await this.load(docId);
     if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");

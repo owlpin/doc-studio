@@ -1,4 +1,4 @@
-import { FileSpreadsheet, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
+import { ExternalLink, FileSpreadsheet, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -14,11 +14,12 @@ type Props = {
   onSelect: (id: string) => void;
   onImport: () => void;
   onRemove: (doc: DocMeta) => void;
+  onOpenExternal: (docId: string) => void;
   onSettings: () => void;
 };
 
 /** Imported originals with their derived versions nested underneath (lineage via rootId). */
-export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onRemove, onSettings }: Props) {
+export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onRemove, onOpenExternal, onSettings }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -55,11 +56,11 @@ export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onRe
         )}
         {groups.map(({ root, children }) => (
           <div key={root.id} className="mb-1">
-            <DocRow doc={root} draft={drafts[root.id]} active={root.id === activeId} onSelect={onSelect} onRemove={onRemove} />
+            <DocRow doc={root} draft={drafts[root.id]} active={root.id === activeId} onSelect={onSelect} onRemove={onRemove} onOpenExternal={onOpenExternal} />
             {children.length > 0 && (
               <div className="ml-3 border-l pl-1.5">
                 {children.map((d) => (
-                  <DocRow key={d.id} doc={d} draft={drafts[d.id]} active={d.id === activeId} onSelect={onSelect} onRemove={onRemove} child />
+                  <DocRow key={d.id} doc={d} draft={drafts[d.id]} active={d.id === activeId} onSelect={onSelect} onRemove={onRemove} onOpenExternal={onOpenExternal} child />
                 ))}
               </div>
             )}
@@ -91,6 +92,7 @@ function DocRow({
   child,
   onSelect,
   onRemove,
+  onOpenExternal,
   draft,
 }: {
   doc: DocMeta;
@@ -99,6 +101,7 @@ function DocRow({
   child?: boolean;
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
+  onOpenExternal: (docId: string) => void;
 }) {
   const { Icon, color } = docIcon(doc.format);
   const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
@@ -108,6 +111,7 @@ function DocRow({
       tabIndex={0}
       onClick={() => onSelect(doc.id)}
       onKeyDown={(e) => e.key === "Enter" && onSelect(doc.id)}
+      onDoubleClick={() => onOpenExternal(doc.id)}
       className={cn(
         "group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent",
         active && "bg-accent",
@@ -129,6 +133,18 @@ function DocRow({
         </div>
         {summary && <div className="line-clamp-1 text-[11px] text-muted-foreground">{summary}</div>}
       </div>
+      <button
+        type="button"
+        aria-label="在客户端中打开"
+        title="在客户端中打开（Word / Excel / WPS 等）· 也可双击文档"
+        onClick={(e) => {
+          e.stopPropagation();
+          onOpenExternal(doc.id);
+        }}
+        className="invisible shrink-0 rounded p-0.5 text-muted-foreground group-hover:visible hover:text-foreground"
+      >
+        <ExternalLink className="size-3.5" />
+      </button>
       <button
         type="button"
         aria-label="从工作区移除"

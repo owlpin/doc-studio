@@ -1,6 +1,6 @@
 // Sandboxed preload (bundled to CJS): the renderer's only door to the filesystem.
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { DocStudioBridge } from "./bridge-types";
+import type { DocStudioBridge, ExternalImport } from "./bridge-types";
 
 const bridge: DocStudioBridge = {
   platform: process.platform,
@@ -11,6 +11,17 @@ const bridge: DocStudioBridge = {
   rows: (docId, sheet, from, to) => ipcRenderer.invoke("docs:rows", docId, sheet, from, to),
   saveAs: (docId, sheet) => ipcRenderer.invoke("docs:saveAs", docId, sheet),
   removeDoc: (docId) => ipcRenderer.invoke("docs:remove", docId),
+  openExternal: (docId) => ipcRenderer.invoke("docs:openExternal", docId),
+  onExternalImported: (cb) => {
+    const listener = (_e: unknown, info: ExternalImport) => cb(info);
+    ipcRenderer.on("docs:externalImported", listener);
+    return () => ipcRenderer.removeListener("docs:externalImported", listener);
+  },
+  onExternalError: (cb) => {
+    const listener = (_e: unknown, message: string) => cb(message);
+    ipcRenderer.on("docs:externalError", listener);
+    return () => ipcRenderer.removeListener("docs:externalError", listener);
+  },
   recipes: {
     save: (docId, name) => ipcRenderer.invoke("recipes:save", docId, name),
   },

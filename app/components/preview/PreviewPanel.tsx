@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Download, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Download, ExternalLink, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,7 @@ export function PreviewPanel({
   doc,
   opening = false,
   onSave,
+  onOpenExternal,
   onOpenDoc,
   onSelectionChange,
   flash,
@@ -34,6 +35,7 @@ export function PreviewPanel({
   /** A document was selected but isn't in the list yet (just produced by a tool). */
   opening?: boolean;
   onSave: (docId: string, sheet?: string) => void;
+  onOpenExternal: (docId: string) => void;
   onOpenDoc: (docId: string) => void;
   onSelectionChange: (sel: PreviewSelection | null) => void;
   flash: (msg: string) => void;
@@ -79,6 +81,8 @@ export function PreviewPanel({
 
   // Agent edits and accept/reject from elsewhere arrive as draft-file changes.
   useEffect(() => bridge?.drafts.onChanged((id) => id === docId && void load()), [docId, load]);
+  // A save in Word/Excel can replace this version's file in place.
+  useEffect(() => bridge?.onExternalImported((e) => e.docId === docId && void load()), [docId, load]);
 
   const excel = preview?.kind === "excel" && preview.docId === doc?.id ? preview : null;
   const word = preview?.kind === "word" && preview.docId === doc?.id ? preview : null;
@@ -194,6 +198,12 @@ export function PreviewPanel({
               </IconButton>
             </>
           )}
+          <IconButton
+            label={`在客户端中打开（Word / Excel / WPS 等）${unsaved ? "，含未保存的 AI 修改" : ""} · 在客户端保存后自动导入为新版本`}
+            onClick={() => onOpenExternal(doc.id)}
+          >
+            <ExternalLink />
+          </IconButton>
           <IconButton
             label={mode === "clean" ? "另存为…" : "有未保存的修改：先保存为新版本再导出"}
             disabled={mode !== "clean"}

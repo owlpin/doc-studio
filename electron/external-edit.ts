@@ -1,0 +1,257 @@
+// Open documents in the desktop client (Word / Excel / WPS…) and bring edits saved there back
+// as new versions. The client gets a working copy named like the document under
+// <workspace>/open/<sourceId>/ (the stored file is docs/<id>/file.<ext> and stays untouched);
+// the copy's folder is watched, and each save there is imported. No Electron imports, so the
+// logic can be tested in Node; the caller injects how a file is opened.
+import { createHash } from "node:crypto";
+import { watch, type FSWatcher } from "node:fs";
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { derivedName, type DocMeta, type DocumentStore } from "../agent/lib/document-store";
+
+export type ExternalImport = {
+  /** The document that was opened. */
+  sourceId: string;
+  /** The version holding the client's edits. */
+  docId: string;
+  name: string;
+  /** True when an existing version from this session was updated rather than created. */
+  updated: boolean;
+  /** The source document still has unsaved draft changes. */
+  sourceHasDraft: boolean;
+};
+
+export type ExternalEditorDeps = {
+  store: DocumentStore;
+  /** Write the document with its draft to `<dir>/<stem>.<ext>`; returns the path. */
+  render: (docId: string, dir: string, stem: string) => Promise<string>;
+  /** Draft version, or null without unsaved changes. */
+  draftVersion: (docId: string) => Promise<number | null>;
+  /** Throws when the file can't be read as its type (e.g. still being written). */
+  validate: (filePath: string) => Promise<void>;
+  /** Opens a file with its default app; resolves to an error message, or "" on success. */
+  openPath: (filePath: string) => Promise<string>;
+  onImported: (e: ExternalImport) => void;
+  onError?: (message: string) => void;
+  timing?: { debounceMs: number; settleMs: number; retries: number };
+};
+
+type Session = {
+  sourceId: string;
+  copyPath: string;
+  /** Version created from this session's saves (updated in place while nothing builds on it). */
+  versionId?: string;
+  /** size:sha1 of the copy as last written or imported. */
+  sig: string;
+  /** Draft version of the source when the copy was written. */
+  draftVersion: number | null;
+};
+
+type Live = Session & { watcher?: FSWatcher; timer?: NodeJS.Timeout; queue: Promise<void> };
+
+/** Lock and temp files clients write next to the document. */
+const SCRATCH = /^(~\$|\.~lock|\.~|~WR[LD]\d+\.tmp$)|\.tmp$|\.sb-[0-9a-f]+-/i;
+const KEEP_DAYS = 7;
+
+export class ExternalEditor {
+  readonly dir: string;
+  private readonly sessions = new Map<string, Live>();
+  private readonly timing: NonNullable<ExternalEditorDeps["timing"]>;
+
+  constructor(private readonly deps: ExternalEditorDeps) {
+    this.dir = path.join(deps.store.root, "open");
+    this.timing = deps.timing ?? { debounceMs: 1500, settleMs: 500, retries: 3 };
+  }
+
+  /** Open a document in its default client. */
+  async open(docId: string): Promise<void> {
+    const meta = await this.deps.store.get(docId);
+    const draftVersion = await this.deps.draftVersion(docId);
+    let s = [...this.sessions.values()].find((x) => x.versionId === docId && draftVersion === null) ?? this.sessions.get(docId);
+    // Reuse the copy while it still shows what was opened: same draft, nothing imported from it since.
+    const reusable = s && (s.versionId === docId || (s.draftVersion === draftVersion && !s.versionId)) && (await exists(s.copyPath));
+    if (!reusable) s = await this.start(meta, draftVersion);
+    const error = await this.deps.openPath(s!.copyPath);
+    if (error) throw new Error(`没能打开「${path.basename(s!.copyPath)}」：${error}。请确认本机装有可以打开 .${path.extname(s!.copyPath).slice(1)} 文件的应用。`);
+  }
+
+  /** Resume watching the copies of recent sessions (saves made while the app was closed are imported). */
+  async restore(): Promise<void> {
+    let saved: Session[] = [];
+    try {
+      saved = JSON.parse(await readFile(this.registry(), "utf8")) as Session[];
+    } catch {
+      // No sessions yet.
+    }
+    const cutoff = Date.now() - KEEP_DAYS * 86_400_000;
+    for (const s of saved) {
+      const st = await stat(s.copyPath).catch(() => null);
+      const source = await this.deps.store.get(s.sourceId).catch(() => null);
+      if (!st || !source || st.mtimeMs < cutoff) continue;
+      const live: Live = { ...s, queue: Promise.resolve() };
+      this.sessions.set(s.sourceId, live);
+      this.watch(live);
+      this.schedule(live, 0);
+    }
+    // Folders of sessions that weren't kept.
+    for (const name of await readdir(this.dir).catch(() => [] as string[]))
+      if (name !== "sessions.json" && !this.sessions.has(name)) await rm(path.join(this.dir, name), { recursive: true, force: true });
+    await this.persist();
+  }
+
+  /** Stop the session of a removed document. */
+  async forget(docId: string): Promise<void> {
+    const s = this.sessions.get(docId);
+    if (s) {
+      this.stop(s);
+      this.sessions.delete(docId);
+      await rm(path.dirname(s.copyPath), { recursive: true, force: true });
+    }
+    for (const x of this.sessions.values()) if (x.versionId === docId) delete x.versionId;
+    await this.persist();
+  }
+
+  close(): void {
+    for (const s of this.sessions.values()) this.stop(s);
+  }
+
+  /** Wait for pending imports (tests). */
+  async idle(): Promise<void> {
+    await Promise.all([...this.sessions.values()].map((s) => s.queue));
+  }
+
+  // ---- sessions ----
+
+  private async start(meta: DocMeta, draftVersion: number | null): Promise<Live> {
+    const old = this.sessions.get(meta.id);
+    if (old) this.stop(old);
+    const dir = path.join(this.dir, meta.id);
+    await rm(dir, { recursive: true, force: true });
+    await mkdir(dir, { recursive: true });
+    const stem = path.basename(meta.name).replace(/\.[^.]+$/, "") || "文档";
+    const copyPath =
+      draftVersion !== null
+        ? await this.deps.render(meta.id, dir, stem)
+        : await copyTo(this.deps.store.filePath(meta), path.join(dir, `${stem}.${meta.ext}`));
+    const s: Live = { sourceId: meta.id, copyPath, sig: await signature(copyPath), draftVersion, queue: Promise.resolve() };
+    this.sessions.set(meta.id, s);
+    this.watch(s);
+    await this.persist();
+    return s;
+  }
+
+  private watch(s: Live) {
+    // The folder, not the file: clients save by writing a temp file and renaming it over the copy.
+    s.watcher = watch(path.dirname(s.copyPath), (_event, filename) => {
+      if (filename && SCRATCH.test(String(filename))) return;
+      this.schedule(s, this.timing.debounceMs);
+    });
+    s.watcher.on("error", () => this.stop(s));
+  }
+
+  private stop(s: Live) {
+    clearTimeout(s.timer);
+    s.watcher?.close();
+    s.watcher = undefined;
+  }
+
+  private schedule(s: Live, delay: number) {
+    clearTimeout(s.timer);
+    s.timer = setTimeout(() => {
+      s.queue = s.queue.then(() => this.check(s)).catch((e) => this.deps.onError?.(`导入客户端的修改失败：${(e as Error).message}`));
+    }, delay);
+  }
+
+  /** Import the copy if it changed and is complete. */
+  private async check(s: Live, attempt = 0): Promise<void> {
+    if (this.sessions.get(s.sourceId) !== s) return;
+    const a = await stat(s.copyPath).catch(() => null);
+    if (!a) return; // mid-rename: the rename's own event schedules another check
+    await sleep(this.timing.settleMs);
+    const b = await stat(s.copyPath).catch(() => null);
+    if (!b || a.size !== b.size || a.mtimeMs !== b.mtimeMs) return this.schedule(s, this.timing.debounceMs);
+    const sig = await signature(s.copyPath);
+    if (sig === s.sig) return;
+    try {
+      await this.deps.validate(s.copyPath);
+    } catch (e) {
+      if (attempt < this.timing.retries) {
+        await sleep(this.timing.settleMs * 2);
+        return this.check(s, attempt + 1);
+      }
+      throw new Error(`「${path.basename(s.copyPath)}」读取失败（${(e as Error).message}），未导入`);
+    }
+    await this.import(s, sig);
+  }
+
+  private async import(s: Live, sig: string) {
+    const { store } = this.deps;
+    const source = await store.get(s.sourceId).catch(() => null);
+    if (!source) return this.forget(s.sourceId);
+    const ext = path.extname(s.copyPath).slice(1).toLowerCase();
+    const version = s.versionId ? await store.get(s.versionId).catch(() => null) : null;
+    let meta: DocMeta;
+    let updated = false;
+    if (version && version.ext === ext && (await this.deps.draftVersion(version.id)) === null && !(await hasChildren(store, version.id))) {
+      meta = await store.replaceFile(version.id, s.copyPath);
+      updated = true;
+    } else {
+      meta = await store.create({
+        name: derivedName(source.name, "客户端编辑", ext),
+        ext,
+        parentIds: [s.sourceId],
+        tool: "client",
+        summary: "在客户端中修改",
+        write: (out) => copyFile(s.copyPath, out),
+      });
+      s.versionId = meta.id;
+    }
+    s.sig = sig;
+    await this.persist();
+    this.deps.onImported({
+      sourceId: s.sourceId,
+      docId: meta.id,
+      name: meta.name,
+      updated,
+      sourceHasDraft: (await this.deps.draftVersion(s.sourceId)) !== null,
+    });
+  }
+
+  private registry() {
+    return path.join(this.dir, "sessions.json");
+  }
+
+  private async persist() {
+    await mkdir(this.dir, { recursive: true });
+    const list: Session[] = [...this.sessions.values()].map(({ sourceId, copyPath, versionId, sig, draftVersion }) => ({
+      sourceId,
+      copyPath,
+      ...(versionId ? { versionId } : {}),
+      sig,
+      draftVersion,
+    }));
+    const tmp = `${this.registry()}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify(list, null, 2));
+    await rename(tmp, this.registry());
+  }
+}
+
+async function copyTo(src: string, dest: string) {
+  await copyFile(src, dest);
+  return dest;
+}
+
+async function signature(file: string) {
+  const buf = await readFile(file);
+  return `${buf.length}:${createHash("sha1").update(buf).digest("hex")}`;
+}
+
+async function exists(file: string) {
+  return (await stat(file).catch(() => null)) !== null;
+}
+
+async function hasChildren(store: DocumentStore, id: string) {
+  return (await store.list()).some((d) => d.source.kind === "derived" && d.source.parentIds.includes(id));
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

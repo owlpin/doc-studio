@@ -273,6 +273,18 @@ export class DraftService {
   }
 
   /** Save accepted changes as a new version; the draft is cleared. */
+  /**
+   * Write the document as the preview shows it (applied and pending changes) to `outPath`,
+   * without saving a version or touching the draft. Returns the extension the content needs.
+   */
+  async render(docId: string, outPath: (ext: string) => string): Promise<{ path: string; ext: string; warnings: string[] }> {
+    const m = await this.load(docId);
+    const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
+    const out = outPath(ext);
+    const warnings = await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath: out, outExt: ext });
+    return { path: out, ext, warnings };
+  }
+
   async commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
     const m = await this.load(docId);
     if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");

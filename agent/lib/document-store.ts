@@ -128,6 +128,21 @@ export class DocumentStore {
     }
   }
 
+  /**
+   * Replace a document's file with `sourcePath` (an external edit of a version nothing else
+   * builds on yet). Atomic: readers see the old file or the new one.
+   */
+  async replaceFile(id: string, sourcePath: string): Promise<DocMeta> {
+    const meta = await this.get(id);
+    const target = this.filePath(meta);
+    const tmp = `${target}.${process.pid}.tmp`;
+    await copyFile(sourcePath, tmp);
+    await rename(tmp, target);
+    const next: DocMeta = { ...meta, size: (await stat(target)).size };
+    await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), next);
+    return next;
+  }
+
   async remove(id: string): Promise<void> {
     await rm(this.dirOf(id), { recursive: true, force: true });
   }

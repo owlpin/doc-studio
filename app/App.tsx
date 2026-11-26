@@ -193,9 +193,25 @@ export function App() {
           ?.saveAs(id, sheet)
           .then((p) => p && flash(`已保存到 ${p}`))
           .catch((e: Error) => flash(e.message)),
+      openExternal: (id) =>
+        void bridge?.openExternal(id).catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
     }),
     [flash],
   );
+
+  // Saves made in Word/Excel/WPS arrive as versions: say so, and follow them from the document that was opened.
+  useEffect(() => {
+    if (!bridge) return;
+    const offImported = bridge.onExternalImported((e) => {
+      flash(`${e.updated ? "已更新" : "已从客户端导入修改"}：${e.name}${e.sourceHasDraft ? "（原文档的 AI 草稿仍保留）" : ""}`);
+      setActiveId((cur) => (cur === e.sourceId || cur === e.docId ? e.docId : cur));
+    });
+    const offError = bridge.onExternalError(flash);
+    return () => {
+      offImported();
+      offError();
+    };
+  }, [flash]);
 
   async function importDialog() {
     const imported = (await bridge?.importDialog()) ?? [];
@@ -303,6 +319,7 @@ export function App() {
             onSelect={setActiveId}
             onImport={() => void importDialog()}
             onRemove={(d) => void removeDoc(d)}
+            onOpenExternal={actions.openExternal}
             onSettings={() => setSettingsOpen(true)}
           />
 
@@ -498,6 +515,7 @@ export function App() {
                   doc={activeDoc}
                   opening={opening}
                   onSave={(id, sheet) => actions.saveDoc(id, sheet)}
+                  onOpenExternal={actions.openExternal}
                   onOpenDoc={setActiveId}
                   onSelectionChange={setSelection}
                   flash={flash}

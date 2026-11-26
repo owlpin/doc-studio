@@ -1,0 +1,177 @@
+import path from "node:path";
+import { readFile, rename, stat, writeFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import { makeSalesXlsx, makeSampleDocx, tmpDir } from "./helpers";
+
+const dir = await tmpDir();
+process.env.DOC_STUDIO_WORKSPACE = path.join(dir, "ws");
+
+const { DocumentStore } = await import("../agent/lib/document-store");
+const { DraftService } = await import("../agent/lib/drafts/service");
+const { WordDraftService } = await import("../agent/lib/drafts/word-service");
+const { readWorkbook } = await import("../agent/lib/formats/excel/read");
+const { readDocx } = await import("../agent/lib/formats/word/read");
+const { writeDocx } = await import("../agent/lib/formats/word/write");
+const { paraText } = await import("../agent/lib/formats/word/model");
+const { ExternalEditor } = await import("../electron/external-edit");
+type ExternalImport = import("../electron/external-edit").ExternalImport;
+type Para = import("../agent/lib/formats/word/model").Para;
+
+const store = new DocumentStore();
+const excel = new DraftService(store, (p) => readWorkbook(p));
+const word = new WordDraftService(store);
+const serviceFor = async (id: string) => ((await store.get(id)).format === "word" ? word : excel);
+
+function editor(events: ExternalImport[], opened: string[] = [], errors: string[] = []) {
+  return new ExternalEditor({
+    store,
+    render: async (id, d, stem) => (await (await serviceFor(id)).render(id, (ext) => path.join(d, `${stem}.${ext}`))).path,
+    draftVersion: async (id) => {
+      const d = await excel.drafts.read(id);
+      return d?.entries.length ? d.version : null;
+    },
+    validate: async (file) => {
+      if (file.endsWith(".docx")) await readDocx(file);
+      else await readWorkbook(file);
+    },
+    openPath: async (file) => {
+      opened.push(file);
+      return "";
+    },
+    onImported: (e) => events.push(e),
+    onError: (m) => errors.push(m),
+    timing: { debounceMs: 40, settleMs: 20, retries: 2 },
+  });
+}
+
+async function until(cond: () => boolean, ms = 5000) {
+  const t0 = Date.now();
+  while (!cond()) {
+    if (Date.now() - t0 > ms) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** What a client does on save: write a temp file next to the document, then rename it over. */
+async function clientSave(copy: string, bytes: Buffer) {
+  const tmp = path.join(path.dirname(copy), "~WRL0001.tmp");
+  await writeFile(tmp, bytes);
+  await rename(tmp, copy);
+}
+
+/** The docx with its first body paragraph replaced. */
+async function edited(file: string, text: string) {
+  const doc = await readDocx(file);
+  const final = doc.blocks.map((b) => (b.id === "b2" ? { ...(b as Para), runs: [{ t: text, m: {} }] } : b));
+  return writeDocx({ base: file, initial: doc, final });
+}
+
+describe("open in the desktop client", () => {
+  it("opens a named copy; saves there become one version, updated in place until something builds on it", async () => {
+    const src = path.join(dir, "报告.docx");
+    await makeSampleDocx(src);
+    const id = (await store.importFile(src)).id;
+    const original = await readFile(store.filePath(await store.get(id)));
+    const events: ExternalImport[] = [];
+    const opened: string[] = [];
+    const ed = editor(events, opened);
+
+    await ed.open(id);
+    const copy = opened[0]!;
+    expect(path.basename(copy)).toBe("报告.docx");
+    expect((await readFile(copy)).equals(original)).toBe(true);
+
+    // Lock files and unchanged saves are ignored.
+    await writeFile(path.join(path.dirname(copy), "~$报告.docx"), "lock");
+    await clientSave(copy, original);
+    await pause(200);
+    await ed.idle();
+    expect(events).toHaveLength(0);
+
+    await clientSave(copy, await edited(copy, "客户端里改的第一版"));
+    await until(() => events.length === 1);
+    const v = events[0]!;
+    expect(v).toMatchObject({ sourceId: id, updated: false, name: "报告（客户端编辑）.docx", sourceHasDraft: false });
+    const meta = await store.get(v.docId);
+    expect(meta.source).toMatchObject({ kind: "derived", parentIds: [id], tool: "client" });
+    expect(paraText((await readDocx(store.filePath(meta))).blocks[2] as Para)).toBe("客户端里改的第一版");
+    expect((await readFile(store.filePath(await store.get(id)))).equals(original)).toBe(true);
+
+    // Saving again updates that version.
+    await clientSave(copy, await edited(copy, "第二版"));
+    await until(() => events.length === 2);
+    expect(events[1]).toMatchObject({ docId: v.docId, updated: true });
+    expect(paraText((await readDocx(store.filePath(await store.get(v.docId)))).blocks[2] as Para)).toBe("第二版");
+    expect((await store.get(v.docId)).size).toBe((await stat(store.filePath(await store.get(v.docId)))).size);
+
+    // Once the version has its own draft, the next save is a new version.
+    await word.addEntry(v.docId, { author: "agent", label: "删", ops: [{ kind: "delete", ids: ["b4"] }] });
+    await clientSave(copy, await edited(copy, "第三版"));
+    await until(() => events.length === 3);
+    expect(events[2]!.updated).toBe(false);
+    expect(events[2]!.docId).not.toBe(v.docId);
+
+    // Opening the session's version reopens the same copy.
+    await ed.open(events[2]!.docId);
+    expect(opened.at(-1)).toBe(copy);
+    ed.close();
+  });
+
+  it("a half-written file isn't imported; the complete one is", async () => {
+    const src = path.join(dir, "半截.docx");
+    await makeSampleDocx(src);
+    const id = (await store.importFile(src)).id;
+    const events: ExternalImport[] = [];
+    const opened: string[] = [];
+    const errors: string[] = [];
+    const ed = editor(events, opened, errors);
+    await ed.open(id);
+    const copy = opened[0]!;
+    const good = await edited(copy, "完整");
+    await clientSave(copy, good.subarray(0, 200));
+    await until(() => errors.length === 1);
+    expect(events).toHaveLength(0);
+    await clientSave(copy, good);
+    await until(() => events.length === 1);
+    ed.close();
+  });
+
+  it("opens the draft as previewed (pending changes included) without touching it", async () => {
+    const src = path.join(dir, "销售.xlsx");
+    await makeSalesXlsx(src);
+    const id = (await store.importFile(src)).id;
+    await excel.addEntry(id, { author: "agent", label: "改", ops: [{ kind: "setCells", sheet: "销售", cells: [{ r: 2, c: 1, v: "西部" }] }] });
+    const before = await excel.drafts.read(id);
+    const opened: string[] = [];
+    const ed = editor([], opened);
+    await ed.open(id);
+    const copy = opened[0]!;
+    expect(path.basename(copy)).toBe("销售.xlsx");
+    const wb = await readWorkbook(copy);
+    expect(wb.sheets.find((s) => s.name === "销售")!.rows[2]![1]).toBe("西部");
+    expect(await excel.drafts.read(id)).toEqual(before);
+    const orig = await readWorkbook(store.filePath(await store.get(id)));
+    expect(orig.sheets.find((s) => s.name === "销售")!.rows[2]![1]).not.toBe("西部");
+    ed.close();
+  });
+
+  it("after a restart, saves made while the app was closed are imported", async () => {
+    const src = path.join(dir, "重启.docx");
+    await makeSampleDocx(src);
+    const id = (await store.importFile(src)).id;
+    const opened: string[] = [];
+    const first = editor([], opened);
+    await first.open(id);
+    first.close();
+    const copy = opened[0]!;
+    await clientSave(copy, await edited(copy, "关着的时候改的"));
+
+    const events: ExternalImport[] = [];
+    const second = editor(events);
+    await second.restore();
+    await until(() => events.length === 1);
+    expect(events[0]).toMatchObject({ sourceId: id, updated: false });
+    second.close();
+  });
+});

@@ -4,9 +4,10 @@ import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../a
 import type { RecipeInfo } from "../agent/lib/drafts/recipes";
 import type { Cell } from "../agent/lib/formats/excel/read";
 import type { WordDiff } from "../agent/lib/drafts/word-engine";
+import type { ExternalImport } from "./external-edit";
 import type { Block as WordBlock } from "../agent/lib/formats/word/model";
 
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock, WordDiff };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock, WordDiff, ExternalImport };
 
 export type DraftInfo = {
   /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
@@ -114,6 +115,10 @@ export type DocStudioBridge = {
   rows(docId: string, sheet: string, from: number, to: number): Promise<SheetRows>;
   saveAs(docId: string, sheet?: string): Promise<string | null>;
   removeDoc(docId: string): Promise<void>;
+  /** Open in the default desktop app (Word, Excel, WPS…) as a working copy, draft included; saves there come back as versions. */
+  openExternal(docId: string): Promise<void>;
+  onExternalImported(cb: (info: ExternalImport) => void): () => void;
+  onExternalError(cb: (message: string) => void): () => void;
   /** Reusable step lists captured from drafts (applied and managed through the AI). */
   recipes: {
     /** Capture the document's accepted draft steps under `name` (same name replaces). */

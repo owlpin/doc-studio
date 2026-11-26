@@ -1,6 +1,7 @@
 // Spreadsheet work (parsing, draft replay, diffs, saving) runs here, off the Electron main
 // thread, so a 2 s parse or a 5 s save never freezes the window. Requests come from
 // drafts-client.ts as { id, method, args } and are answered with { id, ok, value | message }.
+import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { DocumentStore } from "../agent/lib/document-store";
 import { RecipeStore, recipeFromDraft } from "../agent/lib/drafts/recipes";
@@ -8,6 +9,7 @@ import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 import { WordDraftService } from "../agent/lib/drafts/word-service";
+import { readDocx } from "../agent/lib/formats/word/read";
 
 const store = new DocumentStore((workerData as { root: string }).root);
 const drafts = new DraftService(store, (p) => readWorkbook(p, { persist: true }));
@@ -38,6 +40,20 @@ const api = {
     return { name: r.name, steps: r.steps.length, skipped };
   },
   wordPreview: (docId: string) => word.preview(docId),
+  /** Write the document as previewed (draft included) to `<dir>/<stem>.<ext>`; returns that path. */
+  render: async (docId: string, dir: string, stem: string) =>
+    (await (await serviceFor(docId)).render(docId, (ext) => path.join(dir, `${stem}.${ext}`))).path,
+  /** The draft's version, or null when the document has no unsaved changes. */
+  draftVersion: async (docId: string) => {
+    const d = await drafts.drafts.read(docId);
+    return d?.entries.length ? d.version : null;
+  },
+  /** Throws if the file at `filePath` isn't a readable document of its type (e.g. still being written). */
+  validate: async (filePath: string) => {
+    const ext = path.extname(filePath).toLowerCase();
+    if (ext === ".docx") await readDocx(filePath);
+    else if ([".xlsx", ".xlsm", ".xls", ".csv"].includes(ext)) await readWorkbook(filePath);
+  },
   /** One sheet of the saved file as CSV text (for "save as CSV"). */
   sheetCsv: async (docId: string, sheet?: string) =>
     gridToCsv(findSheet(await readWorkbook(store.filePath(await store.get(docId))), sheet).rows),
