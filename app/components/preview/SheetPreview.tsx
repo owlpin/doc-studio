@@ -500,23 +500,51 @@ export default function SheetPreview({
   const activeInfo = useMemo(() => {
     if (!active || active[0] === 0) return null;
     const item = locate(active[1]);
-    if ("ghost" in item) return { address: "已删除的行", content: formatValue(item.ghost[active[0] - 1] ?? null), old: undefined as string | undefined };
+    type Info = { address: string; content: string; old?: string; raw: string; result?: string; cell?: { r: number; c: number } };
+    if ("ghost" in item) {
+      const text = formatValue(item.ghost[active[0] - 1] ?? null);
+      return { address: "已删除的行", content: text, raw: text } as Info;
+    }
     const r = item.r;
     const c = active[0] - 1;
     const info = cell(r, c);
-    if (!info.loaded) return { address: addr(r, c), content: "加载中…", old: undefined };
+    if (!info.loaded) return { address: addr(r, c), content: "加载中…", raw: "" } as Info;
     const { v, f } = info;
     const key = `${r}:${c}`;
     return {
       address: addr(r, c),
       content: f ? `=${f}${v !== null ? `  →  ${formatValue(v)}` : ""}` : formatValue(v),
       old: changed.has(key) ? showOld(changed.get(key) ?? null) : undefined,
-    };
+      raw: f ? `=${f}` : v === null ? "" : String(v),
+      result: f && v !== null ? formatValue(v) : undefined,
+      cell: { r, c },
+    } as Info;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, locate, cell, tick, changed]);
 
+  const commitFormulaBar = useCallback(
+    (text: string) => {
+      const at = activeInfo?.cell;
+      if (!at || !editable) return;
+      const parsed = parseInput(text);
+      const cur = cell(at.r, at.c);
+      if (cur.loaded && parsed.v === cur.v && parsed.f === cur.f) return;
+      const edit = { r: at.r, c: at.c, ...parsed };
+      store.patch([edit]);
+      onEdit([edit], `编辑 ${addr(at.r, at.c)}`);
+    },
+    [activeInfo, editable, cell, store.patch, onEdit],
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col">
+      <FormulaBar
+        address={activeInfo?.address ?? ""}
+        raw={activeInfo?.raw ?? ""}
+        result={activeInfo?.result}
+        editable={Boolean(editable && activeInfo?.cell)}
+        onCommit={commitFormulaBar}
+      />
       <div
         className="relative min-h-0 flex-1"
         onContextMenu={(e) => {
@@ -598,16 +626,10 @@ export default function SheetPreview({
         )}
       </div>
       <div className="flex h-7 shrink-0 items-center gap-3 border-t px-3 text-xs text-muted-foreground">
-        {activeInfo ? (
-          <>
-            <span className="shrink-0 font-mono font-medium text-foreground">{activeInfo.address}</span>
-            <span className="min-w-0 truncate font-mono" title={activeInfo.content}>
-              {activeInfo.content}
-            </span>
-            {activeInfo.old !== undefined && (
-              <span className="shrink-0 rounded bg-amber-500/15 px-1.5 text-amber-700 dark:text-amber-400">原值：{activeInfo.old}</span>
-            )}
-          </>
+        {activeInfo?.old !== undefined ? (
+          <span className="min-w-0 truncate rounded bg-amber-500/15 px-1.5 text-amber-700 dark:text-amber-400">
+            {activeInfo.address} 原值：{activeInfo.old}
+          </span>
         ) : (
           <span>{editable ? `双击或直接输入编辑，右键插入/删除行列，${UNDO_KEY} 撤销` : mode === "review" ? "审阅中：接受或拒绝后可继续编辑" : ""}</span>
         )}
@@ -617,6 +639,61 @@ export default function SheetPreview({
           </span>
         )}
       </div>
+    </div>
+  );
+}
+
+/** Address box + raw cell content (formulas as "=..."), editable like Excel's formula bar. */
+function FormulaBar({
+  address,
+  raw,
+  result,
+  editable,
+  onCommit,
+}: {
+  address: string;
+  raw: string;
+  result?: string;
+  editable: boolean;
+  onCommit: (text: string) => void;
+}) {
+  const [text, setText] = useState(raw);
+  const [focused, setFocused] = useState(false);
+  // Follow the active cell unless the user is typing here.
+  useEffect(() => {
+    if (!focused) setText(raw);
+  }, [raw, focused]);
+  return (
+    <div className="flex h-8 shrink-0 items-center gap-2 border-b px-2 text-xs">
+      <span className="w-20 shrink-0 truncate rounded border bg-muted/40 px-1.5 py-0.5 text-center font-mono text-muted-foreground">
+        {address || " "}
+      </span>
+      <span className="shrink-0 font-serif italic text-muted-foreground">fx</span>
+      <input
+        data-formula-bar
+        className="h-6 min-w-0 flex-1 bg-transparent font-mono outline-none placeholder:text-muted-foreground/60 disabled:cursor-default"
+        value={text}
+        disabled={!editable}
+        placeholder={editable ? "输入值或以 = 开头的公式，回车确认" : ""}
+        spellCheck={false}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false);
+          setText(raw);
+        }}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            onCommit(text);
+            (e.target as HTMLInputElement).blur();
+          } else if (e.key === "Escape") {
+            setText(raw);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+      />
+      {result !== undefined && !focused && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">= {result}</span>}
     </div>
   );
 }
