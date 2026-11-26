@@ -461,7 +461,6 @@ export function App() {
             </ResizablePanel>
 
             <ResizableHandle
-              withHandle
               className="transition-colors hover:bg-primary/40 data-[separator=active]:bg-primary/60"
             />
 
