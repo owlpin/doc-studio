@@ -14,7 +14,8 @@ const WordReview = lazy(() => import("./WordReview"));
 
 type ExcelPreview = Extract<DocPreview, { kind: "excel" }>;
 type WordPreview = Extract<DocPreview, { kind: "word" }>;
-export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection };
+export type WordSelection = { from: string; to: string; text: string };
+export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection } | { docId: string; word: WordSelection };
 
 const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -288,6 +289,7 @@ export function PreviewPanel({
             mode={mode}
             busy={busy}
             onRejectBlock={(id) => rejectChange(undefined, id)}
+            onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
           />
         </Suspense>
       ) : excel ? (

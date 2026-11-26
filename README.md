@@ -1,6 +1,6 @@
 # Doc Studio
 
-基于 [eve](https://eve.dev) harness 的办公文档桌面客户端。首期支持 Excel（xlsx / xlsm / xls / csv）：分析问答、清洗改写、合并拆分、图表、报告。架构按格式分层，后续可扩展 Word 等。
+基于 [eve](https://eve.dev) harness 的办公文档桌面客户端。支持 Excel（xlsx / xlsm / xls / csv）：分析问答、清洗改写、合并拆分、图表、报告；以及 Word（docx）：阅读总结、润色改写、翻译、结构与格式调整、从零撰写。架构按格式分层。
 
 ![Doc Studio 演示：问各区域销售额并出图，再一句话清洗数据生成新版本](docs/demo.gif)
 
@@ -32,12 +32,12 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
 | 目录 | 内容 |
 |---|---|
 | `agent/` | eve agent：`instructions.md`、`agent.ts`（模型、压缩阈值）、`channels/eve.ts`（token 鉴权） |
-| `agent/tools/` | `doc_list`、`excel_inspect`、`excel_read_range`、`excel_query`、`excel_transform`、`excel_write`、`excel_chart`、`report_generate`；`bash`/`read_file`/`web_*` 等默认工具已禁用 |
-| `agent/skills/` | `excel-analysis`、`data-cleaning`、`report-writing` |
+| `agent/tools/` | `doc_list`、`excel_inspect`、`excel_read_range`、`excel_query`、`excel_transform`、`excel_write`、`excel_chart`、`report_generate`；`word_inspect`、`word_read`、`word_search`、`word_edit`、`word_format`、`word_create`、`word_save_version`；`bash`/`read_file`/`web_*` 等默认工具已禁用 |
+| `agent/skills/` | `excel-analysis`、`data-cleaning`、`report-writing`、`word-editing`、`word-writing` |
 | `agent/hooks/audit.ts` | 生成文档的工具调用写入 `<workspace>/audit.jsonl` |
-| `agent/lib/` | `document-store`（工作区与版本血缘）、`formats/registry`（扩展名 → 格式）、`formats/excel/`（SheetJS 读、ExcelJS 写、表格模型、查询/变换引擎、图表） |
+| `agent/lib/` | `document-store`（工作区与版本血缘）、`formats/registry`（扩展名 → 格式）、`formats/excel/`（SheetJS 读、ExcelJS 写、表格模型、查询/变换引擎、图表）、`formats/word/`（docx ↔ 块模型、局部写回）、`drafts/`（草稿：表格与 Word 各自的引擎和服务） |
 | `electron/` | 主进程、eve 进程管理、IPC、设置、preload；`build.mjs` 用 esbuild 打包 |
-| `app/` | 渲染层：文档面板、聊天（工具卡片、审批）、按格式分发的预览（Glide Data Grid / Markdown + ECharts） |
+| `app/` | 渲染层：文档面板、聊天（工具卡片、审批）、按格式分发的预览（Glide Data Grid / Word 版式与修改审阅 / Markdown + ECharts） |
 | `tests/` | vitest：库与工具的单元/集成测试（不需要模型） |
 | `evals/` | eve evals：真实模型端到端行为测试（需要 API Key） |
 
@@ -46,7 +46,8 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
 - **原件只读**：所有修改生成新版本文档（`source.parentIds` 记录血缘），界面以树形展示。删除行较多（≥100 行或 ≥30%）的变换需要用户在界面审批。
 - **确定性计算**：统计全部经 `excel_query`（筛选/分组/聚合/排序 DSL），模型不心算。
 - **模型可配置**：设置中可选 Anthropic / OpenAI / Gemini / DeepSeek / 通义千问 / Kimi / 智谱 / OpenRouter / Ollama，或任意中转站（Anthropic 格式或 OpenAI 兼容格式，填 Base URL）。配置写入 `~/Library/Application Support/Doc Studio/settings.json`（0600），agent 通过 `defineDynamic` 在每次模型调用前读取（`agent/lib/model-config.ts`），开发/生产模式通用、即时生效、无需重启。分发时可在 `config/defaults.json` 预置端点 / Key / 模型并随应用打包（见 [config/README.md](config/README.md)）；优先级：环境变量 < 预置 < 用户设置。全部未配置时回退到环境变量 `ANTHROPIC_API_KEY`。
-- **扩展新格式**（如 Word）：在 `formats/registry.ts` 注册扩展名，新增 `agent/lib/formats/word/`、`word_*` 工具、`app/components/preview/` 下的预览组件；壳、harness、工作区不变。
+- **Word 局部写回**：docx 解析为段落/表格「块」（id 如 `b12`），保留原始段落与 run 属性；改写按字符对齐映射回原 run，未改动的文字保留格式。图片、脚注、域等以 `⟦图1⟧` 之类的占位符交给模型，必须原样保留。保存时未改动的块原样搬回，页眉页脚、图片、批注等其他部件逐字节保留。不支持旧版 .doc。
+- **扩展新格式**：在 `formats/registry.ts` 注册扩展名，新增 `agent/lib/formats/<format>/`、`<format>_*` 工具、`app/components/preview/` 下的预览组件；壳、harness、工作区不变。
 
 ## 使用
 

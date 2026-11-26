@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { defineEvalConfig } from "eve/evals";
 import { DocumentStore } from "../agent/lib/document-store";
-import { makeSalesXlsx } from "../tests/helpers";
+import { makeSalesXlsx, makeSampleDocx } from "../tests/helpers";
 
 // Evals call the real model (needs ANTHROPIC_API_KEY). Setup seeds an isolated
 // workspace before eve starts the local agent server, which inherits DOC_STUDIO_WORKSPACE.
@@ -18,6 +18,9 @@ export default defineEvalConfig({
     await makeSalesXlsx(src);
     const store = new DocumentStore(workspace);
     const sales = await store.importFile(src);
-    return { workspace, salesDocId: sales.id, store };
+    const docxSrc = path.join(dir, "季度报告.docx");
+    await makeSampleDocx(docxSrc);
+    const report = await store.importFile(docxSrc);
+    return { workspace, salesDocId: sales.id, reportDocId: report.id, store };
   },
 });

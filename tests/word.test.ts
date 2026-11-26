@@ -417,3 +417,37 @@ describe("word drafts and edit tools", async () => {
     expect(await wordDrafts().drafts.read(docId)).toBeNull();
   });
 });
+
+describe("word_create", async () => {
+  const create = (await import("../agent/tools/word_create")).default as any;
+  const { DocumentStore } = await import("../agent/lib/document-store");
+  const ctx = { abortSignal: new AbortController().signal } as any;
+
+  it("writes a new docx from markdown with title, headings, lists and a table", async () => {
+    const out = await create.execute(
+      create.inputSchema.parse({
+        name: "通知",
+        title: "关于调整办公时间的通知",
+        markdown: "# 一、调整内容\n自下周一起，工作日 **9:00-18:00**。\n- 午休 12:00-13:00\n  - 弹性 30 分钟\n1. 第一条\n2. 第二条\n## 联系方式\n| 部门 | 电话 |\n|---|---|\n| 行政部 | 8001 |",
+      }),
+      ctx,
+    );
+    expect(out.name).toBe("通知.docx");
+    const s = new DocumentStore();
+    const doc = await readDocx(s.filePath(await s.get(out.newDocId)));
+    expect(doc.blocks.map((b) => (b.type === "p" ? [b.role, b.list?.ordered ?? null, b.list?.level ?? null] : b.type))).toEqual([
+      ["title", null, null],
+      ["h1", null, null],
+      ["p", null, null],
+      ["p", false, 0],
+      ["p", false, 1],
+      ["p", true, 0],
+      ["p", true, 0],
+      ["h2", null, null],
+      "table",
+      ["p", null, null], // trailing paragraph after a table
+    ]);
+    expect(p(doc.blocks[2]).runs.find((r) => "t" in r && r.t === "9:00-18:00")).toMatchObject({ m: { bold: true } });
+    expect((doc.blocks[8] as TableBlock).rows[0]!.cells[0]!.paras[0]!.runs[0]).toMatchObject({ t: "部门", m: { bold: true } });
+  });
+});

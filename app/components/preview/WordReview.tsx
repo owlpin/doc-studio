@@ -6,6 +6,7 @@ import { diffText } from "../../../agent/lib/formats/word/diff";
 import { paraText } from "../../../agent/lib/formats/word/model";
 import { listNumbers } from "../../../agent/lib/formats/word/text";
 import DocxPreview, { BlockView, ParaView } from "./DocxPreview";
+import type { WordSelection } from "./PreviewPanel";
 
 type WordPreview = Extract<DocPreview, { kind: "word" }>;
 
@@ -22,11 +23,13 @@ export default function WordReview({
   mode,
   busy,
   onRejectBlock,
+  onSelect,
 }: {
   preview: WordPreview;
   mode: "clean" | "draft" | "review";
   busy: boolean;
   onRejectBlock: (blockId: string) => void;
+  onSelect?: (sel: WordSelection | null) => void;
 }) {
   const { blocks, images, diff } = preview;
   const review = mode === "review";
@@ -70,6 +73,7 @@ export default function WordReview({
       blocks={blocks}
       images={images}
       header={ghosts(null)}
+      onSelect={onSelect}
       decorate={(b, body) => {
         const after = ghosts(b.id);
         const c = info.changed.get(b.id);

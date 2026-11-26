@@ -23,6 +23,8 @@ const SKILL_LABEL: Record<string, string> = {
   "excel-analysis": "表格分析",
   "data-cleaning": "数据清洗",
   "report-writing": "报告撰写",
+  "word-editing": "文档编辑",
+  "word-writing": "文档写作",
 };
 
 /** eve labels skill loads in English ("Loaded skill data-cleaning"); show them in Chinese. */
@@ -201,6 +203,8 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
           {!out.total && <li className="text-muted-foreground">没有找到</li>}
         </ul>
       );
+    case "word_create":
+      return <DocResult docId={out.newDocId} name={out.name} extra={`约 ${out.words} 字`} />;
     case "doc_list":
       return <p className="text-muted-foreground">工作区共 {(out.docs as unknown[]).length} 个文档</p>;
     default:

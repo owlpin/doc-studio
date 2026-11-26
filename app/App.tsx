@@ -58,6 +58,13 @@ const QUICK_ACTIONS = [
   { label: "做图表", prompt: "用选中的数据做一个合适的图表" },
 ];
 
+const WORD_QUICK_ACTIONS = [
+  { label: "润色", prompt: "润色选中的内容，让表达更通顺专业，不改变原意" },
+  { label: "精简", prompt: "精简选中的内容，去掉冗余表述" },
+  { label: "翻译成英文", prompt: "把选中的内容翻译成英文" },
+  { label: "续写", prompt: "在选中内容之后续写一段，保持风格一致" },
+];
+
 /** Sheet name as written in a reference: quoted when it has spaces or punctuation. */
 function sheetRef(name: string) {
   return /^[\p{L}\p{N}_]+$/u.test(name) ? name : `'${name.replace(/'/g, "''")}'`;
@@ -76,10 +83,19 @@ export function App() {
   );
   const activeDoc = docs.find((d) => d.id === activeId);
   const [selection, setSelection] = useState<PreviewSelection | null>(null);
-  const selectionRef =
-    selection && selection.docId === activeId
-      ? `${sheetRef(selection.sheet)}!${rangeLabel(selection.sel)}`
-      : null;
+  const current = selection && selection.docId === activeId ? selection : null;
+  /** What the agent gets as `selection`, and the chip shown above the input. */
+  const selectionRef = !current
+    ? null
+    : "word" in current
+      ? `${current.word.from === current.word.to ? current.word.from : `${current.word.from}–${current.word.to}`}：「${clip(current.word.text, 2000)}」`
+      : `${sheetRef(current.sheet)}!${rangeLabel(current.sel)}`;
+  const selectionLabel = !current
+    ? null
+    : "word" in current
+      ? `${current.word.from === current.word.to ? current.word.from : `${current.word.from}–${current.word.to}`} 「${clip(current.word.text, 16)}」`
+      : selectionRef;
+  const quickActions = current && "word" in current ? WORD_QUICK_ACTIONS : QUICK_ACTIONS;
 
   // A tool can open a document before the workspace watcher has refreshed the list. Refresh
   // once and show "opening" meanwhile instead of flashing the empty state.
@@ -390,7 +406,7 @@ export function App() {
                 >
                   {selectionRef && (
                     <div className="mb-1.5 flex flex-wrap gap-1.5">
-                      {QUICK_ACTIONS.map((q) => (
+                      {quickActions.map((q) => (
                         <Button
                           key={q.label}
                           type="button"
@@ -415,8 +431,11 @@ export function App() {
                         {activeDoc.name}
                       </span>
                       {selectionRef && (
-                        <span className="flex shrink-0 items-center gap-0.5 rounded bg-primary/10 py-0.5 pr-0.5 pl-1.5 font-mono text-foreground">
-                          {selectionRef}
+                        <span
+                          className="flex min-w-0 items-center gap-0.5 rounded bg-primary/10 py-0.5 pr-0.5 pl-1.5 font-mono text-foreground"
+                          title={current && "word" in current ? current.word.text : undefined}
+                        >
+                          <span className="truncate">{selectionLabel}</span>
                           <button
                             type="button"
                             aria-label="不使用选区"
@@ -513,4 +532,9 @@ export function App() {
       </div>
     </DocActionsContext.Provider>
   );
+}
+
+function clip(text: string, max: number): string {
+  const t = text.replace(/\s+/g, " ");
+  return t.length > max ? `${t.slice(0, max)}…` : t;
 }

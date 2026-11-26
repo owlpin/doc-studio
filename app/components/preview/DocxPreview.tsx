@@ -32,16 +32,36 @@ export type DocxPreviewProps = {
   decorate?: (b: WordBlock, body: ReactNode) => { className?: string; before?: ReactNode; content?: ReactNode; after?: ReactNode } | undefined;
   /** Rendered before the first block (e.g. blocks deleted from the top). */
   header?: ReactNode;
+  /** Text the user selected: the blocks it spans and the text itself. */
+  onSelect?: (sel: { from: string; to: string; text: string } | null) => void;
 };
 
+function blockIdOf(node: Node | null): string | undefined {
+  const el = node instanceof Element ? node : node?.parentElement;
+  return el?.closest("[data-block-id]")?.getAttribute("data-block-id") ?? undefined;
+}
+
 /** A read-only, Word-like rendering of the block model. */
-export default function DocxPreview({ blocks, images, decorate, header }: DocxPreviewProps) {
+export default function DocxPreview({ blocks, images, decorate, header, onSelect }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
+  const report = () => {
+    if (!onSelect) return;
+    const sel = window.getSelection();
+    const text = sel?.toString().trim() ?? "";
+    const a = blockIdOf(sel?.anchorNode ?? null);
+    const b = blockIdOf(sel?.focusNode ?? null);
+    if (!sel || sel.isCollapsed || !text || !a || !b) return onSelect(null);
+    const ia = blocks.findIndex((x) => x.id === a);
+    const ib = blocks.findIndex((x) => x.id === b);
+    onSelect(ia <= ib ? { from: a, to: b, text } : { from: b, to: a, text });
+  };
   return (
     <div className="min-h-0 flex-1 overflow-y-auto bg-muted/40 px-4 py-6">
       <article
         className="mx-auto max-w-[760px] rounded-sm bg-background px-14 py-12 text-[15px] leading-7 text-foreground shadow-sm ring-1 ring-border/60 select-text"
         data-word-doc
+        onMouseUp={report}
+        onKeyUp={report}
       >
         {header}
         {blocks.length === 0 && <p className="text-muted-foreground">（空文档）</p>}
