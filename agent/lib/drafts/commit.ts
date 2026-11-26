@@ -112,6 +112,7 @@ export async function writeDraft(opts: {
     applyStyles(ws, fs);
   }
   for (const ws of [...source.values()]) if (!used.has(ws)) wb.removeWorksheet(ws.id);
+  if (patching) retargetDefinedNames(wb, final, new Set(source.keys()));
   // Two passes so swapping names (A <-> B) never collides; orderNo sets the tab order.
   placed.forEach(({ ws }, i) => (ws.name = `__ds_name_${i}`));
   placed.forEach(({ ws, name }, i) => {
@@ -201,6 +202,31 @@ function applyStyles(ws: Worksheet, fs: SheetState) {
   });
 }
 
+/**
+ * Workbook-level names (e.g. 税率 = Sheet1!$B$1) follow renamed sheets; names pointing only at
+ * deleted sheets are dropped instead of being left dangling.
+ */
+function retargetDefinedNames(wb: import("exceljs").Workbook, final: DraftState, baseNames: Set<string>) {
+  const renamed = new Map<string, string>();
+  for (const s of final.sheets) if (s.sheetOrigin && s.sheetOrigin !== s.name) renamed.set(s.sheetOrigin.toLowerCase(), s.name);
+  const kept = new Set(final.sheets.map((s) => s.sheetOrigin?.toLowerCase()).filter(Boolean));
+  const deleted = new Set([...baseNames].map((n) => n.toLowerCase()).filter((n) => !kept.has(n)));
+  if (!renamed.size && !deleted.size) return;
+  const names = wb.definedNames as unknown as { model: { name: string; ranges: string[] }[] };
+  const quote = (n: string) => (/^[A-Za-z_\u00C0-\uFFFF][\w.\u00C0-\uFFFF]*$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
+  names.model = names.model.map((d) => ({
+    ...d,
+    ranges: d.ranges.flatMap((range) => {
+      const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(range);
+      if (!m) return [range];
+      const sheet = (m[1] !== undefined ? m[1].replace(/''/g, "'") : m[2]!).toLowerCase();
+      if (deleted.has(sheet)) return [];
+      const to = renamed.get(sheet);
+      return [to ? `${quote(to)}!${m[3]}` : range];
+    }),
+  }));
+}
+
 /** Cell values, styles, sizes, merges and frozen panes of `src` into the empty `dst`. */
 function copyWorksheet(src: Worksheet, dst: Worksheet) {
   let maxCol = 0;
@@ -221,6 +247,11 @@ function copyWorksheet(src: Worksheet, dst: Worksheet) {
   const merges = Object.values((src as unknown as { _merges: Record<string, { range: string }> })._merges ?? {});
   for (const m of merges) dst.mergeCells(m.range);
   dst.views = JSON.parse(JSON.stringify(src.views ?? []));
+  // The source's own conditional formats and data validations come along too.
+  const from = src as unknown as { conditionalFormattings?: unknown[]; dataValidations?: { model: Record<string, unknown> } };
+  const to = dst as unknown as typeof from;
+  if (from.conditionalFormattings?.length) to.conditionalFormattings = JSON.parse(JSON.stringify(from.conditionalFormattings));
+  if (from.dataValidations && to.dataValidations) to.dataValidations.model = JSON.parse(JSON.stringify(from.dataValidations.model ?? {}));
 }
 
 type WriteValue = (cell: ExcelCell, v: Cell, f: string | undefined, numFmt: string | undefined) => void;

@@ -475,7 +475,12 @@ function SheetTabs({
       if (!taken.has(n.toLowerCase())) return n;
     }
   };
+  // Enter and the blur that follows when the input unmounts would both rename: handle it once.
+  const renamingRef = useRef<string | null>(null);
+  renamingRef.current = renaming;
   const rename = (from: string, to: string) => {
+    if (renamingRef.current !== from) return;
+    renamingRef.current = null;
     setRenaming(null);
     const name = to.trim();
     if (name && name !== from) onOp({ kind: "renameSheet", sheet: from, name }, `重命名工作表「${from}」`, name);

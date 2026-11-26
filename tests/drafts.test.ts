@@ -402,6 +402,33 @@ describe("draft service + writer", () => {
     expect((saved.getWorksheet("说明")!.getCell("A2").value as any).formula).toBe("#REF!*2");
   });
 
+  it("renamed/deleted sheets update defined names; copies keep the source's own rules", async () => {
+    const service = drafts();
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("参数表");
+    ws.addRows([["税率", 0.13], ["状态", "进行中"]]);
+    ws.addConditionalFormatting({ ref: "B1:B1", rules: [{ type: "cellIs", operator: "greaterThan", formulae: ["0.1"], priority: 1, style: { font: { bold: true } } } as any] });
+    (ws as any).dataValidations.add("B2", { type: "list", formulae: ['"待办,进行中,完成"'], allowBlank: true });
+    wb.addWorksheet("旧表").addRow(["x"]);
+    wb.definedNames.add("'参数表'!$B$1", "税率");
+    wb.definedNames.add("旧表!$A$1", "旧值");
+    const f = path.join(dir, "命名区域.xlsx");
+    await wb.xlsx.writeFile(f);
+    const docId = (await new DocumentStore().importFile(f)).id;
+    const add = (ops: any[]) => service.addEntry(docId, { author: "user", label: "s", ops });
+    await add([{ kind: "renameSheet", sheet: "参数表", name: "Params 2026" }]);
+    await add([{ kind: "duplicateSheet", sheet: "Params 2026", name: "副本" }]);
+    await add([{ kind: "deleteSheet", sheet: "旧表" }]);
+    const m = await service.load(docId);
+    expect(m.current.definedNames.map((n) => [n.name, n.ref])).toEqual([["税率", "'Params 2026'!$B$1"]]);
+    const saved = await openSaved((await service.commit(docId)).meta.id);
+    const names = (saved.definedNames as any).model as { name: string; ranges: string[] }[];
+    expect(names.map((n) => [n.name, n.ranges])).toEqual([["税率", ["'Params 2026'!$B$1"]]]);
+    const copy = saved.getWorksheet("副本")! as any;
+    expect(copy.conditionalFormattings).toHaveLength(1);
+    expect(Object.values(copy.dataValidations.model).some((v: any) => v?.type === "list")).toBe(true);
+  });
+
   it("agent sheet changes always wait for review", async () => {
     const docId = await importSales("审阅表.xlsx");
     const r = await drafts().addEntry(docId, { author: "agent", label: "x", ops: [{ kind: "renameSheet", sheet: "说明", name: "备注" }] });

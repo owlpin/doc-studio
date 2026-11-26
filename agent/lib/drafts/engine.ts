@@ -361,6 +361,12 @@ export function quoteSheet(name: string): string {
 /** Point references at sheet `from` to `to` (null: the sheet was deleted -> #REF!). */
 function retargetSheetRefs(state: DraftState, from: string, to: string | null) {
   const lower = from.toLowerCase();
+  // Defined names (shared between states: replace the array, never mutate it).
+  if (state.definedNames.some((n) => n.ref.toLowerCase().includes(lower)))
+    state.definedNames = state.definedNames.flatMap((n) => {
+      const ref = rewriteRefs(n.ref, (r, text) => (r.sheet?.toLowerCase() === lower ? (to === null ? "#REF!" : formatRef(quoteSheet(to), r)) : text));
+      return to === null && ref.includes("#REF!") ? [] : [{ ...n, ref }];
+    });
   state.sheets.forEach((s0, idx) => {
     if (!s0.formulas.some((row) => row && Object.values(row).some((f) => f.toLowerCase().includes(lower)))) return;
     const s = own(state, idx);
