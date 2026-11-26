@@ -562,6 +562,17 @@ describe("draft service + writer", () => {
     const nums = Object.values(model).filter((v: any) => v?.type === "decimal" || v?.type === "whole");
     expect(nums).toContainEqual(expect.objectContaining({ type: "decimal", operator: "greaterThanOrEqual", formulae: [1] }));
     expect(nums).toContainEqual(expect.objectContaining({ type: "whole", operator: "between", formulae: [0, 1000] }));
+
+    // "Integers only" (no bounds) accepts every integer, not "≤ 0".
+    const id2 = await importSales("整数验证.xlsx");
+    await run(formatTool, { docId: id2, sheet: "销售", actions: [{ type: "validation", range: "D3:D7", rule: { type: "number", integer: true } }] });
+    const ws2 = (await openSaved((await service.commit(id2)).meta.id)).getWorksheet("销售")!;
+    const v2 = Object.values((ws2 as any).dataValidations.model as Record<string, any>).find((v: any) => v?.type === "whole");
+    expect(v2).toMatchObject({ operator: "between", formulae: [-2147483648, 2147483647], error: "请输入整数" });
+    // Lists Excel can't store inline are rejected up front.
+    await expect(run(formatTool, { docId: id2, sheet: "销售", actions: [{ type: "validation", range: "B3", rule: { type: "list", values: ["北京,朝阳"] } }] })).rejects.toThrow(/逗号/);
+    const long = Array.from({ length: 60 }, (_, i) => `很长的产品名称${i}`);
+    await expect(run(formatTool, { docId: id2, sheet: "销售", actions: [{ type: "validation", range: "B3", rule: { type: "list", values: long } }] })).rejects.toThrow(/255/);
   });
 
   it("excel_lookup matches across documents and within a workbook (INDEX/MATCH)", async () => {

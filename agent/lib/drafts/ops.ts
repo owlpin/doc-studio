@@ -41,7 +41,16 @@ export type ConditionalRule = z.infer<typeof conditionalRuleSchema>;
 
 /** Data validation: what a cell may contain (a dropdown list, or a number range). */
 export const validationRuleSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("list"), values: z.array(z.string().min(1)).min(1).max(200).describe("允许的选项（下拉列表）") }),
+  z.object({
+    type: z.literal("list"),
+    // Saved inline as "a,b,c": Excel can't escape commas there and caps the text at 255 characters.
+    values: z
+      .array(z.string().trim().min(1).refine((v) => !v.includes(","), "下拉选项不能包含英文逗号"))
+      .min(1)
+      .max(200)
+      .refine((vs) => vs.join(",").length <= 255, "下拉选项合计不能超过 255 个字符（Excel 的限制）")
+      .describe("允许的选项（下拉列表）；不能含英文逗号，合计不超过 255 个字符"),
+  }),
   z.object({
     type: z.literal("number"),
     min: z.number().optional(),

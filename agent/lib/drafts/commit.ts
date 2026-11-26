@@ -158,10 +158,14 @@ function applyValidations(ws: Worksheet, fs: SheetState) {
     } else {
       const { min, max, integer } = v.rule;
       const type = integer ? "whole" : "decimal";
-      const operator = min !== undefined && max !== undefined ? "between" : min !== undefined ? "greaterThanOrEqual" : "lessThanOrEqual";
-      const formulae = min !== undefined && max !== undefined ? [min, max] : [min ?? max ?? 0];
-      const range = min !== undefined && max !== undefined ? `${min} 到 ${max}` : min !== undefined ? `≥ ${min}` : `≤ ${max}`;
-      dv.add(ref, { ...base, type, operator, formulae, error: `请输入${integer ? "整数" : "数字"}（${range}）` });
+      // No bounds ("integers only" / "numbers only"): accept the whole range of the type.
+      const lo = min ?? (max === undefined ? (integer ? -2147483648 : -1e307) : undefined);
+      const hi = max ?? (min === undefined ? (integer ? 2147483647 : 1e307) : undefined);
+      const operator = lo !== undefined && hi !== undefined ? "between" : lo !== undefined ? "greaterThanOrEqual" : "lessThanOrEqual";
+      const formulae = lo !== undefined && hi !== undefined ? [lo, hi] : [lo ?? hi!];
+      const range =
+        min !== undefined && max !== undefined ? `（${min} 到 ${max}）` : min !== undefined ? `（≥ ${min}）` : max !== undefined ? `（≤ ${max}）` : "";
+      dv.add(ref, { ...base, type, operator, formulae, error: `请输入${integer ? "整数" : "数字"}${range}` });
     }
   }
 }

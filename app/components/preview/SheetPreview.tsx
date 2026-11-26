@@ -223,8 +223,9 @@ function toChunks(
     if (start % CHUNK !== 0 || (slice.length < CHUNK && start + slice.length < rowCount)) continue;
     out.set(idx, { rev, rows: slice, formulas: new Map(), styles: new Map() });
   }
-  for (const [r, c, f] of formulas) out.get(Math.floor(r / CHUNK))?.formulas.set(`${r}:${c}`, f);
-  for (const [r, c, st] of styles) out.get(Math.floor(r / CHUNK))?.styles.set(`${r}:${c}`, st);
+  // Tolerate responses without these lists (e.g. a renderer newer than the main process in dev).
+  for (const [r, c, f] of formulas ?? []) out.get(Math.floor(r / CHUNK))?.formulas.set(`${r}:${c}`, f);
+  for (const [r, c, st] of styles ?? []) out.get(Math.floor(r / CHUNK))?.styles.set(`${r}:${c}`, st);
   return out;
 }
 
@@ -1264,11 +1265,12 @@ function ValidationForm({ onApply }: { onApply: (rule: DataValidation["rule"] | 
   const [max, setMax] = useState("");
   const [integer, setInteger] = useState(false);
   const num = (t: string) => (t.trim() !== "" && Number.isFinite(Number(t)) ? Number(t) : undefined);
-  const values = items.split(/[,，、\n]/).map((x) => x.trim()).filter(Boolean);
-  const valid = type === "list" ? values.length > 0 : num(min) !== undefined || num(max) !== undefined;
+  const values = [...new Set(items.split(/[,，、\n]/).map((x) => x.trim()).filter(Boolean))];
+  const tooLong = values.join(",").length > 255;
+  const valid = type === "list" ? values.length > 0 && !tooLong : true;
   const submit = () => {
     if (!valid) return;
-    onApply(type === "list" ? { type, values: [...new Set(values)] } : { type, min: num(min), max: num(max), integer });
+    onApply(type === "list" ? { type, values } : { type, min: num(min), max: num(max), integer });
   };
   const field = "h-7 w-full rounded border bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring";
   return (
@@ -1282,7 +1284,10 @@ function ValidationForm({ onApply }: { onApply: (rule: DataValidation["rule"] | 
         <option value="number">数字范围</option>
       </select>
       {type === "list" ? (
-        <input className={field} value={items} placeholder="选项，用逗号分隔：待办,进行中,完成" onChange={(e) => setItems(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} autoFocus />
+        <>
+          <input className={field} value={items} placeholder="选项，用逗号分隔：待办,进行中,完成" onChange={(e) => setItems(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} autoFocus />
+          {tooLong && <div className="text-destructive">选项合计超过 255 个字符（Excel 的限制）</div>}
+        </>
       ) : (
         <>
           <div className="flex items-center gap-1.5">
