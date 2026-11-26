@@ -124,8 +124,8 @@ export function ParaView({
 export function markStyle(m: Marks): CSSProperties {
   const deco = [m.underline && "underline", m.strike && "line-through"].filter(Boolean).join(" ");
   return {
-    fontWeight: m.bold ? 700 : undefined,
-    fontStyle: m.italic ? "italic" : undefined,
+    fontWeight: m.bold ? 700 : m.bold === false ? 400 : undefined,
+    fontStyle: m.italic ? "italic" : m.italic === false ? "normal" : undefined,
     textDecoration: deco || undefined,
     color: m.color ? `#${m.color}` : undefined,
     backgroundColor: m.highlight ? (HIGHLIGHT[m.highlight] ?? (/^[0-9A-F]{6}$/i.test(m.highlight) ? `#${m.highlight}` : undefined)) : undefined,

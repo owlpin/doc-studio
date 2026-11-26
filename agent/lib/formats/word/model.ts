@@ -76,9 +76,10 @@ export type Para = {
 };
 
 export type TableCell = { o?: number; paras: Para[]; locked?: string };
-export type TableRow = { o?: number; cells: TableCell[] };
+/** `tpl`: for rows the draft added, the original row whose properties they copy. */
+export type TableRow = { o?: number; tpl?: number; cells: TableCell[] };
 
-export type TableBlock = { type: "table"; id: string; o?: number; rows: TableRow[] };
+export type TableBlock = { type: "table"; id: string; o?: number; rows: TableRow[]; locked?: string };
 
 /** A body element the model doesn't edit (content controls, tables of contents…). Movable and deletable. */
 export type OpaqueBlock = { type: "opaque"; id: string; o?: number; label: string; text: string; hidden?: boolean };
@@ -93,6 +94,8 @@ export type WordDoc = {
   styles: Record<string, StyleInfo>;
   /** numId -> ordered flag per level. */
   numbering: Record<string, boolean[]>;
+  /** Paragraph styles that number their paragraphs (e.g. "List Bullet"). */
+  styleLists?: string[];
 };
 
 export const isText = (r: Run): r is TextRun => "t" in r;

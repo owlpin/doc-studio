@@ -16,7 +16,7 @@ import {
   type TableCell,
   type TextRun,
 } from "../formats/word/model";
-import { indexOfBlock, parseInlineMarkup, type Unit } from "../formats/word/text";
+import { CELL_PARA, indexOfBlock, parseInlineMarkup, type Unit } from "../formats/word/text";
 import type { WordOp } from "./word-ops";
 
 /**
@@ -68,8 +68,8 @@ function withMarks(tpl: TextRun, marks: Marks): TextRun {
   for (const [k, v] of Object.entries(marks) as [keyof Marks, Marks[keyof Marks]][]) {
     if (v === undefined) continue;
     const cur = tpl.m[k];
-    const empty = v === "" || v === 0 || v === false;
-    if (empty ? !(cur === undefined || cur === false || cur === "") : cur !== v) (over as Record<string, unknown>)[k] = v;
+    // `false` is written explicitly: bold/italic may come from the paragraph or character style.
+    if (v === "" || v === 0 ? cur !== undefined : cur !== v) (over as Record<string, unknown>)[k] = v;
   }
   if (!Object.keys(over).length) return tpl;
   const m = { ...tpl.m };
@@ -182,13 +182,14 @@ function findTable(state: WordState, id: string): { i: number; t: TableBlock } {
   const i = indexOfBlock(state, id);
   const t = state[i]!;
   if (t.type !== "table") throw new Error(`${id} 不是表格。`);
+  if (t.locked) throw new Error(`${id} ${t.locked}。`);
   return { i, t };
 }
 
 /** Apply `fn` to the paragraphs of a block: itself, or every cell paragraph of a table. */
 function mapParas(b: Block, fn: (p: Para) => Para): Block {
   if (b.type === "p") return b.locked ? b : fn(b);
-  if (b.type === "table")
+  if (b.type === "table" && !b.locked)
     return {
       ...b,
       rows: b.rows.map((r) => ({ ...r, cells: r.cells.map((c) => (c.locked ? c : { ...c, paras: c.paras.map(fn) })) })),
@@ -204,11 +205,29 @@ function makeRegex(find: string, regex = false, caseSensitive = false): RegExp {
   }
 }
 
+const isLocked = (b: Block | undefined) => b?.type === "p" && !!b.locked;
+
 function anchorIndex(state: WordState, op: { after?: string; before?: string }, what: string): number {
   if (op.after && op.before) throw new Error(`${what}时 after 和 before 只能给一个。`);
-  if (op.after) return indexOfBlock(state, op.after) + 1;
-  if (op.before) return indexOfBlock(state, op.before);
-  return state.length;
+  const at = op.after ? indexOfBlock(state, op.after) + 1 : op.before ? indexOfBlock(state, op.before) : state.length;
+  // Between two paragraphs of a field that spans paragraphs (e.g. a table of contents).
+  if (isLocked(state[at - 1]) && isLocked(state[at])) throw new Error(`不能${what}到目录等只读内容的中间，请换一个位置。`);
+  return at;
+}
+
+/** Paragraph properties a copy must not inherit: section breaks, page breaks before, frames, tracked property changes. */
+function stripParagraphBreaks(pPr: string): string {
+  return pPr
+    .replace(/<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g, "")
+    .replace(/<w:pPrChange\b[^>]*\/>|<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, "")
+    .replace(/<w:(?:pageBreakBefore|framePr)\b[^>]*\/>/g, "");
+}
+
+function stripRunEmphasis(rPr: string, bold: boolean, italic: boolean): string {
+  let out = rPr;
+  if (bold) out = out.replace(/<w:(?:b|bCs)(?:\s[^>]*)?\/>/g, "");
+  if (italic) out = out.replace(/<w:(?:i|iCs)(?:\s[^>]*)?\/>/g, "");
+  return out;
 }
 
 /** New paragraphs take the paragraph and character properties of the nearest similar paragraph. */
@@ -228,18 +247,26 @@ function matchNeighbors(state: WordState, start: number, count: number) {
       }
     }
     if (!model) continue;
-    const tpl = model.runs.find(isText);
+    const texts = model.runs.filter(isText);
+    // The paragraph's main text (its longest run), not e.g. a bold lead-in like "注意：".
+    const main = texts.reduce<TextRun | undefined>((a, r) => (!a || r.t.length > a.t.length ? r : a), undefined);
+    // Bold/italic carry over only when the whole neighbour has them (e.g. a directly bolded heading).
+    const keepBold = texts.length > 0 && texts.every((r) => r.m.bold);
+    const keepItalic = texts.length > 0 && texts.every((r) => r.m.italic);
+    const rPr = main?.rPr ? stripRunEmphasis(main.rPr, !keepBold, !keepItalic) : undefined;
     const runs = p.runs.map((r) => {
-      if (!isText(r) || !tpl?.rPr) return r;
-      // Keep the neighbour's font, size and colour; only add (never remove) bold/italic.
-      const m = { ...tpl.m, ...(r.m.bold ? { bold: true } : {}), ...(r.m.italic ? { italic: true } : {}) };
-      const set: Marks = {};
-      if (r.m.bold && !tpl.m.bold) set.bold = true;
-      if (r.m.italic && !tpl.m.italic) set.italic = true;
-      return { t: r.t, rPr: tpl.rPr, m, ...(Object.keys(set).length ? { set } : {}) };
+      if (!isText(r) || !main || rPr === undefined) return r;
+      const base: Marks = { ...main.m };
+      if (!keepBold) delete base.bold;
+      if (!keepItalic) delete base.italic;
+      const set: Marks = { ...r.set };
+      if (keepBold && !r.m.bold) delete set.bold;
+      if (keepItalic && !r.m.italic) delete set.italic;
+      return { t: r.t, rPr, m: { ...base, ...r.m, ...(keepBold ? { bold: true } : {}), ...(keepItalic ? { italic: true } : {}) }, ...(Object.keys(set).length ? { set } : {}) };
     });
     const list = p.list && model.list && model.list.ordered === p.list.ordered && model.list.numId ? { ...p.list, numId: model.list.numId } : p.list;
-    state[k] = { ...p, ...(model.pPr ? { pPr: model.pPr } : {}), ...(list ? { list } : {}), runs };
+    const pPr = model.pPr ? stripParagraphBreaks(model.pPr) : undefined;
+    state[k] = { ...p, ...(pPr ? { pPr } : {}), ...(list ? { list } : {}), runs };
   }
 }
 
@@ -294,6 +321,10 @@ function applyOp(state: WordState, op: WordOp): string {
     }
     case "move": {
       for (const ref of [op.after, op.before]) if (ref && op.ids.includes(ref)) throw new Error("不能把块移动到它自己旁边。");
+      for (const id of op.ids) {
+        const b = state[indexOfBlock(state, id)]!;
+        if (b.type === "p" && b.locked) throw new Error(`${id} ${b.locked}。`);
+      }
       const moved = op.ids.map((id) => state.splice(indexOfBlock(state, id), 1)[0]!);
       state.splice(anchorIndex(state, op, "移动"), 0, ...moved);
       return `移动 ${op.ids.join("、")} 到 ${op.after ? `${op.after} 之后` : op.before ? `${op.before} 之前` : "文末"}`;
@@ -363,9 +394,19 @@ function applyOp(state: WordState, op: WordOp): string {
       const cell = row?.cells[op.c];
       if (!row || !cell) throw new Error(`${op.id} 没有第 ${op.r + 1} 行第 ${op.c + 1} 列（表格 ${t.rows.length} 行）。`);
       if (cell.locked) throw new Error(`${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列${cell.locked}，不能修改。`);
-      const units = parseInlineMarkup(op.text);
-      const first = cell.paras[0];
-      const paras = first ? [rewritePara(first, units, true)] : [cellPara(op.text, `${op.id}.${op.r}.${op.c}.0`)];
+      // `¶` separates the cell's paragraphs, as word_read shows them.
+      const parts = op.text.split(CELL_PARA).map((s) => s.trim());
+      const old = cell.paras;
+      const dropped = old.slice(parts.length).flatMap((x) => x.runs.filter(isInline).map((r) => r.inline));
+      if (dropped.length && !op.dropInline)
+        throw new Error(`修改 ${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列时漏掉了 ${dropped.join("、")}。请保留单元格中的各段（用 ¶ 分隔）和占位符；确实要删除时传 dropInline: true。`);
+      const paras = parts.map((part, k): Para => {
+        const prev = old[k];
+        if (prev) return rewritePara(prev, parseInlineMarkup(part), op.dropInline);
+        const last = old.at(-1);
+        const fresh = cellPara(part, `${op.id}.${op.r}.${op.c}.${k}`);
+        return last?.pPr ? { ...fresh, pPr: last.pPr } : fresh;
+      });
       const cells = row.cells.map((c, k): TableCell => (k === op.c ? { ...c, paras } : c));
       state[i] = { ...t, rows: t.rows.map((r, k) => (k === op.r ? { ...r, cells } : r)) };
       return `修改 ${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列`;
@@ -373,9 +414,13 @@ function applyOp(state: WordState, op: WordOp): string {
     case "addRows": {
       const { i, t } = findTable(state, op.id);
       if (op.at > t.rows.length) throw new Error(`${op.id} 只有 ${t.rows.length} 行，不能在第 ${op.at + 1} 行插入。`);
-      const tplRow = t.rows[op.at - 1] ?? t.rows[0];
+      // Template: the nearest row above (else below) that has the table's full set of cells, so merged rows like 合计 aren't copied.
+      const full = Math.max(0, ...t.rows.map((r) => r.cells.length));
+      const order = [...t.rows.slice(0, op.at).reverse(), ...t.rows.slice(op.at)];
+      const tplRow = order.find((r) => r.cells.length === full) ?? order[0];
       const cols = Math.max(1, tplRow?.cells.length ?? 0, ...op.rows.map((r) => r.length));
       const rows = op.rows.map((texts, k) => ({
+        ...(tplRow?.o !== undefined ? { tpl: tplRow.o } : {}),
         cells: Array.from({ length: cols }, (_, c): TableCell => {
           const tplPara = tplRow?.cells[c]?.paras[0];
           const tplRun = tplPara?.runs.find(isText);

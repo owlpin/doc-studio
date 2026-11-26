@@ -85,7 +85,7 @@ export async function parseDocx(pkg: DocxPackage): Promise<WordDoc> {
     else if (isW(el, "tbl")) blocks.push(parseTable(ctx, el, id, o));
     else blocks.push(opaque(el, id, o));
   });
-  return { blocks, styles: styles.styles, numbering };
+  return { blocks, styles: styles.styles, numbering, styleLists: Object.keys(styles.styleNum) };
 }
 
 type Ctx = {
@@ -116,11 +116,19 @@ function opaque(el: Element, id: string, o: number): Block {
   return { type: "opaque", id, o, label, text, ...(hidden ? { hidden: true } : {}) };
 }
 
+const TABLE_PARTS = new Set(["tblPr", "tblGrid", "tr"]);
+const ROW_PARTS = new Set(["trPr", "tblPrEx", "tc"]);
+
 function parseTable(ctx: Ctx, tbl: Element, id: string, o: number): TableBlock {
+  // Rows or cells wrapped in content controls / custom XML can't be rewritten faithfully.
+  const wrapped =
+    elements(tbl).some((e) => !isW(e) || !TABLE_PARTS.has(e.localName)) ||
+    wChildren(tbl, "tr").some((tr) => elements(tr).some((e) => !isW(e) || !ROW_PARTS.has(e.localName)));
   return {
     type: "table",
     id,
     o,
+    ...(wrapped ? { locked: "表格中有内容控件等特殊结构，只能整体移动或删除" } : {}),
     rows: wChildren(tbl, "tr").map((tr, r) => ({
       o: r,
       cells: wChildren(tr, "tc").map((tc, c) => {

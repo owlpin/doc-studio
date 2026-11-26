@@ -42,7 +42,8 @@ const editSchema = z.discriminatedUnion("action", [
     id: z.string().describe("表格块 id"),
     row: z.number().int().min(1).describe("行号，从 1 开始"),
     col: z.number().int().min(1).describe("列号，从 1 开始"),
-    text: z.string(),
+    text: z.string().describe("单元格的新内容；单元格有多段时用 ¶ 分隔各段，占位符原样保留"),
+    dropInline: z.boolean().optional(),
   }),
   z.object({
     action: z.literal("addRows"),
@@ -86,7 +87,7 @@ function toOps(blocks: Block[], edits: Edit[]): WordOp[] {
       case "move":
         return { kind: "move", ids: e.ids, ...(e.after ? { after: e.after } : {}), ...(e.before ? { before: e.before } : {}) };
       case "setCell":
-        return { kind: "cell", id: e.id, r: e.row - 1, c: e.col - 1, text: e.text };
+        return { kind: "cell", id: e.id, r: e.row - 1, c: e.col - 1, text: e.text, ...(e.dropInline ? { dropInline: true } : {}) };
       case "addRows": {
         const t = blocks[indexOfBlock(blocks, e.id)]!;
         const at = e.at !== undefined ? e.at - 1 : t.type === "table" ? t.rows.length : 0;

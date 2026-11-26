@@ -77,6 +77,8 @@ class Writer {
   private stylesChanged = false;
   private numberingChanged = false;
   private roleStyle = new Map<Role, string>();
+  /** Paragraph styles of this output (the parsed document's, plus any added here; the parse itself is shared and must not change). */
+  private styleMap: WordDoc["styles"];
   private listNum = new Map<Para, string>();
 
   constructor(
@@ -85,6 +87,7 @@ class Writer {
     private pkg: Awaited<ReturnType<typeof openDocx>>,
     private initial: WordDoc,
   ) {
+    this.styleMap = { ...initial.styles };
     const root = dom.documentElement;
     this.nsDecl = Array.from(root.attributes as unknown as ArrayLike<Attr>)
       .filter((a) => a.name.startsWith("xmlns"))
@@ -168,7 +171,7 @@ class Writer {
     const hit = this.roleStyle.get(role);
     if (hit) return hit;
     const canonical = role === "title" ? "title" : role === "quote" ? "quote" : `heading ${role.slice(1)}`;
-    const candidates = Object.entries(this.initial.styles).filter(([, s]) => s.role === role);
+    const candidates = Object.entries(this.styleMap).filter(([, s]) => s.role === role);
     const found = candidates.find(([, s]) => s.name.toLowerCase() === canonical) ?? candidates[0];
     let id = found?.[0];
     if (!id) id = this.addRoleStyle(role);
@@ -191,7 +194,7 @@ class Writer {
     const wrap = parseXml(this.x, `<w:wrap xmlns:w="${W_NS}">${builtinStyleXml(kind, id, normal ? wAttr(normal, "styleId") : undefined)}</w:wrap>`);
     root.appendChild(this.styles.importNode(wrap.documentElement.firstChild!, true));
     this.stylesChanged = true;
-    this.initial.styles = { ...this.initial.styles, [id]: { name: base, role } };
+    this.styleMap[id] = { name: base, role };
     return id;
   }
 
@@ -295,10 +298,14 @@ class Writer {
   private patchPPr(p: Para, pPr: Element | undefined): Element {
     pPr ??= wEl(this.dom, "pPr");
     const cur = wAttr(wChild(pPr, "pStyle"), "val");
-    const curRole = (cur && this.initial.styles[cur]?.role) || "p";
+    const styleRole = cur ? this.styleMap[cur]?.role : undefined;
+    // Same rule as the reader: the style's role, else a heading from the paragraph's outline level.
+    const outline = Number(wAttr(wChild(pPr, "outlineLvl"), "val") ?? 9);
+    const curRole: Role = styleRole ?? (outline < 6 ? (`h${outline + 1}` as Role) : "p");
     if (curRole !== p.role) {
-      const id = this.styleIdFor(p.role);
-      setOrdered(pPr, "pStyle", id ? wEl(this.dom, "pStyle", { val: id }) : null, PPR_ORDER);
+      if (p.role !== "p") setOrdered(pPr, "pStyle", wEl(this.dom, "pStyle", { val: this.styleIdFor(p.role)! }), PPR_ORDER);
+      // Back to body text: drop a heading/title/quote style, keep a custom body style.
+      else if (styleRole) setOrdered(pPr, "pStyle", null, PPR_ORDER);
       setOrdered(pPr, "outlineLvl", null, PPR_ORDER);
     }
     const numId = p.list?.numId ?? this.listNum.get(p);
@@ -308,7 +315,13 @@ class Writer {
       numPr.appendChild(wEl(this.dom, "numId", { val: numId }));
       setOrdered(pPr, "numPr", numPr, PPR_ORDER);
     } else if (!p.list) {
-      if (wChild(pPr, "numPr")) setOrdered(pPr, "numPr", null, PPR_ORDER);
+      const style = wAttr(wChild(pPr, "pStyle"), "val");
+      // A style that numbers its paragraphs is switched off with numId 0.
+      if (style && this.initial.styleLists?.includes(style)) {
+        const off = wEl(this.dom, "numPr");
+        off.appendChild(wEl(this.dom, "numId", { val: "0" }));
+        setOrdered(pPr, "numPr", off, PPR_ORDER);
+      } else setOrdered(pPr, "numPr", null, PPR_ORDER);
     }
     const jc = { left: null, center: "center", right: "right", justify: "both" } as const;
     if (p.align) setOrdered(pPr, "jc", jc[p.align] ? wEl(this.dom, "jc", { val: jc[p.align]! }) : wEl(this.dom, "jc", { val: "left" }), PPR_ORDER);
@@ -388,20 +401,19 @@ class Writer {
       for (let i = 0; i < cols; i++) grid.appendChild(wEl(this.dom, "gridCol", { w: String(Math.floor(8306 / cols)) }));
       el.appendChild(grid);
     }
-    const template = origRows.at(-1);
-    // Rows must come after tblPr/tblGrid, and before nothing else: append in order.
     for (const row of t.rows) {
       const o = row.o !== undefined ? origRows[row.o] : undefined;
       const prev = row.o !== undefined ? before?.rows[row.o] : undefined;
       if (o && same(row, prev)) el.appendChild(o.cloneNode(true));
-      else el.appendChild(this.row(row, o ?? template, o ? prev : undefined, !o));
+      // New rows copy the properties of the row the engine took as their template.
+      else el.appendChild(this.row(row, o ?? origRows[row.tpl ?? -1] ?? origRows.at(-1), o ? prev : undefined, !o));
     }
     return el;
   }
 
   private newTblPr(): Element {
     const tblPr = wEl(this.dom, "tblPr");
-    const grid = Object.entries(this.initial.styles).length && this.styles
+    const grid = this.styles
       ? wChildren(this.styles.documentElement, "style").find((s) => wAttr(s, "type") === "table" && /table grid/i.test(wAttr(wChild(s, "name"), "val") ?? ""))
       : undefined;
     if (grid) tblPr.appendChild(wEl(this.dom, "tblStyle", { val: wAttr(grid, "styleId")! }));
@@ -420,22 +432,25 @@ class Writer {
     const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "tr");
     if (orig) for (const c of elements(orig)) if (isW(c, "trPr") || isW(c, "tblPrEx")) el.appendChild(c.cloneNode(true));
     const origCells = orig ? wChildren(orig, "tc") : [];
+    // Spans of a template row only fit a new row with the same number of cells.
+    const keepSpans = !fresh || origCells.length === row.cells.length;
     row.cells.forEach((cell, i) => {
       const o = fresh ? undefined : cell.o !== undefined ? origCells[cell.o] : undefined;
       const prev = !fresh && cell.o !== undefined ? before?.cells[cell.o] : undefined;
       if (o && same(cell, prev)) el.appendChild(o.cloneNode(true));
-      else el.appendChild(this.cell(cell, o ?? origCells[i] ?? origCells.at(-1), o ? prev : undefined));
+      else el.appendChild(this.cell(cell, o ?? origCells[i] ?? origCells.at(-1), o ? prev : undefined, keepSpans));
     });
     return el;
   }
 
-  private cell(cell: TableCell, orig: Element | undefined, before: TableCell | undefined): Element {
+  private cell(cell: TableCell, orig: Element | undefined, before: TableCell | undefined, keepSpans = true): Element {
     const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "tc");
     const tcPr = orig ? wChild(orig, "tcPr") : undefined;
     if (tcPr) {
       const copy = tcPr.cloneNode(true) as Element;
       // A fresh row built from a template row must not continue its vertical merge.
-      if (!before) for (const v of wChildren(copy, "vMerge")) copy.removeChild(v);
+      if (!before) for (const v of [...wChildren(copy, "vMerge"), ...wChildren(copy, "hMerge")]) copy.removeChild(v);
+      if (!keepSpans) for (const v of wChildren(copy, "gridSpan")) copy.removeChild(v);
       el.appendChild(copy);
     }
     const origParas = orig && before ? wChildren(orig, "p") : [];

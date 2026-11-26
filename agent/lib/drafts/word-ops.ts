@@ -46,7 +46,14 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
   }),
   /** Character formatting of whole paragraphs (tables: every cell), or only of `find` matches. */
   z.object({ kind: z.literal("format"), ids: z.array(z.string()).min(1), find: z.string().optional(), marks: marksSchema }),
-  z.object({ kind: z.literal("cell"), id: z.string(), r: z.number().int().min(0), c: z.number().int().min(0), text: z.string() }),
+  z.object({
+    kind: z.literal("cell"),
+    id: z.string(),
+    r: z.number().int().min(0),
+    c: z.number().int().min(0),
+    text: z.string(),
+    dropInline: z.boolean().optional(),
+  }),
   z.object({ kind: z.literal("addRows"), id: z.string(), at: z.number().int().min(0), rows: z.array(z.array(z.string())).min(1), prefix: z.string() }),
   z.object({ kind: z.literal("deleteRows"), id: z.string(), rows: z.array(z.number().int().min(0)).min(1) }),
 ]);

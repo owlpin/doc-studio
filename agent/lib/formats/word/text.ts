@@ -1,4 +1,4 @@
-import { type Block, cellText, headingLevel, isInline, isText, type Para, paraText, ROLE_LABEL, type WordDoc } from "./model";
+import { type Block, headingLevel, isInline, isText, type Para, paraText, ROLE_LABEL, type TableBlock, type WordDoc } from "./model";
 
 /**
  * How the model sees a Word document: one line per block, tagged with its id.
@@ -10,6 +10,8 @@ import { type Block, cellText, headingLevel, isInline, isText, type Para, paraTe
  */
 
 export const LINE_BREAK = "↵";
+/** Separates the paragraphs of a table cell. */
+export const CELL_PARA = "¶";
 
 const escapeText = (s: string) => s.replace(/\\/g, "\\\\").replace(/\*/g, "\\*").replace(/\n/g, LINE_BREAK);
 
@@ -55,7 +57,7 @@ export function listNumbers(blocks: Block[]): Map<string, string> {
 }
 
 export function blockTag(b: Block): string {
-  if (b.type === "table") return `表格 ${b.rows.length}行×${Math.max(0, ...b.rows.map((r) => r.cells.length))}列`;
+  if (b.type === "table") return `表格 ${b.rows.length}行×${Math.max(0, ...b.rows.map((r) => r.cells.length))}列${b.locked ? " · 只读" : ""}`;
   if (b.type === "opaque") return `${b.label} · 只读`;
   const parts: string[] = [b.list ? (b.list.ordered ? "编号列表" : "项目符号") : ROLE_LABEL[b.role]];
   if (b.list && b.list.level > 0) parts.push(`${b.list.level + 1}级`);
@@ -64,12 +66,13 @@ export function blockTag(b: Block): string {
   return parts.join(" · ");
 }
 
-const cellEsc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, LINE_BREAK);
+const cellMarkup = (c: TableBlock["rows"][number]["cells"][number]) =>
+  c.paras.map((p) => inlineMarkup(p).replace(/\|/g, "\\|")).join(` ${CELL_PARA} `);
 
 /** Model-facing text of one block. */
 export function formatBlock(b: Block, numbers?: Map<string, string>, maxChars = 4000): string {
   if (b.type === "table") {
-    const rows = b.rows.map((r) => `| ${r.cells.map((c) => cellEsc(cellText(c))).join(" | ")} |`);
+    const rows = b.rows.map((r) => `| ${r.cells.map(cellMarkup).join(" | ")} |`);
     return `[${b.id} · ${blockTag(b)}]\n${rows.join("\n")}`;
   }
   if (b.type === "opaque") return `[${b.id} · ${blockTag(b)}] ${clip(b.text.replace(/\n/g, LINE_BREAK), 300)}`;
@@ -170,7 +173,7 @@ export function parseInlineMarkup(text: string, marks = true): Unit[] {
       }
     }
     const unit = (s: string): Unit => (marks ? { s, inline: false, bold, italic } : { s, inline: false });
-    if (marks && ch === "\\" && (chars[i + 1] === "*" || chars[i + 1] === "\\")) {
+    if (marks && ch === "\\" && (chars[i + 1] === "*" || chars[i + 1] === "\\" || chars[i + 1] === "|")) {
       out.push(unit(chars[++i]!));
       continue;
     }

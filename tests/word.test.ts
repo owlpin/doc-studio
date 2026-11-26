@@ -203,7 +203,7 @@ describe("model-facing text", async () => {
     expect(formatBlock(doc.blocks[2]!)).toBe("[b2 · 正文] 本季度收入**增长 20%**，详见官网⟦脚注1⟧。");
     expect(formatBlock(doc.blocks[5]!, numbers)).toBe("[b5 · 编号列表] 1. 华东增长最快");
     expect(formatBlock(doc.blocks[6]!, numbers)).toBe("[b6 · 编号列表] 2. 华南持平");
-    expect(formatBlock(doc.blocks[7]!)).toBe("[b7 · 表格 2行×2列]\n| 区域 | 收入 |\n| 华东 | 120 |");
+    expect(formatBlock(doc.blocks[7]!)).toBe("[b7 · 表格 2行×2列]\n| **区域** | **收入** |\n| 华东 | 120 |");
     expect(outline(doc.blocks).map((h) => [h.id, h.level, h.end])).toEqual([
       ["b0", 0, "b9"],
       ["b1", 1, "b3"],
@@ -449,5 +449,130 @@ describe("word_create", async () => {
     ]);
     expect(p(doc.blocks[2]).runs.find((r) => "t" in r && r.t === "9:00-18:00")).toMatchObject({ m: { bold: true } });
     expect((doc.blocks[8] as TableBlock).rows[0]!.cells[0]!.paras[0]!.runs[0]).toMatchObject({ t: "部门", m: { bold: true } });
+  });
+});
+
+describe("review fixes", async () => {
+  const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+  const W = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`;
+  /** A docx whose body is `body`, with extra paragraph styles and (optionally) numbering. */
+  async function docx(body: string, opts: { dropStyle?: string; extraStyles?: string; numbering?: boolean } = {}) {
+    const zip = await JSZip.loadAsync(await emptyDocx({ bodyXml: body }));
+    let styles = await zip.file("word/styles.xml")!.async("string");
+    if (opts.dropStyle) styles = styles.replace(new RegExp(`<w:style w:type="paragraph" w:styleId="${opts.dropStyle}">.*?</w:style>`), "");
+    if (opts.extraStyles) styles = styles.replace("</w:styles>", `${opts.extraStyles}</w:styles>`);
+    zip.file("word/styles.xml", styles);
+    if (opts.numbering) {
+      zip.file(
+        "word/numbering.xml",
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:numbering ${W}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum><w:num w:numId="5"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
+      );
+      const rels = (await zip.file("word/_rels/document.xml.rels")!.async("string")).replace(
+        "</Relationships>",
+        `<Relationship Id="rIdNum" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>`,
+      );
+      zip.file("word/_rels/document.xml.rels", rels);
+    }
+    const file = path.join(dir, `fix-${Math.random().toString(36).slice(2)}.docx`);
+    await (await import("node:fs/promises")).writeFile(file, await zip.generateAsync({ type: "nodebuffer" }));
+    return file;
+  }
+  const save = async (file: string, ops: Parameters<typeof applyWordOps>[1]) => {
+    const initial = await readDocx(file);
+    const final = [...initial.blocks];
+    applyWordOps(final, ops);
+    const buf = await writeDocx({ base: file, initial, final });
+    return { initial, out: await reread(buf), xml: (await entries(buf))["word/document.xml"]!.toString("utf8") };
+  };
+
+  it("adding a missing style doesn't leak into the cached parse (second save still adds it)", async () => {
+    const file = await docx(`<w:p><w:r><w:t>x</w:t></w:r></w:p>`, { dropStyle: "Heading3" });
+    for (let i = 0; i < 2; i++) {
+      const { initial, out } = await save(file, [{ kind: "style", ids: ["b0"], role: "h3" }]);
+      expect(Object.values(initial.styles).some((s) => s.role === "h3")).toBe(false);
+      expect(p(out.blocks[0]).role).toBe("h3");
+    }
+  });
+
+  it("turns off lists that come from the paragraph style", async () => {
+    const style = `<w:style w:type="paragraph" w:styleId="ListBullet"><w:name w:val="List Bullet"/><w:pPr><w:numPr><w:numId w:val="5"/></w:numPr></w:pPr></w:style>`;
+    const file = await docx(`<w:p><w:pPr><w:pStyle w:val="ListBullet"/></w:pPr><w:r><w:t>项</w:t></w:r></w:p>`, { extraStyles: style, numbering: true });
+    expect(p((await readDocx(file)).blocks[0]).list).toMatchObject({ ordered: false, numId: "5" });
+    const { out } = await save(file, [{ kind: "style", ids: ["b0"], list: "none" }]);
+    expect(p(out.blocks[0]).list).toBeUndefined();
+  });
+
+  it("an outline-level heading can be turned back into body text", async () => {
+    const file = await docx(`<w:p><w:pPr><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>标题</w:t></w:r></w:p>`);
+    expect(p((await readDocx(file)).blocks[0]).role).toBe("h1");
+    const { out, xml } = await save(file, [{ kind: "style", ids: ["b0"], role: "p" }]);
+    expect(p(out.blocks[0]).role).toBe("p");
+    expect(xml).not.toContain("outlineLvl");
+  });
+
+  it("inserted paragraphs don't copy section breaks or a bold lead-in", async () => {
+    const file = await docx(
+      `<w:p><w:pPr><w:ind w:firstLine="420"/><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="24"/></w:rPr><w:t>注意：</w:t></w:r><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>请按时提交材料。</w:t></w:r></w:p>`,
+    );
+    const { out, xml } = await save(file, [{ kind: "insert", after: "b0", markdown: "新的说明文字\n再一段**重点**", prefix: "n_" }]);
+    expect(xml.match(/<w:sectPr/g)).toHaveLength(2); // the original one + the body's
+    expect(p(out.blocks[1])).toMatchObject({ runs: [{ t: "新的说明文字", m: { size: 12 } }] });
+    expect(p(out.blocks[1]).runs[0]).not.toMatchObject({ m: { bold: true } });
+    expect(p(out.blocks[2]).runs.map((r) => ("t" in r ? [r.t, !!r.m.bold] : null))).toEqual([["再一段", false], ["重点", true]]);
+    expect(xml).toMatch(/<w:ind w:firstLine="420"\/><\/w:pPr><w:r><w:rPr><w:sz w:val="24"\/>/);
+  });
+
+  it("setCell keeps the cell's paragraphs and objects", async () => {
+    const doc = await readDocx(sample);
+    const state = structuredClone(doc.blocks);
+    const t = state[7] as TableBlock;
+    const cell = t.rows[1]!.cells[0]!;
+    cell.paras.push({ ...structuredClone(p(doc.blocks[3])), id: "img", o: undefined });
+    expect(() => applyWordOps(state, [{ kind: "cell", id: "b7", r: 1, c: 0, text: "East" }])).toThrow(/漏掉了 ⟦图1⟧/);
+    applyWordOps(state, [{ kind: "cell", id: "b7", r: 1, c: 0, text: "East ¶ ⟦图1⟧ ¶ 补充" }]);
+    const paras = (state[7] as TableBlock).rows[1]!.cells[0]!.paras;
+    expect(paras.map((x) => paraText(x))).toEqual(["East", "⟦图1⟧", "补充"]);
+  });
+
+  it("doesn't move or insert into a field that spans paragraphs", async () => {
+    const begin = `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> TOC \\o </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>`;
+    const file = await docx(
+      `<w:p>${begin}<w:r><w:t>第一章</w:t></w:r></w:p><w:p><w:r><w:t>第二章</w:t></w:r></w:p><w:p><w:r><w:t>第三章</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p><w:p><w:r><w:t>正文</w:t></w:r></w:p>`,
+    );
+    const state = [...(await readDocx(file)).blocks];
+    expect(state.slice(0, 3).every((b) => b.type === "p" && b.locked)).toBe(true);
+    expect(() => applyWordOps([...state], [{ kind: "move", ids: ["b1"], after: "b3" }])).toThrow(/只读|目录/);
+    expect(() => applyWordOps([...state], [{ kind: "insert", after: "b0", markdown: "x", prefix: "q_" }])).toThrow(/中间/);
+    expect(() => applyWordOps([...state], [{ kind: "move", ids: ["b3"], after: "b1" }])).toThrow(/中间/);
+  });
+
+  it("new rows copy a full row, not a merged totals row", async () => {
+    const tc = (t: string, span = "") => `<w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/>${span}</w:tcPr><w:p><w:r><w:t>${t}</w:t></w:r></w:p></w:tc>`;
+    const file = await docx(
+      `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>` +
+        `<w:tr>${tc("a")}${tc("b")}${tc("c")}${tc("d")}</w:tr><w:tr>${tc("合计", '<w:gridSpan w:val="3"/>')}${tc("9")}</w:tr></w:tbl><w:p/>`,
+    );
+    const { out, xml } = await save(file, [{ kind: "addRows", id: "b0", at: 2, rows: [["1", "2", "3", "4"]], prefix: "r_" }]);
+    expect((out.blocks[0] as TableBlock).rows.map((r) => r.cells.length)).toEqual([4, 2, 4]);
+    expect(xml.match(/gridSpan/g)).toHaveLength(1);
+  });
+
+  it("bold/italic can be switched off when they come from the style", async () => {
+    const file = await docx(`<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>小标题</w:t></w:r></w:p>`);
+    const { out, xml } = await save(file, [{ kind: "format", ids: ["b0"], marks: { bold: false } }]);
+    expect(p(out.blocks[0]).runs[0]).toMatchObject({ m: { bold: false } });
+    expect(xml).toContain('<w:b w:val="0"/>');
+  });
+
+  it("tables with content-control rows are locked", async () => {
+    const file = await docx(
+      `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>a</w:t></w:r></w:p></w:tc></w:tr><w:sdt><w:sdtContent><w:tr><w:tc><w:p><w:r><w:t>b</w:t></w:r></w:p></w:tc></w:tr></w:sdtContent></w:sdt></w:tbl><w:p/>`,
+    );
+    const state = [...(await readDocx(file)).blocks];
+    expect(state[0]).toMatchObject({ type: "table", locked: expect.stringContaining("内容控件") });
+    expect(() => applyWordOps(state, [{ kind: "cell", id: "b0", r: 0, c: 0, text: "x" }])).toThrow(/内容控件/);
+    expect(() => applyWordOps(state, [{ kind: "replace", ids: ["b0"], find: "a", replace: "x" }])).toThrow(/没有找到/);
+    applyWordOps(state, [{ kind: "move", ids: ["b0"], after: "b1" }]);
+    expect(state.map((b) => b.id)).toEqual(["b1", "b0"]);
   });
 });
