@@ -1,7 +1,7 @@
 import { colLetter } from "../formats/excel/a1";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
 import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
-import type { CellStyle, DraftOp } from "./ops";
+import type { CellStyle, ConditionalFormat, DraftOp } from "./ops";
 
 /**
  * A sheet inside a draft. Besides the values it tracks provenance: rowOrigin[r] / colOrigin[c]
@@ -22,6 +22,8 @@ export type SheetState = SheetGrid & {
   copiedFrom?: string | null;
   /** Frozen panes set in the draft (undefined: whatever the file has). */
   freeze?: { rows: number; cols: number };
+  /** Conditional formats added in the draft (ranges follow row/column inserts and deletes). */
+  conditional?: ConditionalFormat[];
 };
 
 /** The sheet of `before` that `s` descends from (by identity, not by its current name). */
@@ -265,6 +267,7 @@ export function applyOp(state: DraftState, op: DraftOp): string {
         s.rowOrigin.splice(at, op.count);
       }
       shiftAllFormulas(state, s.name, "row", at, op.kind === "insertRows" ? op.count : -op.count);
+      shiftConditional(s, "row", at, op.kind === "insertRows" ? op.count : -op.count);
       recount(s);
       return `${op.kind === "insertRows" ? "插入" : "删除"} ${op.count} 行（第 ${at + 1} 行${op.kind === "insertRows" ? "前" : "起"}）`;
     }
@@ -285,6 +288,7 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       adopt(s, s.formulas);
       adopt(s, s.styles);
       shiftAllFormulas(state, s.name, "col", at, insert ? op.count : -op.count);
+      shiftConditional(s, "col", at, insert ? op.count : -op.count);
       recount(s);
       return `${insert ? "插入" : "删除"} ${op.count} 列（${colLetter(at)} 列${insert ? "前" : "起"}）`;
     }
@@ -302,6 +306,16 @@ export function applyOp(state: DraftState, op: DraftOp): string {
         if (!Object.keys(rec).length) s.styles[r] = undefined;
       }
       return `设置 ${(op.r1 - op.r0 + 1) * (op.c1 - op.c0 + 1)} 个单元格的格式`;
+    }
+    case "addConditional": {
+      const cf: ConditionalFormat = { r0: op.r0, r1: op.r1, c0: op.c0, c1: op.c1, ...op.rule };
+      s.conditional = [...(s.conditional ?? []), cf];
+      return `添加条件格式（${colLetter(op.c0)}${op.r0 + 1}:${colLetter(op.c1)}${op.r1 + 1}）`;
+    }
+    case "clearConditional": {
+      const before = s.conditional?.length ?? 0;
+      s.conditional = (s.conditional ?? []).filter((f) => f.r1 < op.r0 || f.r0 > op.r1 || f.c1 < op.c0 || f.c0 > op.c1);
+      return `移除 ${before - s.conditional.length} 条条件格式`;
     }
     case "freeze":
       s.freeze = { rows: op.rows, cols: op.cols };
@@ -693,6 +707,15 @@ export function translateFormula(f: string, dRow: number, dCol: number): string 
     const prefix = prefixOf(text);
     if (a.r < 0 || a.c < 0 || (b && (b.r < 0 || b.c < 0))) return `${prefix ? `${prefix}!` : ""}#REF!`;
     return formatRef(prefix, { ...ref, a, b });
+  });
+}
+
+function shiftConditional(s: SheetState, axis: "row" | "col", at: number, delta: number) {
+  if (!s.conditional?.length) return;
+  s.conditional = s.conditional.flatMap((f) => {
+    const span = axis === "row" ? shiftSpan(f.r0, f.r1, at, delta) : shiftSpan(f.c0, f.c1, at, delta);
+    if (!span) return []; // its whole range was deleted
+    return [axis === "row" ? { ...f, r0: span[0], r1: span[1] } : { ...f, c0: span[0], c1: span[1] }];
   });
 }
 

@@ -13,8 +13,8 @@ import {
   type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, RemoveFormatting, Snowflake } from "lucide-react";
-import { bridge, type Cell, type CellStyle, type SheetDiff } from "@/lib/bridge";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Highlighter, Italic, PaintBucket, RemoveFormatting, Snowflake } from "lucide-react";
+import { bridge, type Cell, type CellStyle, type ConditionalFormat, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
 import { cn } from "@/lib/utils";
 
@@ -24,7 +24,10 @@ export type StructureOp =
   | { kind: "clearRange"; r0: number; r1: number; c0: number; c1: number }
   | { kind: "sortRows"; col: number; desc: boolean }
   | { kind: "format"; r0: number; r1: number; c0: number; c1: number; style: CellStyle }
-  | { kind: "freeze"; rows: number; cols: number };
+  | { kind: "freeze"; rows: number; cols: number }
+  | ({ kind: "addConditional"; r0: number; r1: number; c0: number; c1: number; rule: ConditionalRule })
+  | { kind: "clearConditional"; r0: number; r1: number; c0: number; c1: number };
+type ConditionalRule = Pick<ConditionalFormat, "when" | "style">;
 /** 0-based, inclusive, in sheet coordinates. */
 export type SheetSelection = { r0: number; c0: number; r1: number; c1: number };
 
@@ -41,6 +44,7 @@ type Props = {
   colCount: number;
   /** Frozen panes set in the draft. */
   freeze?: { rows: number; cols: number } | null;
+  conditional?: ConditionalFormat[];
   diff: SheetDiff | null;
   mode: "clean" | "draft" | "review";
   editable: boolean;
@@ -110,6 +114,26 @@ export function colLetter(i: number) {
 const addr = (r: number, c: number) => `${colLetter(c)}${r + 1}`;
 export const rangeLabel = (s: SheetSelection) =>
   s.r0 === s.r1 && s.c0 === s.c1 ? addr(s.r0, s.c0) : `${addr(s.r0, s.c0)}:${addr(s.r1, s.c1)}`;
+
+/** Style of the first matching conditional format at (r, c), if any. */
+function conditionalStyle(list: ConditionalFormat[], r: number, c: number, v: Cell): ConditionalFormat["style"] | undefined {
+  for (const f of list) {
+    if (r < f.r0 || r > f.r1 || c < f.c0 || c > f.c1 || v === null || v === "") continue;
+    const w = f.when;
+    let hit = false;
+    if (w.type === "contains") hit = String(v).includes(w.text);
+    else if (w.type === "between") hit = typeof v === "number" && v >= Math.min(w.min, w.max) && v <= Math.max(w.min, w.max);
+    else {
+      const num = typeof w.value === "number";
+      if (num && typeof v !== "number") continue;
+      const a = num ? (v as number) : String(v);
+      const b = w.value;
+      hit = { gt: a > b, gte: a >= b, lt: a < b, lte: a <= b, eq: a === b, ne: a !== b }[w.op];
+    }
+    if (hit) return f.style;
+  }
+  return undefined;
+}
 
 /** Common number formats: [prefix]#,##0[.00][%] (currency symbols, thousands, decimals, percent). */
 function applyNumFmt(v: number, fmt: string): string | undefined {
@@ -282,6 +306,7 @@ export default function SheetPreview({
   rowCount,
   colCount,
   freeze,
+  conditional,
   diff,
   mode,
   editable,
@@ -386,12 +411,16 @@ export default function SheetPreview({
       const key = `${r}:${c}`;
       const bg = r < rowCount && (addedRows.has(r) || addedCols.has(c)) && (v !== null || f) ? colors.added : changed.has(key) ? colors.changed : undefined;
       const theme: Partial<Theme> = {};
-      // Change highlights win over the cell's own fill so review stays readable.
+      // Conditional formats win over the cell's own style (as in Excel); change highlights win over both.
+      const cf = conditional?.length ? conditionalStyle(conditional, r, c, v) : undefined;
+      const fill = cf?.fill ?? style?.fill;
+      const color = cf?.color ?? style?.color;
+      const bold = cf?.bold ?? style?.bold;
       if (bg) theme.bgCell = bg;
-      else if (style?.fill) theme.bgCell = `#${style.fill}`;
-      if (style?.color) theme.textDark = `#${style.color}`;
+      else if (fill) theme.bgCell = `#${fill}`;
+      if (color) theme.textDark = `#${color}`;
       else if (f && v === null) theme.textDark = colors.muted;
-      if (style?.bold || style?.italic) theme.baseFontStyle = `${style.italic ? "italic " : ""}${style.bold ? "bold " : ""}13px`;
+      if (bold || style?.italic) theme.baseFontStyle = `${style?.italic ? "italic " : ""}${bold ? "bold " : ""}13px`;
       return {
         kind: GridCellKind.Text,
         data: f ? `=${f}` : v === null ? "" : String(v),
@@ -404,7 +433,7 @@ export default function SheetPreview({
     },
     // tick: re-render when fetched chunks arrive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [locate, cell, tick, rowCount, changed, addedRows, addedCols, editable, colors],
+    [locate, cell, tick, rowCount, changed, addedRows, addedCols, editable, colors, conditional],
   );
 
   // Copy needs every selected row, including ones never scrolled into view.
@@ -649,6 +678,11 @@ export default function SheetPreview({
           freezeAt={activeInfo?.cell ? { label: activeInfo.address, rows: activeInfo.cell.r, cols: activeInfo.cell.c } : undefined}
           frozen={Boolean(frozenRows || frozenCols)}
           onFreeze={setFreeze}
+          onConditional={(rule) => {
+            if (!selection) return;
+            if (rule) onStructure({ kind: "addConditional", ...selection, rule }, `条件格式 ${rangeLabel(selection)}`);
+            else onStructure({ kind: "clearConditional", ...selection }, `清除条件格式 ${rangeLabel(selection)}`);
+          }}
         />
       )}
       <FormulaBar
@@ -859,6 +893,7 @@ function FormatBar({
   freezeAt,
   frozen,
   onFreeze,
+  onConditional,
 }: {
   style?: CellStyle;
   disabled: boolean;
@@ -867,8 +902,10 @@ function FormatBar({
   freezeAt?: { label: string; rows: number; cols: number };
   frozen: boolean;
   onFreeze: (rows: number, cols: number) => void;
+  /** null: remove the rules overlapping the selection. */
+  onConditional: (rule: ConditionalRule | null) => void;
 }) {
-  const [open, setOpen] = useState<"color" | "fill" | "freeze" | null>(null);
+  const [open, setOpen] = useState<"color" | "fill" | "freeze" | "cf" | null>(null);
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(null);
@@ -968,6 +1005,19 @@ function FormatBar({
       <button type="button" title="清除格式" disabled={disabled} className={btn(false)} onClick={() => onApply({ clear: true }, "清除格式")}>
         <RemoveFormatting />
       </button>
+      <div className="relative">
+        <button type="button" title="条件格式" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "cf" ? null : "cf")}>
+          <Highlighter />
+        </button>
+        {open === "cf" && (
+          <ConditionalForm
+            onApply={(rule) => {
+              setOpen(null);
+              onConditional(rule);
+            }}
+          />
+        )}
+      </div>
       <span className="mx-1 h-4 w-px bg-border" />
       <div className="relative">
         <button type="button" title="冻结窗格" className={btn(frozen)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "freeze" ? null : "freeze")}>
@@ -1069,6 +1119,80 @@ function FrozenRows({
           return cellBox(row, col);
         }),
       )}
+    </div>
+  );
+}
+
+const CF_CONDITIONS = [
+  ["gt", "大于"],
+  ["gte", "大于或等于"],
+  ["lt", "小于"],
+  ["lte", "小于或等于"],
+  ["eq", "等于"],
+  ["ne", "不等于"],
+  ["between", "介于"],
+  ["contains", "文本包含"],
+] as const;
+const CF_STYLES: [string, ConditionalRule["style"]][] = [
+  ["浅红填充 · 深红文字", { fill: "FFC7CE", color: "9C0006" }],
+  ["黄色填充 · 深黄文字", { fill: "FFEB9C", color: "9C5700" }],
+  ["绿色填充 · 深绿文字", { fill: "C6EFCE", color: "006100" }],
+  ["红色加粗文字", { color: "C00000", bold: true }],
+];
+
+/** Small form: highlight cells in the selection that match a condition. */
+function ConditionalForm({ onApply }: { onApply: (rule: ConditionalRule | null) => void }) {
+  const [cond, setCond] = useState<(typeof CF_CONDITIONS)[number][0]>("gt");
+  const [a, setA] = useState("");
+  const [b, setB] = useState("");
+  const [styleIdx, setStyleIdx] = useState(0);
+  const num = (t: string) => (t.trim() !== "" && Number.isFinite(Number(t)) ? Number(t) : null);
+  const valid = cond === "contains" ? a.trim() !== "" : cond === "between" ? num(a) !== null && num(b) !== null : a.trim() !== "";
+  const submit = () => {
+    if (!valid) return;
+    const style = CF_STYLES[styleIdx]![1];
+    if (cond === "contains") onApply({ when: { type: "contains", text: a.trim() }, style });
+    else if (cond === "between") onApply({ when: { type: "between", min: num(a)!, max: num(b)! }, style });
+    else onApply({ when: { type: "compare", op: cond, value: num(a) ?? a.trim() }, style });
+  };
+  const field = "h-7 w-full rounded border bg-background px-2 text-xs outline-none focus:ring-1 focus:ring-ring";
+  return (
+    <div
+      className="absolute top-7 right-0 z-50 flex w-60 flex-col gap-2 rounded-md border bg-popover p-2.5 text-xs text-popover-foreground shadow-md"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div className="font-medium">突出显示选区中符合条件的单元格</div>
+      <select className={field} value={cond} onChange={(e) => setCond(e.target.value as typeof cond)}>
+        {CF_CONDITIONS.map(([k, label]) => (
+          <option key={k} value={k}>
+            {label}
+          </option>
+        ))}
+      </select>
+      <div className="flex items-center gap-1.5">
+        <input className={field} value={a} placeholder={cond === "contains" ? "文本" : cond === "between" ? "最小值" : "值"} onChange={(e) => setA(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} autoFocus />
+        {cond === "between" && (
+          <>
+            <span className="text-muted-foreground">到</span>
+            <input className={field} value={b} placeholder="最大值" onChange={(e) => setB(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} />
+          </>
+        )}
+      </div>
+      <select className={field} value={styleIdx} onChange={(e) => setStyleIdx(Number(e.target.value))}>
+        {CF_STYLES.map(([label], i) => (
+          <option key={label} value={i}>
+            {label}
+          </option>
+        ))}
+      </select>
+      <div className="flex items-center justify-between pt-0.5">
+        <button type="button" className="text-muted-foreground underline-offset-2 hover:underline" onClick={() => onApply(null)}>
+          清除选区内的规则
+        </button>
+        <button type="button" disabled={!valid} className="rounded bg-primary px-2.5 py-1 text-primary-foreground disabled:opacity-40" onClick={submit}>
+          应用
+        </button>
+      </div>
     </div>
   );
 }

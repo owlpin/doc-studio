@@ -62,7 +62,7 @@ function touchedRows(ops: DraftOp[]): number[] | null {
   for (const o of ops) {
     if (o.kind === "setCells") for (const c of o.cells) rows.push(c.r);
     else if (o.kind === "clearRange") for (let r = o.r0; r <= o.r1; r++) rows.push(r);
-    else if (o.kind === "format" || o.kind === "freeze") continue; // never changes values
+    else if (o.kind === "format" || o.kind === "freeze" || o.kind === "addConditional" || o.kind === "clearConditional") continue; // never changes values
     else return null;
   }
   return rows;
@@ -356,6 +356,7 @@ export class DraftService {
       rev: this.rev(m, this.cache.get(docId)?.base),
       colCount: s.colCount,
       freeze: s.freeze ?? null,
+      conditional: s.conditional ?? [],
       formulas,
       styles,
       diff,

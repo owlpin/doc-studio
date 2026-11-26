@@ -450,4 +450,23 @@ describe("draft service + writer", () => {
     expect(ws.views[0]).toMatchObject({ state: "frozen", xSplit: 1, ySplit: 2 });
     expect(ws.getCell("A1").isMerged).toBe(true);
   });
+
+  it("conditional formats follow row inserts and are saved as Excel rules", async () => {
+    const service = drafts();
+    const docId = await importSales("条件格式.xlsx");
+    const add = (ops: any[]) => service.addEntry(docId, { author: "user", label: "c", ops });
+    await add([{ kind: "addConditional", sheet: "销售", r0: 2, r1: 6, c0: 4, c1: 4, rule: { when: { type: "compare", op: "gt", value: 25 }, style: { fill: "FFC7CE", color: "9C0006" } } }]);
+    await add([{ kind: "addConditional", sheet: "销售", r0: 2, r1: 6, c0: 1, c1: 1, rule: { when: { type: "contains", text: "华东" }, style: { bold: true } } }]);
+    await add([{ kind: "insertRows", sheet: "销售", at: 0, count: 1 }]);
+    let p = await service.preview(docId, "销售");
+    expect(p.conditional.map((f) => [f.r0, f.r1, f.c0])).toEqual([[3, 7, 4], [3, 7, 1]]);
+    await add([{ kind: "clearConditional", sheet: "销售", r0: 3, r1: 3, c0: 1, c1: 1 }]);
+    p = await service.preview(docId, "销售");
+    expect(p.conditional).toHaveLength(1);
+    const ws = (await openSaved((await service.commit(docId)).meta.id)).getWorksheet("销售")!;
+    const cf = (ws as any).conditionalFormattings as { ref: string; rules: any[] }[];
+    expect(cf).toHaveLength(1);
+    expect(cf[0]!.ref).toBe("E4:E8");
+    expect(cf[0]!.rules[0]).toMatchObject({ type: "cellIs", operator: "greaterThan", formulae: ["25"] });
+  });
 });

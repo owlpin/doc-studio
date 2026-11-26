@@ -24,6 +24,22 @@ export const cellStyleSchema = z.object({
 });
 export type CellStyle = Omit<z.infer<typeof cellStyleSchema>, "clear"> & { clear?: true };
 
+/** A conditional-format rule: when the condition holds, the cell is shown with `style`. */
+export const conditionalRuleSchema = z.object({
+  when: z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("compare"),
+      op: z.enum(["gt", "gte", "lt", "lte", "eq", "ne"]),
+      value: z.union([z.number(), z.string()]),
+    }),
+    z.object({ type: z.literal("between"), min: z.number(), max: z.number() }),
+    z.object({ type: z.literal("contains"), text: z.string().min(1) }),
+  ]),
+  style: z.object({ fill: hex.optional(), color: hex.optional(), bold: z.boolean().optional() }),
+});
+export type ConditionalRule = z.infer<typeof conditionalRuleSchema>;
+export type ConditionalFormat = ConditionalRule & { r0: number; r1: number; c0: number; c1: number };
+
 export const draftOpSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("setCells"),
@@ -52,6 +68,24 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     c0: z.number().int().min(0),
     c1: z.number().int().min(0),
     style: cellStyleSchema,
+  }),
+  z.object({
+    kind: z.literal("addConditional"),
+    sheet: z.string(),
+    r0: z.number().int().min(0),
+    r1: z.number().int().min(0),
+    c0: z.number().int().min(0),
+    c1: z.number().int().min(0),
+    rule: conditionalRuleSchema,
+  }),
+  /** Remove conditional formats overlapping the range. */
+  z.object({
+    kind: z.literal("clearConditional"),
+    sheet: z.string(),
+    r0: z.number().int().min(0),
+    r1: z.number().int().min(0),
+    c0: z.number().int().min(0),
+    c1: z.number().int().min(0),
   }),
   /** Freeze the top `rows` rows and left `cols` columns (0/0 unfreezes). */
   z.object({ kind: z.literal("freeze"), sheet: z.string(), rows: z.number().int().min(0).max(1000), cols: z.number().int().min(0).max(100) }),

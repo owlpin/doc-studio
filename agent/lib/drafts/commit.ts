@@ -124,7 +124,29 @@ export async function writeDraft(opts: {
 }
 
 /** Formatting set in the draft, merged over each cell's existing style. */
+const CF_OPS = { gt: "greaterThan", gte: "greaterThanOrEqual", lt: "lessThan", lte: "lessThanOrEqual", eq: "equal", ne: "notEqual" } as const;
+
+/** Conditional formats added in the draft, as real Excel rules. */
+function applyConditional(ws: Worksheet, fs: SheetState) {
+  for (const f of fs.conditional ?? []) {
+    const ref = `${colLetterOf(f.c0)}${f.r0 + 1}:${colLetterOf(f.c1)}${f.r1 + 1}`;
+    const style: Style = {};
+    if (f.style.fill) style.fill = { type: "pattern", pattern: "solid", bgColor: { argb: `FF${f.style.fill.toUpperCase()}` } };
+    if (f.style.color || f.style.bold) style.font = { ...(f.style.color ? { color: { argb: `FF${f.style.color.toUpperCase()}` } } : {}), ...(f.style.bold ? { bold: true } : {}) };
+    const lit = (v: number | string) => (typeof v === "number" ? String(v) : `"${v.replace(/"/g, '""')}"`);
+    const w = f.when;
+    const rule =
+      w.type === "compare"
+        ? { type: "cellIs", operator: CF_OPS[w.op], formulae: [lit(w.value)], style }
+        : w.type === "between"
+          ? { type: "cellIs", operator: "between", formulae: [lit(w.min), lit(w.max)], style }
+          : { type: "containsText", operator: "containsText", text: w.text, style };
+    ws.addConditionalFormatting({ ref, rules: [{ priority: 1, ...rule } as never] });
+  }
+}
+
 function applyStyles(ws: Worksheet, fs: SheetState) {
+  applyConditional(ws, fs);
   if (fs.freeze) {
     const { rows, cols } = fs.freeze;
     ws.views = rows || cols ? [{ state: "frozen", xSplit: cols, ySplit: rows, topLeftCell: `${colLetterOf(cols)}${rows + 1}` }] : [{ state: "normal" }];
