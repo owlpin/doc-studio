@@ -2,7 +2,17 @@ import { randomBytes } from "node:crypto";
 import { derivedName, type DocMeta, type DocumentStore } from "../document-store";
 import type { Cell, WorkbookGrid } from "../formats/excel/read";
 import { writeDraft } from "./commit";
-import { applyOps, cloneState, diffSheet, initialState, isMinor, reorigin, type DraftState, type SheetDiff } from "./engine";
+import {
+  applyOps,
+  cloneState,
+  composeOrigins,
+  diffSheet,
+  initialState,
+  isMinor,
+  reorigin,
+  type DraftState,
+  type SheetDiff,
+} from "./engine";
 import type { DraftEntry, DraftFile, DraftOp } from "./ops";
 import { DraftStore } from "./store";
 
@@ -32,12 +42,37 @@ const baseIds = new WeakMap<WorkbookGrid, number>();
 let nextBaseId = 1;
 
 /**
+ * Snapshot of the applied state after a prefix of entries (by id). Loading after a change
+ * resumes from the longest matching snapshot instead of replaying the whole history, so an
+ * edit after an expensive transform costs only the edit. Snapshots share unchanged rows.
+ */
+type Checkpoint = { ids: string[]; state: DraftState; heavy: boolean };
+const KEEP_HEAVY = 4;
+const KEEP_LIGHT = 2;
+const KEEP_DOCS = 4;
+const isHeavy = (ops: DraftOp[]) => ops.some((o) => o.kind !== "setCells");
+
+/** Rows touched by cell-only ops (null when an op can move rows or columns). */
+function touchedRows(ops: DraftOp[]): number[] | null {
+  const rows: number[] = [];
+  for (const o of ops) {
+    if (o.kind === "setCells") for (const c of o.cells) rows.push(c.r);
+    else if (o.kind === "clearRange") for (let r = o.r0; r <= o.r1; r++) rows.push(r);
+    else return null;
+  }
+  return rows;
+}
+
+/**
  * Drafts: every document has at most one working copy. Manual edits and agent changes append
  * entries; agent changes wait for review unless they are minor. Saving writes a new version.
  */
 export class DraftService {
   readonly drafts: DraftStore;
   private cache = new Map<string, { base: WorkbookGrid; version: number; value: Materialized }>();
+  private checkpoints = new Map<string, { base: WorkbookGrid; list: Checkpoint[] }>();
+  /** The result of the latest pending agent change, so reading it back doesn't recompute it. */
+  private proposals = new Map<string, { base: WorkbookGrid; key: string; current: DraftState }>();
 
   constructor(
     readonly docs: DocumentStore,
@@ -56,21 +91,74 @@ export class DraftService {
     const hit = this.cache.get(docId);
     if (hit && hit.base === base && hit.version === version) return { ...hit.value, meta, draft: d };
 
-    const initial = initialState(base);
-    const applied = cloneState(initial);
+    const initial = hit && hit.base === base ? hit.value.initial : initialState(base);
     const entries = d?.entries ?? [];
-    for (const e of entries) if (e.status === "applied") applyOps(applied, e.ops);
+    const appliedEntries = entries.filter((e) => e.status === "applied");
+    const applied = this.replay(docId, base, initial, appliedEntries);
     const pending = entries.filter((e) => e.status === "pending");
     const reviewBase = reorigin(applied);
     let current = applied;
     if (pending.length) {
-      current = cloneState(reviewBase);
-      for (const e of pending) applyOps(current, e.ops);
+      const key = entries.map((e) => e.id).join(",");
+      const proposal = this.proposals.get(docId);
+      if (proposal && proposal.base === base && proposal.key === key) current = proposal.current;
+      else {
+        current = cloneState(reviewBase);
+        for (const e of pending) applyOps(current, e.ops);
+      }
+      // Accepting turns these into applied entries: remember the result so that's instant.
+      this.remember(docId, base, [...appliedEntries, ...pending].map((e) => e.id), composeOrigins(current, applied), true);
     }
     const value: Materialized = { meta, path, draft: d, initial, applied, reviewBase, current, pending };
     this.cache.set(docId, { base, version, value });
     if (this.cache.size > 8) this.cache.delete(this.cache.keys().next().value!);
     return value;
+  }
+
+  private checkpointsFor(docId: string, base: WorkbookGrid) {
+    let cps = this.checkpoints.get(docId);
+    if (!cps || cps.base !== base) {
+      cps = { base, list: [] };
+      this.checkpoints.set(docId, cps);
+    }
+    this.checkpoints.delete(docId);
+    this.checkpoints.set(docId, cps); // LRU bump
+    while (this.checkpoints.size > KEEP_DOCS) this.checkpoints.delete(this.checkpoints.keys().next().value!);
+    return cps;
+  }
+
+  private remember(docId: string, base: WorkbookGrid, ids: string[], state: DraftState, heavy: boolean) {
+    const cps = this.checkpointsFor(docId, base);
+    const key = ids.join(",");
+    cps.list = cps.list.filter((c) => c.ids.join(",") !== key);
+    cps.list.push({ ids, state, heavy });
+    for (const kind of [true, false]) {
+      const same = cps.list.filter((c) => c.heavy === kind);
+      const drop = new Set(same.slice(0, Math.max(0, same.length - (kind ? KEEP_HEAVY : KEEP_LIGHT))));
+      cps.list = cps.list.filter((c) => !drop.has(c));
+    }
+  }
+
+  /** Applied state for these entries: resume from the longest matching checkpoint. */
+  private replay(docId: string, base: WorkbookGrid, initial: DraftState, applied: DraftEntry[]): DraftState {
+    if (!applied.length) return initial;
+    const cps = this.checkpointsFor(docId, base);
+    let best: Checkpoint | undefined;
+    for (const cp of cps.list)
+      if (cp.ids.length <= applied.length && (!best || cp.ids.length > best.ids.length) && cp.ids.every((id, i) => id === applied[i]!.id))
+        best = cp;
+    if (best && best.ids.length === applied.length) return best.state;
+    let state = cloneState(best?.state ?? initial);
+    for (let i = best?.ids.length ?? 0; i < applied.length; i++) {
+      const e = applied[i]!;
+      applyOps(state, e.ops);
+      const last = i === applied.length - 1;
+      if (last || isHeavy(e.ops)) {
+        this.remember(docId, base, applied.slice(0, i + 1).map((x) => x.id), state, isHeavy(e.ops));
+        if (!last) state = cloneState(state); // the snapshot must not be mutated by later entries
+      }
+    }
+    return state;
   }
 
   /** Append a change. Throws (and records nothing) if an op doesn't apply. */
@@ -81,9 +169,18 @@ export class DraftService {
       const before = reorigin(m.current);
       const after = cloneState(before);
       const logs = applyOps(after, input.ops);
-      const diffs = after.sheets
-        .filter((s) => input.ops.some((o) => o.sheet === s.name))
-        .map((s) => ({ sheet: s.name, ...diffSheet(before.sheets.find((b) => b.name === s.name), s) }));
+      // Manual edits are always applied, so they need no diff (the preview computes its own).
+      let diffs: EntryResult["diffs"] = [];
+      if (input.author !== "user") {
+        const rows = touchedRows(input.ops);
+        diffs = after.sheets
+          .filter((s) => input.ops.some((o) => o.sheet === s.name))
+          .map((s) => {
+            const b = before.sheets.find((x) => x.name === s.name);
+            const inPlace = rows && b && b.rows.length === s.rows.length && b.colCount === s.colCount;
+            return { sheet: s.name, ...diffSheet(b, s, undefined, inPlace ? rows : undefined) };
+          });
+      }
       const status = input.author === "user" || (m.pending.length === 0 && isMinor(diffs)) ? "applied" : "pending";
       const entry: DraftEntry = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
@@ -95,6 +192,18 @@ export class DraftService {
       };
       draft.entries.push(entry);
       draft.redo = [];
+      if (status === "pending" && !m.pending.length) {
+        // `after` is diffed against reorigin(applied): exactly the shape load() builds for review.
+        const base = this.cache.get(docId)?.base;
+        if (base) this.proposals.set(docId, { base, key: draft.entries.map((e) => e.id).join(","), current: after });
+        while (this.proposals.size > KEEP_DOCS) this.proposals.delete(this.proposals.keys().next().value!);
+      }
+      if (status === "applied" && !m.pending.length) {
+        // The next load (after this write) resumes from here instead of replaying.
+        const base = this.cache.get(docId)?.base;
+        const ids = draft.entries.filter((e) => e.status === "applied").map((e) => e.id);
+        if (base) this.remember(docId, base, ids, composeOrigins(after, m.applied), isHeavy(input.ops));
+      }
       return { entry, logs, diffs, after };
     });
   }

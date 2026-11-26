@@ -7,6 +7,8 @@ const dir = await tmpDir();
 process.env.DOC_STUDIO_WORKSPACE = path.join(dir, "ws");
 
 const { DocumentStore } = await import("../agent/lib/document-store");
+const { DraftService } = await import("../agent/lib/drafts/service");
+const { readWorkbook } = await import("../agent/lib/formats/excel/read");
 const { drafts } = await import("../agent/lib/excel-context");
 const { applyOps, cloneState, diffSheet, initialState, shiftFormula, translateFormula } = await import("../agent/lib/drafts/engine");
 const edit = (await import("../agent/tools/excel_edit")).default as any;
@@ -82,6 +84,32 @@ describe("engine", () => {
     expect(d.removedRowCount).toBe(1);
     expect(d.removedRows[0]!.at).toBe(4);
     expect(wb.sheets[0]!.rows[2]![0]).toBe(" a "); // copy-on-write
+  });
+
+  it("copy-on-write: edits on a clone never leak into the source state", () => {
+    const base = initialState(wb as any);
+    const a = cloneState(base);
+    applyOps(a, [{ kind: "setCells", sheet: "S", cells: [{ r: 2, c: 0, v: "A1", f: "1+1" }] }]);
+    const b = cloneState(a);
+    applyOps(b, [
+      { kind: "setCells", sheet: "S", cells: [{ r: 2, c: 0, v: "B" }, { r: 3, c: 4, v: 9 }] },
+      { kind: "clearRange", sheet: "S", r0: 4, r1: 4, c0: 0, c1: 2 },
+      { kind: "insertCols", sheet: "S", at: 0, count: 1 },
+      { kind: "insertRows", sheet: "S", at: 0, count: 1 },
+    ]);
+    expect(a.sheets[0]!.rows[2]).toEqual(["A1", 1, 2]);
+    expect(a.sheets[0]!.formulas[2]).toEqual({ 0: "1+1", 2: "B3*2" });
+    expect(a.sheets[0]!.rows[4]).toEqual([" a ", 1, 2]);
+    expect(a.sheets[0]!.colCount).toBe(3);
+    expect(base.sheets[0]!.rows[2]).toEqual([" a ", 1, 2]);
+    expect(wb.sheets[0]!.formulas[2]).toEqual({ 2: "B3*2" });
+    expect(b.sheets[0]!.rows[3]).toEqual([null, "B", 1, 2, null, null]);
+    expect(b.sheets[0]!.formulas[4]).toEqual({ 3: "C5*2" });
+    // An untouched row is still shared between states.
+    expect(b.sheets[0]!.rows[1]).not.toBe(a.sheets[0]!.rows[0]);
+    const c = cloneState(a);
+    applyOps(c, [{ kind: "setCells", sheet: "S", cells: [{ r: 0, c: 0, v: "t" }] }]);
+    expect(c.sheets[0]!.rows[3]).toBe(a.sheets[0]!.rows[3]);
   });
 
   it("inserting rows shifts formulas and marks the new row", () => {
@@ -223,4 +251,44 @@ describe("draft service + writer", () => {
     expect((await service.rows(docId, p.sheet, 150_000, 150_001)).rows[0]).toEqual([150_000, 300_000]);
     await service.discard(docId);
   }, 60_000);
+
+  it("incremental loading (checkpoints) matches a full replay", async () => {
+    const docId = await importSales("增量.xlsx");
+    const service = drafts();
+    const sheet = "销售";
+    const snap = (m: any) =>
+      JSON.stringify(
+        [m.applied, m.current].map((st: any) => st.sheets.map((x: any) => [x.rows, x.formulas, x.rowOrigin, x.colOrigin, x.colCount])),
+      );
+    const check = async () => {
+      const fresh = new DraftService(new DocumentStore(), readWorkbook);
+      expect(snap(await service.load(docId))).toBe(snap(await fresh.load(docId)));
+      const [a, b] = [await service.preview(docId, sheet), await fresh.preview(docId, sheet)];
+      expect(JSON.stringify(a.diff)).toBe(JSON.stringify(b.diff));
+    };
+    const user = (cells: any[]) => service.addEntry(docId, { author: "user", label: "e", ops: [{ kind: "setCells", sheet, cells }] });
+
+    await user([{ r: 2, c: 1, v: "甲" }]);
+    await check();
+    await run(transform, { docId, sheet, ops: [{ op: "trim" }, { op: "dedupe" }, { op: "sort", by: [{ column: "销量", desc: true }] }] });
+    await check();
+    await service.accept(docId);
+    await check();
+    await user([{ r: 3, c: 2, v: "乙" }]);
+    await service.addEntry(docId, { author: "user", label: "i", ops: [{ kind: "insertRows", sheet, at: 4, count: 2 }] });
+    await user([{ r: 4, c: 0, v: "新行" }]);
+    await check();
+    await service.undo(docId);
+    await service.undo(docId);
+    await check();
+    await service.redo(docId);
+    await check();
+    await run(edit, { docId, sheet, actions: [{ type: "set", range: "H3", values: 1 }] }); // minor -> applied
+    await check();
+    await run(edit, { docId, sheet, actions: [{ type: "deleteRows", from: 3, count: 1 }] }); // pending
+    await check();
+    await service.reject(docId);
+    await check();
+    await service.discard(docId);
+  });
 });

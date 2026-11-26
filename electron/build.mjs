@@ -14,6 +14,13 @@ const configs = [
     // CJS dependencies (exceljs) call require() for node builtins.
     banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
   },
+  {
+    ...common,
+    entryPoints: ["electron/drafts-worker.ts"],
+    format: "esm",
+    outfile: "dist/electron/drafts-worker.mjs",
+    banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
+  },
   { ...common, entryPoints: ["electron/preload.ts"], format: "cjs", outfile: "dist/electron/preload.cjs" },
 ];
 

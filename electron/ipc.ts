@@ -4,16 +4,15 @@ import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DocumentStore } from "../agent/lib/document-store";
 import { draftOpSchema } from "../agent/lib/drafts/ops";
-import { DraftService } from "../agent/lib/drafts/service";
-import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { IMPORTABLE_EXTENSIONS } from "../agent/lib/formats/registry";
-import { gridToCsv } from "../agent/lib/formats/excel/write";
 import type { DocPreview, ProviderPatch } from "./bridge-types";
+import { DraftsClient } from "./drafts-client";
 import { resetToPreset, saveProvider, settingsView, testProvider } from "./settings";
 
 export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   const { store } = opts;
-  const drafts = new DraftService(store, readWorkbook);
+  // Parsing, replaying and saving spreadsheets is CPU-heavy: it runs in a worker thread.
+  const drafts = new DraftsClient(store.root);
 
   ipcMain.handle("docs:list", () => store.list());
 
@@ -45,26 +44,25 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     const meta = await store.get(docId);
     const file = store.filePath(meta);
     if (meta.format === "report") return { kind: "report", docId, markdown: await readFile(file, "utf8") };
-    return { kind: "excel", docId, ...(await drafts.preview(docId, sheet)) };
+    return { kind: "excel", docId, ...(await drafts.call("preview", docId, sheet)) };
   });
 
   ipcMain.handle("docs:rows", (_e, docId: string, sheet: string, from: number, to: number) =>
-    drafts.rows(docId, String(sheet), Number(from) || 0, Number(to) || 0),
+    drafts.call("rows", docId, String(sheet), Number(from) || 0, Number(to) || 0),
   );
 
   // Drafts: manual edits from the preview (agent tools write the same files from the eve server).
   ipcMain.handle("drafts:apply", async (_e, docId: string, label: string, ops: unknown) => {
     const parsed = draftOpSchema.array().min(1).parse(ops);
-    const { entry } = await drafts.addEntry(docId, { author: "user", label: String(label).slice(0, 80), ops: parsed });
-    return entry.id;
+    return drafts.call("apply", docId, String(label).slice(0, 80), parsed);
   });
-  ipcMain.handle("drafts:undo", (_e, docId: string) => drafts.undo(docId));
-  ipcMain.handle("drafts:redo", (_e, docId: string) => drafts.redo(docId));
-  ipcMain.handle("drafts:accept", (_e, docId: string) => drafts.accept(docId));
-  ipcMain.handle("drafts:reject", (_e, docId: string, entryId?: string) => drafts.reject(docId, entryId));
-  ipcMain.handle("drafts:discard", (_e, docId: string) => drafts.discard(docId));
-  ipcMain.handle("drafts:commit", (_e, docId: string, name?: string) => drafts.commit(docId, name));
-  ipcMain.handle("drafts:summary", () => drafts.drafts.summary());
+  ipcMain.handle("drafts:undo", (_e, docId: string) => drafts.call("undo", docId));
+  ipcMain.handle("drafts:redo", (_e, docId: string) => drafts.call("redo", docId));
+  ipcMain.handle("drafts:accept", (_e, docId: string) => drafts.call("accept", docId));
+  ipcMain.handle("drafts:reject", (_e, docId: string, entryId?: string) => drafts.call("reject", docId, entryId));
+  ipcMain.handle("drafts:discard", (_e, docId: string) => drafts.call("discard", docId));
+  ipcMain.handle("drafts:commit", (_e, docId: string, name?: string) => drafts.call("commit", docId, name));
+  ipcMain.handle("drafts:summary", () => drafts.call("summary"));
 
   ipcMain.handle("docs:saveAs", async (e, docId: string, sheet?: string) => {
     const meta = await store.get(docId);
@@ -82,8 +80,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     const src = store.filePath(meta);
     const wantCsv = path.extname(res.filePath).toLowerCase() === ".csv" && meta.ext !== "csv";
     if (wantCsv) {
-      const grid = findSheet(await readWorkbook(src), sheet);
-      await writeFile(res.filePath, gridToCsv(grid.rows), "utf8");
+      await writeFile(res.filePath, await drafts.call("sheetCsv", docId, sheet), "utf8");
     } else {
       await copyFile(src, res.filePath);
     }
@@ -91,7 +88,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   });
 
   ipcMain.handle("docs:remove", async (_e, docId: string) => {
-    await drafts.discard(docId);
+    await drafts.call("discard", docId);
     await store.remove(docId);
   });
   ipcMain.handle("workspace:reveal", async () => {

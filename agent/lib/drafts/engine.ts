@@ -18,8 +18,13 @@ export type SheetState = SheetGrid & {
 
 export type DraftState = { sheets: SheetState[]; definedNames: WorkbookGrid["definedNames"] };
 
-/** Sheets this module has already copied, so replays may mutate them in place. */
-const owned = new WeakSet<SheetState>();
+/**
+ * Copy-on-write, at two levels: a sheet's arrays are copied (shallowly) the first time a state
+ * mutates it, and each row / formula record is copied the first time it is written. Editing one
+ * cell of a large sheet therefore costs O(rows) pointer copies, not a copy of every cell.
+ * `owned` maps a sheet this module copied to the rows/records it has copied for it.
+ */
+const owned = new WeakMap<SheetState, WeakSet<object>>();
 
 /** Wrap a parsed workbook as a draft starting point (shares arrays until first mutation). */
 export function initialState(wb: WorkbookGrid): DraftState {
@@ -46,21 +51,73 @@ export function reorigin(state: DraftState): DraftState {
   };
 }
 
+/**
+ * `state`'s origins index into `base` (e.g. a reorigin()ed snapshot); return the same content
+ * with origins pointing into whatever `base`'s origins point into.
+ */
+export function composeOrigins(state: DraftState, base: DraftState): DraftState {
+  return {
+    definedNames: state.definedNames,
+    sheets: state.sheets.map((s) => {
+      const b = base.sheets.find((x) => x.name === s.name);
+      if (!b) return { ...s };
+      return {
+        ...s,
+        rowOrigin: s.rowOrigin.map((o) => (o === null ? null : (b.rowOrigin[o] ?? null))),
+        colOrigin: s.colOrigin.map((o) => (o === null ? null : (b.colOrigin[o] ?? null))),
+      };
+    }),
+  };
+}
+
 function own(state: DraftState, i: number): SheetState {
   const s = state.sheets[i]!;
   if (owned.has(s)) return s;
-  const width = s.colCount;
   const copy: SheetState = {
     ...s,
-    rows: s.rows.map((r) => (r.length === width ? [...r] : Array.from({ length: width }, (_, c) => r[c] ?? null))),
-    formulas: s.formulas.map((f) => (f ? { ...f } : undefined)),
+    rows: [...s.rows],
+    formulas: [...s.formulas],
     rowOrigin: [...s.rowOrigin],
     colOrigin: [...s.colOrigin],
     merges: [...s.merges],
   };
-  owned.add(copy);
+  owned.set(copy, new WeakSet());
   state.sheets[i] = copy;
   return copy;
+}
+
+/** Row `r` of an owned sheet, copied (and padded to colCount) before its first write. */
+function rowW(s: SheetState, r: number): Cell[] {
+  const mine = owned.get(s)!;
+  const row = s.rows[r]!;
+  if (mine.has(row)) return row;
+  const copy = row.length >= s.colCount ? [...row] : Array.from({ length: s.colCount }, (_, c) => row[c] ?? null);
+  mine.add(copy);
+  s.rows[r] = copy;
+  return copy;
+}
+
+/** Formula record of row `r`, copied before its first write (created when `create`). */
+function formulasW(s: SheetState, r: number, create: boolean): Record<number, string> | undefined {
+  const mine = owned.get(s)!;
+  while (s.formulas.length <= r) s.formulas.push(undefined);
+  const rec = s.formulas[r];
+  if (!rec) {
+    if (!create) return undefined;
+    const fresh: Record<number, string> = {};
+    mine.add(fresh);
+    return (s.formulas[r] = fresh);
+  }
+  if (mine.has(rec)) return rec;
+  const copy = { ...rec };
+  mine.add(copy);
+  return (s.formulas[r] = copy);
+}
+
+/** Mark freshly built rows/records as owned so later writes don't copy them again. */
+function adopt(s: SheetState, items: Iterable<object | undefined>) {
+  const mine = owned.get(s)!;
+  for (const x of items) if (x) mine.add(x);
 }
 
 function sheetIndex(state: DraftState, name: string): number {
@@ -78,14 +135,19 @@ function recount(s: SheetState) {
 
 function growCols(s: SheetState, width: number) {
   if (width <= s.colCount) return;
-  for (const r of s.rows) while (r.length < width) r.push(null);
-  while (s.colOrigin.length < width) s.colOrigin.push(null);
   s.colCount = width;
+  for (let r = 0; r < s.rows.length; r++) {
+    const row = rowW(s, r);
+    while (row.length < width) row.push(null);
+  }
+  while (s.colOrigin.length < width) s.colOrigin.push(null);
 }
 
 function growRows(s: SheetState, count: number) {
   while (s.rows.length < count) {
-    s.rows.push(new Array<Cell>(s.colCount).fill(null));
+    const row = new Array<Cell>(s.colCount).fill(null);
+    adopt(s, [row]);
+    s.rows.push(row);
     s.rowOrigin.push(null);
   }
 }
@@ -99,10 +161,9 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       for (const cell of op.cells) {
         growCols(s, cell.c + 1);
         growRows(s, cell.r + 1);
-        s.rows[cell.r]![cell.c] = cell.v === "" ? null : cell.v;
-        while (s.formulas.length <= cell.r) s.formulas.push(undefined);
-        if (cell.f) (s.formulas[cell.r] ??= {})[cell.c] = cell.f.replace(/^=/, "");
-        else if (s.formulas[cell.r]) delete s.formulas[cell.r]![cell.c];
+        rowW(s, cell.r)[cell.c] = cell.v === "" ? null : cell.v;
+        if (cell.f) formulasW(s, cell.r, true)![cell.c] = cell.f.replace(/^=/, "");
+        else if (s.formulas[cell.r]?.[cell.c] !== undefined) delete formulasW(s, cell.r, false)![cell.c];
       }
       recount(s);
       return `修改 ${op.cells.length} 个单元格`;
@@ -112,8 +173,13 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       const r1 = Math.min(op.r1, s.rows.length - 1);
       const c1 = Math.min(op.c1, s.colCount - 1);
       for (let r = op.r0; r <= r1; r++) {
-        const row = s.rows[r]!;
-        const f = s.formulas[r];
+        const row0 = s.rows[r]!;
+        const f0 = s.formulas[r];
+        let dirty = false;
+        for (let c = op.c0; c <= c1; c++) if ((row0[c] ?? null) !== null || f0?.[c] !== undefined) dirty = true;
+        if (!dirty) continue;
+        const row = rowW(s, r);
+        const f = f0 ? formulasW(s, r, false) : undefined;
         for (let c = op.c0; c <= c1; c++) {
           if (row[c] !== null || f?.[c] !== undefined) n++;
           row[c] = null;
@@ -129,6 +195,7 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       while (s.formulas.length < at) s.formulas.push(undefined);
       if (op.kind === "insertRows") {
         const blank = Array.from({ length: op.count }, () => new Array<Cell>(s.colCount).fill(null));
+        adopt(s, blank);
         s.rows.splice(at, 0, ...blank);
         s.formulas.splice(at, 0, ...new Array(op.count).fill(undefined));
         s.rowOrigin.splice(at, 0, ...new Array<null>(op.count).fill(null));
@@ -145,14 +212,16 @@ export function applyOp(state: DraftState, op: DraftOp): string {
     case "deleteCols": {
       const at = Math.min(op.at, s.colCount);
       const insert = op.kind === "insertCols";
-      for (const r of s.rows) {
-        if (insert) r.splice(at, 0, ...new Array<Cell>(op.count).fill(null));
-        else r.splice(at, op.count);
+      for (let r = 0; r < s.rows.length; r++) {
+        const row = rowW(s, r);
+        if (insert) row.splice(at, 0, ...new Array<Cell>(op.count).fill(null));
+        else row.splice(at, op.count);
       }
       if (insert) s.colOrigin.splice(at, 0, ...new Array<null>(op.count).fill(null));
       else s.colOrigin.splice(at, op.count);
       s.colCount = insert ? s.colCount + op.count : Math.max(0, s.colCount - Math.min(op.count, s.colCount - at));
       s.formulas = s.formulas.map((f) => (f ? remapKeys(f, at, insert ? op.count : -op.count) : f));
+      adopt(s, s.formulas);
       shiftAllFormulas(state, s.name, "col", at, insert ? op.count : -op.count);
       recount(s);
       return `${insert ? "插入" : "删除"} ${op.count} 列（${colLetter(at)} 列${insert ? "前" : "起"}）`;
@@ -264,6 +333,9 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
   s.colOrigin = colOrigin;
   s.formulas = formulas;
   s.colCount = width2;
+  // Rows/records above the header are shared with the previous state; everything else is new.
+  adopt(s, rows.slice(h));
+  adopt(s, formulas.slice(h));
   recount(s);
   return log.join("；");
 }
@@ -382,11 +454,15 @@ function shiftAllFormulas(state: DraftState, target: string, axis: "row" | "col"
     const touches = (f: string) => inTarget || f.toLowerCase().includes(`${needle}!`) || f.toLowerCase().includes(`${needle}'!`);
     if (!s0.formulas.some((row) => row && Object.values(row).some(touches))) return;
     const s = inTarget ? s0 : own(state, idx);
-    for (const row of s.formulas) {
-      if (!row) continue;
-      for (const k of Object.keys(row)) {
-        const f = row[Number(k)]!;
-        if (touches(f)) row[Number(k)] = shiftFormula(f, target, inTarget, axis, at, delta);
+    for (let r = 0; r < s.formulas.length; r++) {
+      const rec = s.formulas[r];
+      if (!rec) continue;
+      let w: Record<number, string> | undefined;
+      for (const k of Object.keys(rec)) {
+        const f = rec[Number(k)]!;
+        if (!touches(f)) continue;
+        const shifted = shiftFormula(f, target, inTarget, axis, at, delta);
+        if (shifted !== f) (w ??= formulasW(s, r, false)!)[Number(k)] = shifted;
       }
     }
   });
@@ -407,7 +483,13 @@ export type SheetDiff = {
 };
 
 /** Compare `after` with `before`; `after`'s origins must index into `before`. */
-export function diffSheet(before: SheetState | undefined, after: SheetState, caps = { changed: 50_000, removed: 2_000 }): SheetDiff {
+export function diffSheet(
+  before: SheetState | undefined,
+  after: SheetState,
+  caps = { changed: 50_000, removed: 2_000 },
+  /** Only compare these rows: valid when the change kept every row and column in place. */
+  onlyRows?: Iterable<number>,
+): SheetDiff {
   const diff: SheetDiff = {
     changed: [],
     changedCount: 0,
@@ -419,6 +501,26 @@ export function diffSheet(before: SheetState | undefined, after: SheetState, cap
   };
   if (!before) {
     diff.addedRows = after.rows.map((_, i) => i);
+    return diff;
+  }
+  if (onlyRows) {
+    const seen = new Set<number>();
+    for (const r of onlyRows) {
+      if (seen.has(r) || r >= after.rows.length) continue;
+      seen.add(r);
+      const row = after.rows[r]!;
+      const prev = before.rows[r] ?? [];
+      const af = after.formulas[r];
+      const bf = before.formulas[r];
+      for (let c = 0; c < row.length; c++) {
+        const old = prev[c] ?? null;
+        if (old !== (row[c] ?? null) || Boolean(af?.[c]) !== Boolean(bf?.[c])) {
+          if (diff.changed.length < caps.changed) diff.changed.push([r, c, old]);
+          diff.changedCount++;
+        }
+      }
+    }
+    diff.changed.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     return diff;
   }
   after.colOrigin.forEach((o, c) => o === null && diff.addedCols.push(c));
