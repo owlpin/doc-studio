@@ -4,9 +4,10 @@ import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../a
 import type { RecipeInfo } from "../agent/lib/drafts/recipes";
 import type { Cell } from "../agent/lib/formats/excel/read";
 import type { WordDiff } from "../agent/lib/drafts/word-engine";
+import type { EditUnit, WordOp } from "../agent/lib/drafts/word-ops";
 import type { Block as WordBlock } from "../agent/lib/formats/word/model";
 
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock, WordDiff };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock, WordDiff, EditUnit, WordOp };
 
 export type DraftInfo = {
   /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
@@ -120,7 +121,8 @@ export type DocStudioBridge = {
     save(docId: string, name: string): Promise<{ name: string; steps: number; skipped: number }>;
   };
   drafts: {
-    apply(docId: string, label: string, ops: DraftOp[]): Promise<string>;
+    /** A manual edit: spreadsheet ops for Excel, Word ops for Word documents. */
+    apply(docId: string, label: string, ops: DraftOp[] | WordOp[]): Promise<string>;
     undo(docId: string): Promise<void>;
     redo(docId: string): Promise<void>;
     accept(docId: string): Promise<void>;

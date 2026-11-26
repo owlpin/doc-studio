@@ -19,6 +19,13 @@ export const marksSchema = z
   })
   .partial();
 
+/** A piece of a manually edited paragraph: text with bold/italic, or an object kept by its placeholder. */
+export const editUnitSchema = z.union([
+  z.object({ t: z.string(), b: z.boolean().optional(), i: z.boolean().optional() }),
+  z.object({ inline: z.string() }),
+]);
+export type EditUnit = z.infer<typeof editUnitSchema>;
+
 const anchor = { after: z.string().optional(), before: z.string().optional() };
 
 export const wordOpSchema = z.discriminatedUnion("kind", [
@@ -56,6 +63,18 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("addRows"), id: z.string(), at: z.number().int().min(0), rows: z.array(z.array(z.string())).min(1), prefix: z.string() }),
   z.object({ kind: z.literal("deleteRows"), id: z.string(), rows: z.array(z.number().int().min(0)).min(1) }),
+  /**
+   * A manual edit from the preview (not offered to the agent): the new content of a paragraph,
+   * or of a table cell, as one list of units per resulting paragraph. Extra paragraphs (the
+   * user pressed Enter) get ids `prefix + k`.
+   */
+  z.object({
+    kind: z.literal("edit"),
+    id: z.string(),
+    cell: z.object({ r: z.number().int().min(0), c: z.number().int().min(0) }).optional(),
+    paras: z.array(z.array(editUnitSchema)).min(1),
+    prefix: z.string(),
+  }),
 ]);
 
 export type WordOp = z.infer<typeof wordOpSchema>;
@@ -70,6 +89,8 @@ export function opTargets(op: WordOp): string[] {
       return [op.id];
     case "insert":
       return [`${op.prefix}*`];
+    case "edit":
+      return [op.id, `${op.prefix}*`];
     default:
       return op.ids;
   }

@@ -34,7 +34,17 @@ export type DocxPreviewProps = {
   header?: ReactNode;
   /** Text the user selected: the blocks it spans and the text itself. */
   onSelect?: (sel: { from: string; to: string; text: string } | null) => void;
+  /** Double-click on a block (and the table cell, if any), with the pointer position. */
+  onEditBlock?: (id: string, cell: { r: number; c: number } | undefined, at: { x: number; y: number }) => void;
+  /** Replaces the content of one table cell (e.g. an editor). */
+  cellContent?: CellContent;
 };
+
+export type CellContent = (tableId: string, r: number, c: number) => ReactNode | undefined;
+
+/** Marks the in-place editor, so its selections and clicks aren't treated as the preview's. */
+export const EDITOR_ATTR = "data-word-editor";
+const inEditor = (node: Node | null | undefined) => !!(node instanceof Element ? node : node?.parentElement)?.closest(`[${EDITOR_ATTR}]`);
 
 function blockIdOf(node: Node | null): string | undefined {
   const el = node instanceof Element ? node : node?.parentElement;
@@ -42,11 +52,12 @@ function blockIdOf(node: Node | null): string | undefined {
 }
 
 /** A read-only, Word-like rendering of the block model. */
-export default function DocxPreview({ blocks, images, decorate, header, onSelect }: DocxPreviewProps) {
+export default function DocxPreview({ blocks, images, decorate, header, onSelect, onEditBlock, cellContent }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
   const report = () => {
     if (!onSelect) return;
     const sel = window.getSelection();
+    if (inEditor(sel?.anchorNode)) return;
     const text = sel?.toString().trim() ?? "";
     const a = blockIdOf(sel?.anchorNode ?? null);
     const b = blockIdOf(sel?.focusNode ?? null);
@@ -62,12 +73,21 @@ export default function DocxPreview({ blocks, images, decorate, header, onSelect
         data-word-doc
         onMouseUp={report}
         onKeyUp={report}
+        onDoubleClick={(e) => {
+          const target = e.target as Element;
+          if (!onEditBlock || inEditor(target)) return;
+          const id = blockIdOf(target);
+          if (!id) return;
+          const td = target.closest("td[data-r]");
+          const cell = td ? { r: Number(td.getAttribute("data-r")), c: Number(td.getAttribute("data-c")) } : undefined;
+          onEditBlock(id, cell, { x: e.clientX, y: e.clientY });
+        }}
       >
         {header}
         {blocks.length === 0 && <p className="text-muted-foreground">（空文档）</p>}
         {blocks.map((b) => {
           if (b.type === "opaque" && b.hidden) return null;
-          const body = <BlockView block={b} images={images} numbers={numbers} />;
+          const body = <BlockView block={b} images={images} numbers={numbers} cellContent={cellContent} />;
           const d = decorate?.(b, body);
           return (
             <Fragment key={b.id}>
@@ -84,8 +104,18 @@ export default function DocxPreview({ blocks, images, decorate, header, onSelect
   );
 }
 
-export function BlockView({ block: b, images, numbers }: { block: WordBlock; images: Record<string, string>; numbers?: Map<string, string> }) {
-  if (b.type === "table") return <TableView table={b} images={images} />;
+export function BlockView({
+  block: b,
+  images,
+  numbers,
+  cellContent,
+}: {
+  block: WordBlock;
+  images: Record<string, string>;
+  numbers?: Map<string, string>;
+  cellContent?: CellContent;
+}) {
+  if (b.type === "table") return <TableView table={b} images={images} cellContent={cellContent} />;
   if (b.type === "opaque")
     return (
       <div className="my-2 rounded border border-dashed px-3 py-2 text-sm text-muted-foreground">
@@ -110,16 +140,23 @@ export function ParaView({
 }) {
   const empty = p.runs.length === 0;
   const body = children ?? (empty ? <br /> : p.runs.map((r, i) => <RunView key={i} run={r} images={images} />));
-  const cls = cn(ROLE_CLASS[p.role], p.align && ALIGN[p.align], "whitespace-pre-wrap break-words");
+  const cls = paraClass(p);
   if (p.list)
     return (
-      <div className={cn(cls, "flex gap-2")} style={{ paddingLeft: `${p.list.level * 1.5 + 0.25}rem` }}>
+      <div className={cn(cls, "flex gap-2")} style={listIndent(p)}>
         <span className="shrink-0 text-muted-foreground tabular-nums select-none">{marker}</span>
         <span className="min-w-0 flex-1">{body}</span>
       </div>
     );
   return <div className={cls}>{body}</div>;
 }
+
+/** Classes of a paragraph's rendering: its role (heading, quote…), alignment and wrapping. */
+export function paraClass(p: Pick<Para, "role" | "align">): string {
+  return cn(ROLE_CLASS[p.role], p.align && ALIGN[p.align], "whitespace-pre-wrap break-words");
+}
+
+export const listIndent = (p: Para): CSSProperties => ({ paddingLeft: `${(p.list?.level ?? 0) * 1.5 + 0.25}rem` });
 
 export function markStyle(m: Marks): CSSProperties {
   const deco = [m.underline && "underline", m.strike && "line-through"].filter(Boolean).join(" ");
@@ -139,7 +176,7 @@ export function RunView({ run, images }: { run: Run; images: Record<string, stri
   return <span style={markStyle(run.m)}>{run.t}</span>;
 }
 
-function InlineView({ run, images }: { run: InlineRun; images: Record<string, string> }) {
+export function InlineView({ run, images }: { run: InlineRun; images: Record<string, string> }) {
   switch (run.kind) {
     case "image": {
       const src = run.img ? images[run.img] : undefined;
@@ -174,7 +211,7 @@ function InlineView({ run, images }: { run: InlineRun; images: Record<string, st
   }
 }
 
-function TableView({ table, images }: { table: TableBlock; images: Record<string, string> }) {
+function TableView({ table, images, cellContent }: { table: TableBlock; images: Record<string, string>; cellContent?: CellContent }) {
   return (
     <div className="my-3 overflow-x-auto">
       <table className="w-full border-collapse text-sm leading-6">
@@ -182,10 +219,8 @@ function TableView({ table, images }: { table: TableBlock; images: Record<string
           {table.rows.map((r, ri) => (
             <tr key={ri}>
               {r.cells.map((c, ci) => (
-                <td key={ci} className="border border-border px-2 py-1 align-top">
-                  {c.paras.map((p) => (
-                    <ParaView key={p.id} para={p} images={images} />
-                  ))}
+                <td key={ci} data-r={ri} data-c={ci} className="border border-border px-2 py-1 align-top">
+                  {cellContent?.(table.id, ri, ci) ?? c.paras.map((p) => <ParaView key={p.id} para={p} images={images} />)}
                 </td>
               ))}
             </tr>

@@ -3,7 +3,6 @@ import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DocumentStore } from "../agent/lib/document-store";
-import { draftOpSchema } from "../agent/lib/drafts/ops";
 import { IMPORT_FILTERS } from "../agent/lib/formats/registry";
 import type { DocPreview, ProviderPatch } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
@@ -53,10 +52,9 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   );
 
   // Drafts: manual edits from the preview (agent tools write the same files from the eve server).
-  ipcMain.handle("drafts:apply", async (_e, docId: string, label: string, ops: unknown) => {
-    const parsed = draftOpSchema.array().min(1).parse(ops);
-    return drafts.call("apply", docId, String(label).slice(0, 80), parsed);
-  });
+  ipcMain.handle("drafts:apply", (_e, docId: string, label: string, ops: unknown) =>
+    drafts.call("apply", docId, String(label).slice(0, 80), ops),
+  );
   ipcMain.handle("drafts:undo", (_e, docId: string) => drafts.call("undo", docId));
   ipcMain.handle("drafts:redo", (_e, docId: string) => drafts.call("redo", docId));
   ipcMain.handle("drafts:accept", (_e, docId: string) => drafts.call("accept", docId));

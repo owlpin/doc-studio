@@ -32,6 +32,7 @@ const editSchema = z.discriminatedUnion("action", [
     action: z.literal("insert"),
     markdown: z
       .string()
+      .min(1)
       .describe("新内容，每行一个段落：# 标题1 … ###### 标题6、> 引用、- 项目符号、1. 编号、两个空格缩进一级、| 表格 |、**粗体**、*斜体*"),
     ...anchor,
   }),

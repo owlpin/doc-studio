@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { bridge, type DocMeta, type DocPreview, type DraftOp } from "@/lib/bridge";
+import { bridge, type DocMeta, type DocPreview, type DraftOp, type WordOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { docIcon } from "../docs/docIcon";
 import { colLetter } from "./rangeLabel";
@@ -107,6 +107,20 @@ export function PreviewPanel({
 
   const applyOps = useCallback(
     (ops: DraftOp[], label: string) => doc && bridge && void mutate(() => bridge!.drafts.apply(doc.id, label, ops)),
+    [doc, mutate],
+  );
+
+  /** A manual Word edit; resolves true when applied (the editor then closes). */
+  const applyWord = useCallback(
+    async (ops: WordOp[], label: string) => {
+      if (!doc || !bridge) return false;
+      let ok = false;
+      await mutate(async () => {
+        await bridge!.drafts.apply(doc.id, label, ops);
+        ok = true;
+      });
+      return ok;
+    },
     [doc, mutate],
   );
 
@@ -290,6 +304,8 @@ export function PreviewPanel({
             busy={busy}
             onRejectBlock={(id) => rejectChange(undefined, id)}
             onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
+            editable={Boolean(bridge && mode !== "review")}
+            onApply={applyWord}
           />
         </Suspense>
       ) : excel ? (

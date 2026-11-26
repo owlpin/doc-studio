@@ -75,6 +75,7 @@ export class WordDraftService {
   async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[] }): Promise<WordEntryResult> {
     return this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
+      if (input.author === "user" && m.pending.length) throw new Error("请先接受或拒绝 AI 提议的修改");
       const before = m.current;
       const after = [...before];
       const logs = applyWordOps(after, input.ops);
