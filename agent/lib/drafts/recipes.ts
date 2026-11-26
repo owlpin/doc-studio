@@ -29,8 +29,11 @@ export type RecipeStep =
   | { kind: "transform"; sheet: string; ops: Extract<DraftOp, { kind: "transform" }>["ops"] }
   | { kind: "sortRows"; sheet: string; column: string; col: number; desc: boolean }
   | RangedStep
-  /** rows: frozen rows counted from the header row (1 = through the header). */
-  | Extract<DraftOp, { kind: "freeze" }>;
+  /**
+   * fromHeader: frozen rows relative to the header row (1 = through the header, 0 = only the rows
+   * above it); null = no frozen rows. Recipes saved before this field stored that in `rows`.
+   */
+  | (Extract<DraftOp, { kind: "freeze" }> & { fromHeader?: number | null });
 
 export type Recipe = {
   id: string;
@@ -79,7 +82,13 @@ export function describeStep(s: RecipeStep): string {
     case "clearValidation":
       return "清除规则";
     case "freeze":
-      return s.rows ? `冻结到表头${s.rows > 1 ? `下 ${s.rows - 1} 行` : ""}${s.cols ? `、前 ${s.cols} 列` : ""}` : `冻结前 ${s.cols} 列`;
+    {
+      const rel = s.fromHeader === undefined ? (s.rows ? s.rows : null) : s.fromHeader;
+      const cols = s.cols ? `前 ${s.cols} 列` : "";
+      if (rel === null) return cols ? `冻结${cols}` : "取消冻结";
+      const rows = rel <= 0 ? "冻结表头上方的行" : rel === 1 ? "冻结到表头" : `冻结到表头下 ${rel - 1} 行`;
+      return cols ? `${rows}、${cols}` : rows;
+    }
   }
 }
 
@@ -181,7 +190,7 @@ export async function recipeFromDraft(service: DraftService, docId: string): Pro
         const h = detectHeaderRow(sheet);
         if (op.kind === "transform") steps.push({ kind: "transform", sheet: op.sheet, ops: op.ops });
         else if (op.kind === "sortRows") steps.push({ kind: "sortRows", sheet: op.sheet, column: headerName(sheet, op.col), col: op.col, desc: op.desc });
-        else if (op.kind === "freeze") steps.push({ ...op, rows: op.rows ? op.rows - h : 0 });
+        else if (op.kind === "freeze") steps.push({ ...op, fromHeader: op.rows ? op.rows - h : null });
         else {
           const x = op as RangedStep;
           steps.push({
@@ -206,6 +215,7 @@ export async function recipeFromDraft(service: DraftService, docId: string): Pro
 export function recipeOps(recipe: Recipe, state: DraftState, sheet?: string): { ops: DraftOp[]; notes: string[] } {
   const names = [...new Set(recipe.steps.map((s) => s.sheet))];
   const fallback = sheet ?? state.sheets.find((s) => !s.hidden)?.name ?? state.sheets[0]?.name;
+  if (sheet !== undefined && !state.sheets.some((s) => s.name === sheet)) throw new Error(`这个文档里没有名为「${sheet}」的工作表`);
   const mapSheet = (n: string) => {
     if (sheet && names.length === 1) return sheet;
     if (state.sheets.some((s) => s.name === n)) return n;
@@ -231,7 +241,12 @@ export function recipeOps(recipe: Recipe, state: DraftState, sheet?: string): { 
       op = { kind: "sortRows", sheet: target, col, desc: step.desc };
     } else if (step.kind === "freeze") {
       const h = detectHeaderRow(s);
-      op = { ...step, sheet: target, rows: step.rows ? Math.max(0, step.rows + h) : 0 };
+      const { fromHeader, ...freeze } = step;
+      const rows =
+        fromHeader === undefined
+          ? step.rows ? Math.max(0, step.rows + h) : 0 // older recipes
+          : fromHeader === null ? 0 : Math.max(1, fromHeader + h);
+      op = { ...freeze, sheet: target, rows };
     } else {
       const h = detectHeaderRow(s);
       const { columns, ...rest } = step;

@@ -811,6 +811,16 @@ describe("draft service + writer", () => {
     const fmtRows = p.styles.filter(([, c, st]) => c === 2 && st.numFmt).map(([r]) => r);
     expect([Math.min(...fmtRows), Math.max(...fmtRows)]).toEqual([2, 5]);
     expect(p.freeze).toEqual({ rows: 2, cols: 0 }); // through the header
+    // A sheet name that doesn't exist gets a clear error.
+    await expect(run(recipeApply, { docId: feb, recipe: "月度清洗", sheet: "不存在" })).rejects.toThrow(/没有名为「不存在」/);
+    // Freezing only the title rows above the header survives the round trip.
+    const title = await make("标题冻结.xlsx", "T", [["标题"], ["名", "值"], ["a", 1]]);
+    await service.addEntry(title, { author: "user", label: "f", ops: [{ kind: "freeze", sheet: "T", rows: 1, cols: 0 }] });
+    expect((await run(recipeSave, { docId: title, name: "冻结标题" })).steps).toEqual(["冻结表头上方的行"]);
+    const other = await make("另一张.xlsx", "T", [["标题"], ["名", "值"], ["b", 2]]);
+    await run(recipeApply, { docId: other, recipe: "冻结标题" });
+    await service.accept(other);
+    expect((await service.preview(other, "T")).freeze).toEqual({ rows: 1, cols: 0 });
     // Columns found by name even when reordered.
     const mar = await make("三月.xlsx", "三月", [["金额", "客户", "区域"], [1, "a", "x"], [2, "b", "y"]]);
     await run(recipeApply, { docId: mar, recipe: "月度清洗" });
