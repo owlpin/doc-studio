@@ -123,7 +123,6 @@ export async function writeDraft(opts: {
   return warnings;
 }
 
-/** Formatting set in the draft, merged over each cell's existing style. */
 const CF_OPS = { gt: "greaterThan", gte: "greaterThanOrEqual", lt: "lessThan", lte: "lessThanOrEqual", eq: "equal", ne: "notEqual" } as const;
 
 /** Conditional formats added in the draft, as real Excel rules. */
@@ -140,7 +139,12 @@ function applyConditional(ws: Worksheet, fs: SheetState) {
         ? { type: "cellIs", operator: CF_OPS[w.op], formulae: [lit(w.value)], style }
         : w.type === "between"
           ? { type: "cellIs", operator: "between", formulae: [lit(w.min), lit(w.max)], style }
-          : { type: "containsText", operator: "containsText", text: w.text, style };
+          : // ExcelJS builds containsText's SEARCH("text") without escaping quotes: write the expression ourselves.
+            {
+              type: "expression",
+              formulae: [`NOT(ISERROR(SEARCH("${w.text.replace(/"/g, '""')}",${colLetterOf(f.c0)}${f.r0 + 1})))`],
+              style,
+            };
     ws.addConditionalFormatting({ ref, rules: [{ priority: 1, ...rule } as never] });
   }
 }

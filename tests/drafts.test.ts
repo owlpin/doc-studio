@@ -493,6 +493,12 @@ describe("draft service + writer", () => {
     expect(cf).toHaveLength(1);
     expect(cf[0]!.ref).toBe("E4:E8");
     expect(cf[0]!.rules[0]).toMatchObject({ type: "cellIs", operator: "greaterThan", formulae: ["25"] });
+
+    // Text with quotes stays a valid formula.
+    const id2 = await importSales("引号.xlsx");
+    await service.addEntry(id2, { author: "user", label: "c", ops: [{ kind: "addConditional", sheet: "销售", r0: 2, r1: 6, c0: 1, c1: 1, rule: { when: { type: "contains", text: '他说"好"' }, style: { bold: true } } }] });
+    const ws2 = (await openSaved((await service.commit(id2)).meta.id)).getWorksheet("销售")!;
+    expect(((ws2 as any).conditionalFormattings[0].rules[0] as any).formulae).toEqual(['NOT(ISERROR(SEARCH("他说""好""",B3)))']);
   });
 
   it("agent tools: excel_format applies directly, excel_sheets waits for review, excel_edit sorts", async () => {
