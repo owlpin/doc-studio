@@ -26,6 +26,8 @@ export type DocPreview =
       /** Content version: rows fetched under a different rev are stale. */
       rev: string;
       colCount: number;
+      /** Frozen panes set in the draft (null: as in the file). */
+      freeze: { rows: number; cols: number } | null;
       /** [row, col, formula without "="] for the rows included. */
       formulas: [number, number, string][];
       /** [row, col, formatting override] for the rows included. */

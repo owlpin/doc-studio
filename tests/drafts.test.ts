@@ -440,4 +440,14 @@ describe("draft service + writer", () => {
     expect(out.styles[1]).toEqual({ 0: { bold: true }, 1: { bold: true } });
     expect(out.styles[2]).toBeUndefined();
   });
+
+  it("freeze panes are saved (and can be removed)", async () => {
+    const service = drafts();
+    const docId = await importSales("冻结.xlsx");
+    await service.addEntry(docId, { author: "user", label: "f", ops: [{ kind: "freeze", sheet: "销售", rows: 2, cols: 1 }] });
+    expect((await service.preview(docId, "销售")).freeze).toEqual({ rows: 2, cols: 1 });
+    const ws = (await openSaved((await service.commit(docId)).meta.id)).getWorksheet("销售")!;
+    expect(ws.views[0]).toMatchObject({ state: "frozen", xSplit: 1, ySplit: 2 });
+    expect(ws.getCell("A1").isMerged).toBe(true);
+  });
 });

@@ -20,6 +20,8 @@ export type SheetState = SheetGrid & {
   sheetOrigin: string | null;
   /** For a duplicated sheet: the starting-state sheet it was copied from (rows/cols index into it). */
   copiedFrom?: string | null;
+  /** Frozen panes set in the draft (undefined: whatever the file has). */
+  freeze?: { rows: number; cols: number };
 };
 
 /** The sheet of `before` that `s` descends from (by identity, not by its current name). */
@@ -301,6 +303,9 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       }
       return `设置 ${(op.r1 - op.r0 + 1) * (op.c1 - op.c0 + 1)} 个单元格的格式`;
     }
+    case "freeze":
+      s.freeze = { rows: op.rows, cols: op.cols };
+      return op.rows || op.cols ? `冻结前 ${op.rows} 行、前 ${op.cols} 列` : "取消冻结";
     case "transform":
       return applyTransformOp(s, op.headerRow, op.ops);
     case "sortRows":

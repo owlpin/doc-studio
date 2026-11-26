@@ -125,6 +125,10 @@ export async function writeDraft(opts: {
 
 /** Formatting set in the draft, merged over each cell's existing style. */
 function applyStyles(ws: Worksheet, fs: SheetState) {
+  if (fs.freeze) {
+    const { rows, cols } = fs.freeze;
+    ws.views = rows || cols ? [{ state: "frozen", xSplit: cols, ySplit: rows, topLeftCell: `${colLetterOf(cols)}${rows + 1}` }] : [{ state: "normal" }];
+  }
   fs.styles.forEach((rec, r) => {
     if (!rec) return;
     for (const [k, st] of Object.entries(rec)) {
@@ -277,6 +281,17 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
   const cf = (ws as unknown as { conditionalFormattings?: unknown[] }).conditionalFormattings;
   if (cf?.length) warnings.push(`工作表「${fs.name}」的条件格式按原区域保留，行列变化后请在 Excel 中核对范围`);
   return warnings;
+}
+
+function colLetterOf(i: number) {
+  let n = i + 1;
+  let out = "";
+  while (n > 0) {
+    const m = (n - 1) % 26;
+    out = String.fromCharCode(65 + m) + out;
+    n = Math.floor((n - 1) / 26);
+  }
+  return out;
 }
 
 function parseAddr(a: string): { r: number; c: number } {

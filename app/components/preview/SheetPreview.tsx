@@ -13,7 +13,7 @@ import {
   type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, RemoveFormatting } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, RemoveFormatting, Snowflake } from "lucide-react";
 import { bridge, type Cell, type CellStyle, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
 import { cn } from "@/lib/utils";
@@ -23,7 +23,8 @@ export type StructureOp =
   | { kind: "insertRows" | "deleteRows" | "insertCols" | "deleteCols"; at: number; count: number }
   | { kind: "clearRange"; r0: number; r1: number; c0: number; c1: number }
   | { kind: "sortRows"; col: number; desc: boolean }
-  | { kind: "format"; r0: number; r1: number; c0: number; c1: number; style: CellStyle };
+  | { kind: "format"; r0: number; r1: number; c0: number; c1: number; style: CellStyle }
+  | { kind: "freeze"; rows: number; cols: number };
 /** 0-based, inclusive, in sheet coordinates. */
 export type SheetSelection = { r0: number; c0: number; r1: number; c1: number };
 
@@ -38,6 +39,8 @@ type Props = {
   initialStyles: [number, number, CellStyle][];
   rowCount: number;
   colCount: number;
+  /** Frozen panes set in the draft. */
+  freeze?: { rows: number; cols: number } | null;
   diff: SheetDiff | null;
   mode: "clean" | "draft" | "review";
   editable: boolean;
@@ -278,6 +281,7 @@ export default function SheetPreview({
   initialStyles,
   rowCount,
   colCount,
+  freeze,
   diff,
   mode,
   editable,
@@ -613,9 +617,40 @@ export default function SheetPreview({
     [editable, applyFormat, activeStyle],
   );
 
+  const frozenRows = Math.min(freeze?.rows ?? 0, rowCount);
+  const frozenCols = Math.min(freeze?.cols ?? 0, dataCols);
+  const setFreeze = useCallback(
+    (rows: number, cols: number) => {
+      onStructure({ kind: "freeze", rows, cols }, rows || cols ? `冻结窗格（${rows} 行 ${cols} 列）` : "取消冻结");
+    },
+    [onStructure],
+  );
+
+  // Glide can freeze columns but not leading rows: frozen rows are drawn as an overlay under the
+  // column header once the grid scrolls, following horizontal scrolling.
+  const gridBox = useRef<HTMLDivElement>(null);
+  const [scroll, setScroll] = useState({ left: 0, top: 0 });
+  useEffect(() => {
+    const el = gridBox.current?.querySelector<HTMLElement>(".dvn-scroller");
+    if (!el || !frozenRows) return;
+    const on = () => setScroll({ left: el.scrollLeft, top: el.scrollTop });
+    on();
+    el.addEventListener("scroll", on, { passive: true });
+    return () => el.removeEventListener("scroll", on);
+  }, [frozenRows, displayRows]);
+
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {editable && <FormatBar style={activeStyle} disabled={!selection} onApply={applyFormat} />}
+      {editable && (
+        <FormatBar
+          style={activeStyle}
+          disabled={!selection}
+          onApply={applyFormat}
+          freezeAt={activeInfo?.cell ? { label: activeInfo.address, rows: activeInfo.cell.r, cols: activeInfo.cell.c } : undefined}
+          frozen={Boolean(frozenRows || frozenCols)}
+          onFreeze={setFreeze}
+        />
+      )}
       <FormulaBar
         address={activeInfo?.address ?? ""}
         raw={activeInfo?.raw ?? ""}
@@ -624,6 +659,7 @@ export default function SheetPreview({
         onCommit={commitFormulaBar}
       />
       <div
+        ref={gridBox}
         className="relative min-h-0 flex-1"
         onContextMenu={(e) => {
           if (editable) e.preventDefault();
@@ -635,7 +671,7 @@ export default function SheetPreview({
           getCellContent={getCellContent}
           onVisibleRegionChanged={(r) => setVisible((v) => (v.y === r.y && v.height === r.height ? v : { y: r.y, height: r.height }))}
           rowMarkers="none"
-          freezeColumns={1}
+          freezeColumns={1 + frozenCols}
           smoothScrollX
           smoothScrollY
           getCellsForSelection={getCellsForSelection}
@@ -662,6 +698,22 @@ export default function SheetPreview({
           width="100%"
           height="100%"
         />
+        {frozenRows > 0 && scroll.top > 0 && (
+          <FrozenRows
+            count={frozenRows}
+            columns={columns}
+            fixedCols={1 + frozenCols}
+            scrollLeft={scroll.left}
+            render={(row, col) => getCellContent([col, row])}
+            onPick={(col, row) =>
+              setGridSelection({
+                columns: CompactSelection.empty(),
+                rows: CompactSelection.empty(),
+                current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] },
+              })
+            }
+          />
+        )}
         {menu && (
           <div
             className="fixed z-50 min-w-40 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
@@ -800,8 +852,23 @@ const NUM_FORMATS: [string, string | null][] = [
 ];
 
 /** Formatting toolbar acting on the current selection. */
-function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: boolean; onApply: (s: CellStyle, what: string) => void }) {
-  const [open, setOpen] = useState<"color" | "fill" | null>(null);
+function FormatBar({
+  style,
+  disabled,
+  onApply,
+  freezeAt,
+  frozen,
+  onFreeze,
+}: {
+  style?: CellStyle;
+  disabled: boolean;
+  onApply: (s: CellStyle, what: string) => void;
+  /** Active cell: "freeze panes here" freezes the rows above and columns left of it. */
+  freezeAt?: { label: string; rows: number; cols: number };
+  frozen: boolean;
+  onFreeze: (rows: number, cols: number) => void;
+}) {
+  const [open, setOpen] = useState<"color" | "fill" | "freeze" | null>(null);
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(null);
@@ -901,6 +968,107 @@ function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: 
       <button type="button" title="清除格式" disabled={disabled} className={btn(false)} onClick={() => onApply({ clear: true }, "清除格式")}>
         <RemoveFormatting />
       </button>
+      <span className="mx-1 h-4 w-px bg-border" />
+      <div className="relative">
+        <button type="button" title="冻结窗格" className={btn(frozen)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "freeze" ? null : "freeze")}>
+          <Snowflake />
+        </button>
+        {open === "freeze" && (
+          <div className="absolute top-7 right-0 z-50 min-w-44 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md" onPointerDown={(e) => e.stopPropagation()}>
+            {(
+              [
+                ["冻结首行", 1, 0],
+                ["冻结首列", 0, 1],
+                ...(freezeAt && (freezeAt.rows || freezeAt.cols) ? [[`冻结至 ${freezeAt.label} 左上方`, freezeAt.rows, freezeAt.cols] as const] : []),
+                ...(frozen ? [["取消冻结", 0, 0] as const] : []),
+              ] as const
+            ).map(([label, r, c]) => (
+              <button
+                key={label}
+                type="button"
+                className="flex w-full rounded-sm px-2 py-1.5 text-left hover:bg-accent"
+                onClick={() => {
+                  setOpen(null);
+                  onFreeze(r, c);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Frozen top rows, drawn over the scrolled grid just below the column header. */
+function FrozenRows({
+  count,
+  columns,
+  fixedCols,
+  scrollLeft,
+  render,
+  onPick,
+}: {
+  count: number;
+  columns: GridColumn[];
+  fixedCols: number;
+  scrollLeft: number;
+  render: (row: number, col: number) => GridCell;
+  onPick: (col: number, row: number) => void;
+}) {
+  const ROW_H = 34;
+  const HEADER_H = 36;
+  const widths = columns.map((c) => ("width" in c ? c.width : 120));
+  const lefts: number[] = [];
+  widths.reduce((x, w, i) => ((lefts[i] = x), x + w), 0);
+  const fixedWidth = lefts[fixedCols] ?? 0;
+  const cellBox = (row: number, col: number) => {
+    const cell = render(row, col);
+    const theme = (cell as { themeOverride?: Partial<Theme> }).themeOverride ?? {};
+    const text = cell.kind === GridCellKind.Text ? cell.displayData : "";
+    const fixed = col < fixedCols;
+    return (
+      <div
+        key={`${row}:${col}`}
+        className={cn(
+          "absolute flex items-center truncate border-r border-b border-border/60 px-2 text-[13px]",
+          col === 0 ? "justify-center text-[11px] text-muted-foreground" : "cursor-cell",
+          fixed ? "z-10" : "",
+        )}
+        style={{
+          top: row * ROW_H,
+          height: ROW_H,
+          left: fixed ? lefts[col] : lefts[col]! - scrollLeft,
+          width: widths[col],
+          background: theme.bgCell ?? "var(--background)",
+          color: theme.textDark,
+          font: theme.baseFontStyle ? `${theme.baseFontStyle} ${FONT}` : undefined,
+          justifyContent: cell.contentAlign === "right" ? "flex-end" : cell.contentAlign === "center" ? "center" : undefined,
+        }}
+        onPointerDown={(e) => {
+          e.preventDefault();
+          if (col > 0) onPick(col, row);
+        }}
+      >
+        {text}
+      </div>
+    );
+  };
+  return (
+    <div
+      className="pointer-events-auto absolute right-3 left-0 overflow-hidden shadow-[0_2px_4px_rgba(0,0,0,0.08)]"
+      style={{ top: HEADER_H, height: count * ROW_H }}
+    >
+      {Array.from({ length: count }, (_, row) =>
+        columns.map((_, col) => {
+          const left = col < fixedCols ? lefts[col]! : lefts[col]! - scrollLeft;
+          // Skip scrolled columns hidden behind the fixed ones or far off-screen.
+          if (col >= fixedCols && (left + widths[col]! <= fixedWidth || left > 4000)) return null;
+          return cellBox(row, col);
+        }),
+      )}
     </div>
   );
 }

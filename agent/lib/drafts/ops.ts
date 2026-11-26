@@ -53,6 +53,8 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     c1: z.number().int().min(0),
     style: cellStyleSchema,
   }),
+  /** Freeze the top `rows` rows and left `cols` columns (0/0 unfreezes). */
+  z.object({ kind: z.literal("freeze"), sheet: z.string(), rows: z.number().int().min(0).max(1000), cols: z.number().int().min(0).max(100) }),
   /**
    * Sort the data rows below the header by one column (stable; blanks last). The header row is
    * detected at apply time; rows above it (titles) stay in place and formulas move with rows.
