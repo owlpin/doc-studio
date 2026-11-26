@@ -35,8 +35,10 @@ function aggregate(fn: Fn, values: Cell[]): number | null {
   return fn === "min" ? Math.min(...nums) : Math.max(...nums);
 }
 
-/** A literal SUMIFS criterion: exact match, with wildcards escaped. */
-const literal = (v: string) => `"${v.replace(/[~*?]/g, "~$&").replace(/"/g, '""')}"`;
+/** A literal SUMIFS criterion: exact match ("=" so text like ">5" isn't an operator), wildcards escaped. */
+const literal = (v: string) => `"=${v.replace(/[~*?]/g, "~$&").replace(/"/g, '""')}"`;
+/** Criterion matching one group key (numbers bare, text literal). */
+const keyCriterion = (k: Cell) => (typeof k === "number" ? String(k) : literal(String(k)));
 
 export default defineTool({
   label: { start: () => "生成透视汇总" },
@@ -113,6 +115,20 @@ export default defineTool({
     if ([...rcs, ...(cc === undefined ? [] : [cc])].some(isDate)) why.push("按日期分组");
     if (filterCrit.some((f) => f.crit === null)) why.push("筛选条件无法写成公式");
     if (filterCrit.some((f) => isDate(f.col))) why.push("按日期筛选");
+    // Excel criteria ignore case and treat 1 and "1" alike: keys that only differ that way would
+    // be summed together by the formulas while the groups keep them apart.
+    const collides = (keys: Cell[]) => {
+      const seen = new Set<string>();
+      for (const k of keys) {
+        if (k === BLANK) continue;
+        const n = String(k).toLowerCase();
+        if (seen.has(n)) return true;
+        seen.add(n);
+      }
+      return false;
+    };
+    const fieldKeys = rcs.map((_, i) => [...new Set(rowList.map(([, rk]) => rk[i] ?? null))]);
+    if (fieldKeys.some(collides) || (cc !== undefined && collides(colList.map(([, v]) => v)))) why.push("分组值只有大小写或数字/文本之差");
     const formulas = wantFormulas && !why.length;
 
     // Lay out the new sheet.
@@ -124,13 +140,19 @@ export default defineTool({
     const header: Cell[] = [...rowFields.map((n) => t.columns[resolveColumn(t, n)]!), ...(cc === undefined ? [valueLabel] : [...colList.map(([, v]) => v), "合计"])];
     const out: { r: number; c: number; v: Cell; f?: string }[] = header.map((v, c) => ({ r: 0, c, v }));
     const fnName = { sum: "SUMIFS", count: "COUNTIFS", avg: "AVERAGEIFS", min: "MINIFS", max: "MAXIFS" }[value.fn];
+    const plain = { sum: "SUM", count: "COUNTA", avg: "AVERAGE", min: "MIN", max: "MAX" }[value.fn];
     const build = (conds: [number, string][]) => {
-      const crit = [...conds, ...filterCrit.map((f) => [f.col, f.crit!] as [number, string])].map(([c, k]) => `${range(c)},${k}`).join(",");
-      if (value.fn === "count") return `COUNTIFS(${crit || `${range(rcs[0]!)},"<>"`})`;
+      const all = [...conds, ...filterCrit.map((f) => [f.col, f.crit!] as [number, string])];
+      // Counting a column counts its non-blank cells (as the cached values do).
+      if (value.fn === "count" && vc !== undefined) all.push([vc, '"<>"']);
+      if (!all.length) return value.fn === "count" ? `ROWS(${range(rcs[0]!)})` : `IFERROR(${plain}(${range(vc!)}),"")`;
+      const crit = all.map(([c, k]) => `${range(c)},${k}`).join(",");
+      if (value.fn === "count") return `COUNTIFS(${crit})`;
       return `IFERROR(${fnName}(${range(vc!)},${crit}),"")`;
     };
-    const keyRef = (row: number, i: number, key: Cell) => (key === BLANK ? null : `$${colLetter(i)}${row + 1}`);
-    const colRef = (c: number, key: Cell) => (key === BLANK ? null : `${colLetter(c)}$1`);
+    // Blank keys can't be matched by a criterion (those cells get plain values).
+    const keyRef = (_row: number, _i: number, key: Cell) => (key === BLANK ? null : keyCriterion(key));
+    const colRef = (_c: number, key: Cell) => (key === BLANK ? null : keyCriterion(key));
 
     const totalsByCol = colList.map(() => [] as Cell[]);
     const allValues: Cell[] = [];
@@ -195,7 +217,16 @@ export default defineTool({
       { kind: "setCells", sheet: name, cells: out },
       { kind: "format", sheet: name, r0: 0, r1: 0, c0: 0, c1: width - 1, style: { bold: true, fill: "DDEBF7" } },
       { kind: "format", sheet: name, r0: tr, r1: tr, c0: 0, c1: width - 1, style: { bold: true } },
-      { kind: "format", sheet: name, r0: 1, r1: tr, c0: nRowFields, c1: width - 1, style: { numFmt: value.fn === "avg" ? "#,##0.00" : "#,##0.##" } },
+      // "#,##0.##" would show integers as "5." in Excel: pick whole or two-decimal format.
+      {
+        kind: "format",
+        sheet: name,
+        r0: 1,
+        r1: tr,
+        c0: nRowFields,
+        c1: width - 1,
+        style: { numFmt: out.every((x) => x.r === 0 || x.c < nRowFields || typeof x.v !== "number" || Number.isInteger(x.v)) ? "#,##0" : "#,##0.00" },
+      },
       { kind: "freeze", sheet: name, rows: 1, cols: nRowFields },
     ];
     const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label: `透视汇总「${name}」`, ops });

@@ -650,7 +650,7 @@ describe("draft service + writer", () => {
       ["合计", 14, 12, 26],
     ]);
     const fm = new Map(p.formulas.map(([r, c, t]) => [`${r}:${c}`, t]));
-    expect(fm.get("1:1")).toBe('IFERROR(SUMIFS(明细!$C$2:$C$6,明细!$A$2:$A$6,$A2,明细!$B$2:$B$6,B$1),"")');
+    expect(fm.get("1:1")).toBe('IFERROR(SUMIFS(明细!$C$2:$C$6,明细!$A$2:$A$6,"=华东",明细!$B$2:$B$6,"=A"),"")');
     expect(fm.get("3:1")).toBeUndefined(); // blank key: value only
     expect(fm.get("1:3")).toBe("SUM(B2:C2)");
     expect(fm.get("4:1")).toBe("SUM(B2:B4)");
@@ -663,10 +663,50 @@ describe("draft service + writer", () => {
     await service.accept(docId);
     const d = await service.preview(docId, "明细汇总 2");
     expect(d.rows.slice(1, 4)).toEqual([["2026-01-01", 10], ["2026-01-02", 6], ["2026-01-03", 2]]);
+    // avg without filters: the grand total is a plain AVERAGE, not an argument-less AVERAGEIFS.
+    const avg = await run(pivotTool, { docId, sheet: "明细", rows: ["产品"], value: { fn: "avg", column: "金额" } });
+    expect(avg.formulas).toBe(true);
+    await service.accept(docId);
+    const a = await service.preview(docId, "明细汇总 3");
+    const af = new Map(a.formulas.map(([r, c, t]) => [`${r}:${c}`, t]));
+    expect(af.get("3:1")).toBe('IFERROR(AVERAGE(明细!$C$2:$C$6),"")');
+    expect(af.get("1:1")).toBe('IFERROR(AVERAGEIFS(明细!$C$2:$C$6,明细!$B$2:$B$6,"=A"),"")');
+    expect(a.styles.find(([r, c]) => r === 1 && c === 1)?.[2].numFmt).toBe("#,##0.00"); // 4.666…
+    // Counting a column counts its non-blank cells, in formulas too.
+    const cnt = await run(pivotTool, { docId, sheet: "明细", rows: ["产品"], value: { fn: "count", column: "区域" } });
+    await service.accept(docId);
+    const cn = await service.preview(docId, cnt.sheet);
+    expect(cn.rows[1]).toEqual(["A", 2]); // one A row has no 区域
+    expect(new Map(cn.formulas.map(([r, c, t]) => [`${r}:${c}`, t])).get("1:1")).toBe('COUNTIFS(明细!$B$2:$B$6,"=A",明细!$A$2:$A$6,"<>")');
+    expect(cn.styles.find(([r, c]) => r === 1 && c === 1)?.[2].numFmt).toBe("#,##0");
     const ws = (await openSaved((await service.commit(docId)).meta.id)).getWorksheet("明细汇总")!;
     expect((ws.getCell("B2").value as any).formula).toMatch(/^IFERROR\(SUMIFS/);
     expect((ws.getCell("B2").value as any).result).toBe(13);
     expect(ws.getCell("A1").font?.bold).toBe(true);
+  });
+
+  it("excel_pivot falls back to values when keys differ only by case", async () => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("S").addRows([["名", "值"], ["abc", 1], ["ABC", 2], [">5", 3]]);
+    const f = path.join(dir, "大小写.xlsx");
+    await wb.xlsx.writeFile(f);
+    const docId = (await new DocumentStore().importFile(f)).id;
+    const out = await run(pivotTool, { docId, sheet: "S", rows: ["名"], value: { fn: "sum", column: "值" } });
+    expect(out.formulas).toBe(false);
+    expect(pivotTool.toModelOutput(out).value).toMatch(/大小写/);
+    await drafts().discard(docId);
+    // Without the collision, a label like ">5" is matched literally ("=>5"), not as an operator.
+    const wb2 = new ExcelJS.Workbook();
+    wb2.addWorksheet("S").addRows([["名", "值"], ["abc", 1], [">5", 3], ["a*", 4]]);
+    const f2 = path.join(dir, "运算符.xlsx");
+    await wb2.xlsx.writeFile(f2);
+    const id2 = (await new DocumentStore().importFile(f2)).id;
+    await run(pivotTool, { docId: id2, sheet: "S", rows: ["名"], value: { fn: "sum", column: "值" } });
+    await drafts().accept(id2);
+    const fs2 = (await drafts().preview(id2, "S汇总")).formulas.map(([, , t]) => t).join(" ");
+    expect(fs2).toContain('"=>5"');
+    expect(fs2).toContain('"=a~*"');
+    await drafts().discard(id2);
   });
 
   it("recipes: capture portable steps from one table and replay them on a bigger one", async () => {
