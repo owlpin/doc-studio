@@ -16,6 +16,7 @@ const transform = (await import("../agent/tools/excel_transform")).default as an
 const formatTool = (await import("../agent/tools/excel_format")).default as any;
 const sheetsTool = (await import("../agent/tools/excel_sheets")).default as any;
 const lookupTool = (await import("../agent/tools/excel_lookup")).default as any;
+const pivotTool = (await import("../agent/tools/excel_pivot")).default as any;
 const ExcelJS = (await import("exceljs")).default;
 
 const ctx = { abortSignal: new AbortController().signal } as any;
@@ -598,5 +599,53 @@ describe("draft service + writer", () => {
     const ws = (await openSaved((await service.commit(orders)).meta.id)).getWorksheet("订单")!;
     expect((ws.getCell("F2").value as any).formula).toBe('IFERROR(INDEX(客户!$B:$B,MATCH(B2,客户!$A:$A,0)),"")');
     expect(ws.getCell("D2").value).toBe("138");
+  });
+
+  it("excel_pivot builds a summary sheet with SUMIFS formulas, totals and a values fallback", async () => {
+    const service = drafts();
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("明细").addRows([
+      ["区域", "产品", "金额", "日期"],
+      ["华东", "A", 10, new Date(Date.UTC(2026, 0, 1))],
+      ["华南", "B", 5, new Date(Date.UTC(2026, 0, 2))],
+      ["华东", "B", 7, new Date(Date.UTC(2026, 0, 2))],
+      ["华东", "A", 3, new Date(Date.UTC(2026, 0, 3))],
+      [null, "A", 1, new Date(Date.UTC(2026, 0, 3))],
+    ]);
+    const f = path.join(dir, "透视.xlsx");
+    await wb.xlsx.writeFile(f);
+    const docId = (await new DocumentStore().importFile(f)).id;
+
+    const out = await run(pivotTool, { docId, sheet: "明细", rows: ["区域"], columns: "产品", value: { fn: "sum", column: "金额" } });
+    expect(out.status).toBe("pending");
+    expect(out.formulas).toBe(true);
+    expect(out.sheet).toBe("明细汇总");
+    await service.accept(docId);
+    const p = await service.preview(docId, "明细汇总");
+    expect(p.rows).toEqual([
+      ["区域", "A", "B", "合计"],
+      ["华东", 13, 7, 20],
+      ["华南", 0, 5, 5],
+      ["(空)", 1, 0, 1],
+      ["合计", 14, 12, 26],
+    ]);
+    const fm = new Map(p.formulas.map(([r, c, t]) => [`${r}:${c}`, t]));
+    expect(fm.get("1:1")).toBe('IFERROR(SUMIFS(明细!$C$2:$C$6,明细!$A$2:$A$6,$A2,明细!$B$2:$B$6,B$1),"")');
+    expect(fm.get("3:1")).toBeUndefined(); // blank key: value only
+    expect(fm.get("1:3")).toBe("SUM(B2:C2)");
+    expect(fm.get("4:1")).toBe("SUM(B2:B4)");
+    expect(p.freeze).toEqual({ rows: 1, cols: 1 });
+
+    // Grouping by a date column can't be expressed with SUMIFS criteria: values instead.
+    const byDate = await run(pivotTool, { docId, sheet: "明细", rows: ["日期"], value: { fn: "avg", column: "金额" } });
+    expect(byDate.formulas).toBe(false);
+    expect(pivotTool.toModelOutput(byDate).value).toMatch(/按日期分组/);
+    await service.accept(docId);
+    const d = await service.preview(docId, "明细汇总 2");
+    expect(d.rows.slice(1, 4)).toEqual([["2026-01-01", 10], ["2026-01-02", 6], ["2026-01-03", 2]]);
+    const ws = (await openSaved((await service.commit(docId)).meta.id)).getWorksheet("明细汇总")!;
+    expect((ws.getCell("B2").value as any).formula).toMatch(/^IFERROR\(SUMIFS/);
+    expect((ws.getCell("B2").value as any).result).toBe(13);
+    expect(ws.getCell("A1").font?.bold).toBe(true);
   });
 });

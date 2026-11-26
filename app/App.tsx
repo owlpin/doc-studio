@@ -152,7 +152,8 @@ export function App() {
           p.name === "excel_edit" ||
           p.name === "excel_format" ||
           p.name === "excel_sheets" ||
-          p.name === "excel_lookup"
+          p.name === "excel_lookup" ||
+          p.name === "excel_pivot"
             ? out?.docId
             : undefined)) as string | undefined;
         if (produced) setActiveId(produced);

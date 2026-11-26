@@ -74,7 +74,7 @@ export function ToolCard({ part }: { part: ToolPart }) {
 
   if (!body && !errorText) return <div className={cn(shell, "flex items-center gap-2 px-2.5 py-1.5")}>{header}</div>;
   return (
-    <details className={cn(shell, "group")} open={["excel_chart", "excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup"].includes(part.name)}>
+    <details className={cn(shell, "group")} open={["excel_chart", "excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup", "excel_pivot"].includes(part.name)}>
       <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 select-none">
         <ChevronRight className="size-3 shrink-0 transition-transform group-open:rotate-90" />
         {header}
@@ -128,6 +128,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
     case "excel_format":
     case "excel_sheets":
     case "excel_lookup":
+    case "excel_pivot":
       return (
         <div className="space-y-2">
           <p>{out.label}</p>

@@ -1,0 +1,234 @@
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+import { drafts, loadSheet } from "../lib/excel-context";
+import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
+import { quoteSheet } from "../lib/drafts/engine";
+import type { DraftOp } from "../lib/drafts/ops";
+import { colLetter } from "../lib/formats/excel/a1";
+import type { Cell } from "../lib/formats/excel/read";
+import { compileFilters, resolveColumn, valueType } from "../lib/formats/excel/table";
+import { docIdSchema, filterSchema, sheetSchema } from "../lib/formats/excel/schemas";
+
+const MAX_ROWS = 2000;
+const MAX_COLS = 50;
+const BLANK = "(空)";
+type Fn = "sum" | "count" | "avg" | "min" | "max";
+const FN_LABEL: Record<Fn, string> = { sum: "求和", count: "计数", avg: "平均", min: "最小", max: "最大" };
+
+/**
+ * Group key: the raw value (not trimmed), so a formula criterion pointing at the label cell
+ * matches exactly the rows that were grouped together. Clean data first for tidy groups.
+ */
+const keyOf = (v: Cell): Cell => (v === null || v === "" ? BLANK : v);
+const cmp = (a: Cell, b: Cell) => {
+  if (a === BLANK || b === BLANK) return a === b ? 0 : a === BLANK ? 1 : -1;
+  if (typeof a === "number" && typeof b === "number") return a - b;
+  return String(a).localeCompare(String(b), "zh-Hans-CN", { numeric: true });
+};
+
+function aggregate(fn: Fn, values: Cell[]): number | null {
+  if (fn === "count") return values.filter((v) => v !== null && v !== "").length;
+  const nums = values.filter((v): v is number => typeof v === "number");
+  if (!nums.length) return fn === "sum" ? 0 : null;
+  if (fn === "sum") return Math.round(nums.reduce((a, b) => a + b, 0) * 1e10) / 1e10;
+  if (fn === "avg") return Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 1e10) / 1e10;
+  return fn === "min" ? Math.min(...nums) : Math.max(...nums);
+}
+
+/** A literal SUMIFS criterion: exact match, with wildcards escaped. */
+const literal = (v: string) => `"${v.replace(/[~*?]/g, "~$&").replace(/"/g, '""')}"`;
+
+export default defineTool({
+  label: { start: () => "生成透视汇总" },
+  description:
+    "按字段分组汇总（类似数据透视表），结果写入一张新工作表并等待用户确认：rows 为行分组字段（1-2 个），columns 为可选的列分组字段，" +
+    "value 为汇总方式（sum/count/avg/min/max）。带合计行和合计列。同一文件内默认写成 SUMIFS/COUNTIFS/AVERAGEIFS 等公式（附计算结果），" +
+    "源数据变化后汇总自动更新；按日期分组或筛选条件无法用公式表达时写入数值。只想看结果、不需要新表时用 excel_query。",
+  inputSchema: z.object({
+    docId: docIdSchema,
+    sheet: sheetSchema,
+    rows: z.array(z.string()).min(1).max(2).describe("行分组字段（列名）"),
+    columns: z.string().optional().describe("列分组字段（列名），其每个取值成为一列"),
+    value: z.object({ fn: z.enum(["sum", "count", "avg", "min", "max"]).default("sum"), column: z.string().optional().describe("汇总的列；count 可省略") }),
+    filters: z.array(filterSchema).optional().describe("先筛选再汇总"),
+    target: z.string().optional().describe("新工作表名称，默认「<原表名>汇总」"),
+    formulas: z.boolean().default(true).describe("写成 Excel 公式（同一文件内）"),
+  }),
+  async execute({ docId, sheet, rows: rowFields, columns: colField, value, filters, target, formulas: wantFormulas }) {
+    const src = await loadSheet(docId, sheet);
+    const t = src.table;
+    const rcs = rowFields.map((n) => resolveColumn(t, n));
+    const cc = colField ? resolveColumn(t, colField) : undefined;
+    const vc = value.column ? resolveColumn(t, value.column) : undefined;
+    if (value.fn !== "count" && vc === undefined) throw new Error(`${FN_LABEL[value.fn]}需要指定 value.column`);
+    const pass = compileFilters(t, filters);
+    const data = t.rows.filter(pass);
+
+    // Groups.
+    const rowKeys = new Map<string, Cell[]>(); // joined key -> per-field keys
+    const colKeys = new Map<string, Cell>();
+    const cells = new Map<string, Cell[]>(); // rowKey \u0001 colKey -> values
+    for (const r of data) {
+      const rk = rcs.map((c) => keyOf(r[c] ?? null));
+      const rj = rk.map((k) => `${typeof k}:${String(k)}`).join("\u0001");
+      if (!rowKeys.has(rj)) rowKeys.set(rj, rk);
+      const cv = cc === undefined ? "" : keyOf(r[cc] ?? null);
+      const ck = `${typeof cv}:${String(cv)}`;
+      if (!colKeys.has(ck)) colKeys.set(ck, cv);
+      const k = `${rj}\u0002${ck}`;
+      const list = cells.get(k) ?? [];
+      list.push(vc === undefined ? 1 : (r[vc] ?? null));
+      cells.set(k, list);
+    }
+    if (rowKeys.size > MAX_ROWS) throw new Error(`分组太多（${rowKeys.size} 行，最多 ${MAX_ROWS}）：换一个字段或先筛选`);
+    if (colKeys.size > MAX_COLS) throw new Error(`「${colField}」的取值太多（${colKeys.size} 个，最多 ${MAX_COLS}）：换一个列分组字段`);
+    const rowList = [...rowKeys.entries()].sort(([, a], [, b]) => {
+      for (let i = 0; i < a.length; i++) {
+        const d = cmp(a[i] ?? null, b[i] ?? null);
+        if (d) return d;
+      }
+      return 0;
+    });
+    const colList: [string, Cell][] = cc === undefined ? [["string:", ""]] : [...colKeys.entries()].sort(([, a], [, b]) => cmp(a, b));
+
+    // Formulas only when SUMIFS-style criteria can express the grouping and the filters.
+    const isDate = (c: number) => data.some((r) => valueType(r[c] ?? null) === "date");
+    const criteriaFor = (f: NonNullable<typeof filters>[number]): string | null => {
+      const v = f.value;
+      if (Array.isArray(v) || v === undefined || v === null) return null;
+      const s = String(v).replace(/"/g, '""');
+      switch (f.op) {
+        case "eq": return typeof v === "number" ? String(v) : literal(String(v));
+        case "ne": return `"<>${s}"`;
+        case "gt": return `">${s}"`;
+        case "gte": return `">=${s}"`;
+        case "lt": return `"<${s}"`;
+        case "lte": return `"<=${s}"`;
+        case "contains": return `"*${s}*"`;
+        default: return null;
+      }
+    };
+    const filterCrit = (filters ?? []).map((f) => ({ col: resolveColumn(t, f.column), crit: criteriaFor(f) }));
+    const why: string[] = [];
+    if ([...rcs, ...(cc === undefined ? [] : [cc])].some(isDate)) why.push("按日期分组");
+    if (filterCrit.some((f) => f.crit === null)) why.push("筛选条件无法写成公式");
+    if (filterCrit.some((f) => isDate(f.col))) why.push("按日期筛选");
+    const formulas = wantFormulas && !why.length;
+
+    // Lay out the new sheet.
+    const h = src.headerRow; // 1-based header row in the source
+    const srcName = quoteSheet(src.grid.name);
+    const range = (c: number) => `${srcName}!$${colLetter(c)}$${h + 1}:$${colLetter(c)}$${src.grid.rows.length}`;
+    const nRowFields = rcs.length;
+    const valueLabel = `${FN_LABEL[value.fn]}${vc !== undefined ? `(${t.columns[vc]})` : ""}`;
+    const header: Cell[] = [...rowFields.map((n) => t.columns[resolveColumn(t, n)]!), ...(cc === undefined ? [valueLabel] : [...colList.map(([, v]) => v), "合计"])];
+    const out: { r: number; c: number; v: Cell; f?: string }[] = header.map((v, c) => ({ r: 0, c, v }));
+    const fnName = { sum: "SUMIFS", count: "COUNTIFS", avg: "AVERAGEIFS", min: "MINIFS", max: "MAXIFS" }[value.fn];
+    const build = (conds: [number, string][]) => {
+      const crit = [...conds, ...filterCrit.map((f) => [f.col, f.crit!] as [number, string])].map(([c, k]) => `${range(c)},${k}`).join(",");
+      if (value.fn === "count") return `COUNTIFS(${crit || `${range(rcs[0]!)},"<>"`})`;
+      return `IFERROR(${fnName}(${range(vc!)},${crit}),"")`;
+    };
+    const keyRef = (row: number, i: number, key: Cell) => (key === BLANK ? null : `$${colLetter(i)}${row + 1}`);
+    const colRef = (c: number, key: Cell) => (key === BLANK ? null : `${colLetter(c)}$1`);
+
+    const totalsByCol = colList.map(() => [] as Cell[]);
+    const allValues: Cell[] = [];
+    rowList.forEach(([rj, rk], i) => {
+      const row = i + 1;
+      rk.forEach((k, j) => out.push({ r: row, c: j, v: k }));
+      const rowValues: Cell[] = [];
+      colList.forEach(([ck, cv], j) => {
+        const vals = cells.get(`${rj}\u0002${ck}`) ?? [];
+        rowValues.push(...vals);
+        totalsByCol[j]!.push(...vals);
+        const v = aggregate(value.fn, vals);
+        const c = nRowFields + j;
+        const conds: ([number, string] | null)[] = [
+          ...rk.map((k, x) => (keyRef(row, x, k) ? ([rcs[x]!, keyRef(row, x, k)!] as [number, string]) : null)),
+          ...(cc === undefined ? [] : [colRef(c, cv) ? ([cc, colRef(c, cv)!] as [number, string]) : null]),
+        ];
+        // Blank keys can't be matched by a criterion: those cells get values.
+        const f = formulas && conds.every(Boolean) ? build(conds as [number, string][]) : undefined;
+        out.push(f ? { r: row, c, v, f } : { r: row, c, v });
+      });
+      allValues.push(...rowValues);
+      if (cc !== undefined) {
+        const c = nRowFields + colList.length;
+        const v = aggregate(value.fn, rowValues);
+        const first = colLetter(nRowFields);
+        const last = colLetter(nRowFields + colList.length - 1);
+        const f = formulas
+          ? value.fn === "sum" || value.fn === "count"
+            ? `SUM(${first}${row + 1}:${last}${row + 1})`
+            : rk.every((k) => k !== BLANK)
+              ? build(rk.map((k, x) => [rcs[x]!, keyRef(row, x, k)!] as [number, string]))
+              : undefined
+          : undefined;
+        out.push(f ? { r: row, c, v, f } : { r: row, c, v });
+      }
+    });
+    // Totals row.
+    const tr = rowList.length + 1;
+    out.push({ r: tr, c: 0, v: "合计" });
+    const totalCols = cc === undefined ? 1 : colList.length + 1;
+    for (let j = 0; j < totalCols; j++) {
+      const c = nRowFields + j;
+      const vals = j < colList.length && cc !== undefined ? totalsByCol[j]! : allValues;
+      const v = aggregate(value.fn, vals);
+      let f: string | undefined;
+      if (formulas) {
+        if (value.fn === "sum" || value.fn === "count") f = `SUM(${colLetter(c)}2:${colLetter(c)}${tr})`;
+        else if (cc !== undefined && j < colList.length) f = colList[j]![1] !== BLANK ? build([[cc, colRef(c, colList[j]![1])!]]) : undefined;
+        else f = build([]);
+      }
+      out.push(f ? { r: tr, c, v, f } : { r: tr, c, v });
+    }
+
+    const loaded = await drafts().load(docId);
+    const taken = new Set(loaded.current.sheets.map((s) => s.name.toLowerCase()));
+    let name = (target ?? `${src.grid.name}汇总`).slice(0, 31);
+    for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${(target ?? `${src.grid.name}汇总`).slice(0, 28)} ${i}`;
+    const width = header.length;
+    const ops: DraftOp[] = [
+      { kind: "addSheet", sheet: name },
+      { kind: "setCells", sheet: name, cells: out },
+      { kind: "format", sheet: name, r0: 0, r1: 0, c0: 0, c1: width - 1, style: { bold: true, fill: "DDEBF7" } },
+      { kind: "format", sheet: name, r0: tr, r1: tr, c0: 0, c1: width - 1, style: { bold: true } },
+      { kind: "format", sheet: name, r0: 1, r1: tr, c0: nRowFields, c1: width - 1, style: { numFmt: value.fn === "avg" ? "#,##0.00" : "#,##0.##" } },
+      { kind: "freeze", sheet: name, rows: 1, cols: nRowFields },
+    ];
+    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label: `透视汇总「${name}」`, ops });
+    const preview = out.filter((c) => c.r <= 10).reduce<Cell[][]>((acc, c) => {
+      (acc[c.r] ??= Array(width).fill(null))[c.c] = c.v;
+      return acc;
+    }, []);
+    return {
+      docId,
+      name: src.meta.name,
+      sheet: name,
+      entryId: entry.id,
+      status: entry.status,
+      label: entry.label,
+      log: logs,
+      changes: summarizeDiffs(diffs),
+      groups: rowList.length,
+      columns: colList.length,
+      formulas,
+      noFormulaReason: wantFormulas && !formulas ? why.join("、") : undefined,
+      preview,
+    };
+  },
+  toModelOutput(out) {
+    const [head = [], ...body] = out.preview;
+    return {
+      type: "text",
+      value: [
+        draftOutcome(out),
+        `新工作表「${out.sheet}」：${out.groups} 行分组 × ${out.columns} 列，${out.formulas ? "汇总值为公式（附计算结果）" : `汇总值为数值${out.noFormulaReason ? `（${out.noFormulaReason}，无法用公式表达）` : ""}`}。`,
+        "前几行：",
+        [head, ...body].map((r) => `| ${(r ?? []).map((v) => (v === null ? "" : String(v))).join(" | ")} |`).join("\n"),
+      ].join("\n"),
+    };
+  },
+});
