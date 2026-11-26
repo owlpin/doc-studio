@@ -28,6 +28,11 @@ const actionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("deleteRows"), from: z.number().int().min(1), count: z.number().int().min(1).max(100_000).default(1) }),
   z.object({ type: z.literal("insertColumns"), before: colRef, count: z.number().int().min(1).max(200).default(1) }),
   z.object({ type: z.literal("deleteColumns"), from: colRef, count: z.number().int().min(1).max(200).default(1) }),
+  z.object({
+    type: z.literal("sort"),
+    column: colRef,
+    desc: z.boolean().default(false),
+  }).describe("按某一列排序表头以下的数据行（自动识别表头，标题行不动，空值排最后，公式随行移动）"),
 ]);
 
 type Action = z.infer<typeof actionSchema>;
@@ -87,6 +92,9 @@ function toOps(sheet: string, actions: Action[], dims: { rows: number; cols: num
         ops.push({ kind: "deleteCols", sheet, at: colIndex(a.from), count: a.count });
         dims.cols = Math.max(0, dims.cols - a.count);
         break;
+      case "sort":
+        ops.push({ kind: "sortRows", sheet, col: colIndex(a.column), desc: a.desc });
+        break;
     }
   }
   return ops;
@@ -109,6 +117,8 @@ function labelFor(actions: Action[]): string {
         return `插入 ${a.count} 列`;
       case "deleteColumns":
         return `删除 ${a.from.toUpperCase()}${a.count > 1 ? `-${colLetter(colIndex(a.from) + a.count - 1)}` : ""} 列`;
+      case "sort":
+        return `按 ${a.column.toUpperCase()} 列${a.desc ? "降序" : "升序"}排序`;
     }
   });
   const label = names.slice(0, 3).join("、");
@@ -119,7 +129,7 @@ export default defineTool({
   label: { start: ({ actions }) => `编辑单元格（${actions.length} 项）` },
   description:
     "按单元格位置编辑表格，结果写入草稿（原文件不变），用户在预览中看到高亮并确认。适合：改具体单元格的值、写入或填充公式、清空区域、" +
-    "插入/删除行列。按列批量清洗（去重、去空白、替换等）用 excel_transform。actions 按顺序执行，后面的行号/列号基于前面执行后的表格。" +
+    "插入/删除行列、按某列排序。格式用 excel_format，工作表增删改名用 excel_sheets。按列批量清洗（去重、去空白、替换等）用 excel_transform。actions 按顺序执行，后面的行号/列号基于前面执行后的表格。" +
     "插入删除行列时，公式中的引用会像 Excel 一样自动调整。",
   inputSchema: z.object({
     docId: docIdSchema,

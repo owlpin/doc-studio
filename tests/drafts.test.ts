@@ -13,6 +13,8 @@ const { drafts } = await import("../agent/lib/excel-context");
 const { applyOps, cloneState, diffSheet, initialState, shiftFormula, translateFormula } = await import("../agent/lib/drafts/engine");
 const edit = (await import("../agent/tools/excel_edit")).default as any;
 const transform = (await import("../agent/tools/excel_transform")).default as any;
+const formatTool = (await import("../agent/tools/excel_format")).default as any;
+const sheetsTool = (await import("../agent/tools/excel_sheets")).default as any;
 const ExcelJS = (await import("exceljs")).default;
 
 const ctx = { abortSignal: new AbortController().signal } as any;
@@ -468,5 +470,40 @@ describe("draft service + writer", () => {
     expect(cf).toHaveLength(1);
     expect(cf[0]!.ref).toBe("E4:E8");
     expect(cf[0]!.rules[0]).toMatchObject({ type: "cellIs", operator: "greaterThan", formulae: ["25"] });
+  });
+
+  it("agent tools: excel_format applies directly, excel_sheets waits for review, excel_edit sorts", async () => {
+    const service = drafts();
+    const docId = await importSales("AI格式.xlsx");
+    const f = await run(formatTool, {
+      docId,
+      sheet: "销售",
+      actions: [
+        { type: "style", range: "A2:F2", style: { bold: true, fill: "DDEBF7" } },
+        { type: "style", range: "E:E", style: { numFmt: "#,##0.00" } },
+        { type: "conditional", range: "E3:E7", rule: { when: { type: "compare", op: "gte", value: 30 }, style: { fill: "FFC7CE" } } },
+        { type: "freeze", rows: 2, cols: 0 },
+      ],
+    });
+    expect(f.status).toBe("applied"); // formatting changes no values: no review needed
+    expect(formatTool.toModelOutput(f).value).toMatch(/冻结/);
+    const p = await service.preview(docId, "销售");
+    expect(p.styles).toContainEqual([1, 0, { bold: true, fill: "DDEBF7" }]);
+    expect(p.styles.filter(([, c]) => c === 4).length).toBe(p.rowCount);
+    expect(p.freeze).toEqual({ rows: 2, cols: 0 });
+    expect(p.conditional).toHaveLength(1);
+
+    const sh = await run(sheetsTool, { docId, actions: [{ type: "add", name: "汇总", position: 1 }, { type: "rename", sheet: "说明", name: "备注" }] });
+    expect(sh.status).toBe("pending");
+    expect(sh.sheets).toEqual(["汇总", "销售", "备注"]);
+    await service.accept(docId);
+
+    const e = await run(edit, { docId, sheet: "销售", actions: [{ type: "sort", column: "E", desc: true }] });
+    expect(e.status).toBe("pending"); // rows moved
+    await service.accept(docId);
+    const rows = (await service.preview(docId, "销售")).rows;
+    expect(rows.slice(2, 7).map((r) => r[4])).toEqual([50, 30, 30, 20, 20]);
+    expect(rows[0]![0]).toBe("2026 年销售明细");
+    await service.discard(docId);
   });
 });

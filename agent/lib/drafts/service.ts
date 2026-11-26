@@ -51,7 +51,8 @@ type Checkpoint = { ids: string[]; state: DraftState; heavy: boolean };
 const KEEP_HEAVY = 4;
 const KEEP_LIGHT = 2;
 const KEEP_DOCS = 2;
-const SHEET_OPS = new Set<DraftOp["kind"]>(["addSheet", "renameSheet", "deleteSheet", "duplicateSheet", "moveSheet"]);
+/** Agent changes of these kinds always wait for review (they reorganize rather than edit cells). */
+const REVIEW_OPS = new Set<DraftOp["kind"]>(["addSheet", "renameSheet", "deleteSheet", "duplicateSheet", "moveSheet", "sortRows"]);
 /** Ops worth a checkpoint: expensive to replay (cell edits, formatting and renames are cheap). */
 const HEAVY = new Set<DraftOp["kind"]>(["transform", "sortRows", "insertRows", "deleteRows", "insertCols", "deleteCols", "duplicateSheet"]);
 const isHeavy = (ops: DraftOp[]) => ops.some((o) => HEAVY.has(o.kind));
@@ -192,9 +193,9 @@ export class DraftService {
             return { sheet: s.name, ...diffSheet(b, s, undefined, inPlace ? rows : undefined) };
           });
       }
-      // Sheet-level changes (add/rename/delete/…) always go through review when the agent makes them.
-      const sheetOps = input.ops.some((o) => SHEET_OPS.has(o.kind));
-      const status = input.author === "user" || (m.pending.length === 0 && !sheetOps && isMinor(diffs)) ? "applied" : "pending";
+      // Reorganizing changes (sheets, sorting) always go through review when the agent makes them.
+      const reorganizes = input.ops.some((o) => REVIEW_OPS.has(o.kind));
+      const status = input.author === "user" || (m.pending.length === 0 && !reorganizes && isMinor(diffs)) ? "applied" : "pending";
       const entry: DraftEntry = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,

@@ -149,7 +149,9 @@ export function App() {
         const produced = (out?.newDocId ??
           (p.name === "report_generate" ||
           p.name === "excel_transform" ||
-          p.name === "excel_edit"
+          p.name === "excel_edit" ||
+          p.name === "excel_format" ||
+          p.name === "excel_sheets"
             ? out?.docId
             : undefined)) as string | undefined;
         if (produced) setActiveId(produced);
