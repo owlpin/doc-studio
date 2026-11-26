@@ -129,6 +129,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
     case "excel_sheets":
     case "excel_lookup":
     case "excel_pivot":
+    case "recipe_apply":
       return (
         <div className="space-y-2">
           <p>{out.label}</p>

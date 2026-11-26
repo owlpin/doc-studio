@@ -17,6 +17,9 @@ const formatTool = (await import("../agent/tools/excel_format")).default as any;
 const sheetsTool = (await import("../agent/tools/excel_sheets")).default as any;
 const lookupTool = (await import("../agent/tools/excel_lookup")).default as any;
 const pivotTool = (await import("../agent/tools/excel_pivot")).default as any;
+const recipeSave = (await import("../agent/tools/recipe_save")).default as any;
+const recipeApply = (await import("../agent/tools/recipe_apply")).default as any;
+const recipeList = (await import("../agent/tools/recipe_list")).default as any;
 const ExcelJS = (await import("exceljs")).default;
 
 const ctx = { abortSignal: new AbortController().signal } as any;
@@ -647,5 +650,74 @@ describe("draft service + writer", () => {
     expect((ws.getCell("B2").value as any).formula).toMatch(/^IFERROR\(SUMIFS/);
     expect((ws.getCell("B2").value as any).result).toBe(13);
     expect(ws.getCell("A1").font?.bold).toBe(true);
+  });
+
+  it("recipes: capture portable steps from one table and replay them on a bigger one", async () => {
+    const service = drafts();
+    const make = async (name: string, sheet: string, rows: unknown[][]) => {
+      const wb = new ExcelJS.Workbook();
+      wb.addWorksheet(sheet).addRows(rows);
+      const f = path.join(dir, name);
+      await wb.xlsx.writeFile(f);
+      return (await new DocumentStore().importFile(f)).id;
+    };
+    const jan = await make("一月.xlsx", "一月", [["客户", "区域", "金额"], [" 张三 ", "华东", 10], ["李四", "华南", 30], ["李四", "华南", 30]]);
+    await run(transform, { docId: jan, sheet: "一月", ops: [{ op: "trim" }, { op: "dedupe" }] });
+    await service.accept(jan);
+    const add = (ops: any[]) => service.addEntry(jan, { author: "user", label: "x", ops });
+    await add([{ kind: "sortRows", sheet: "一月", col: 2, desc: true }]);
+    await add([{ kind: "format", sheet: "一月", r0: 0, r1: 0, c0: 0, c1: 2, style: { bold: true } }]);
+    await add([{ kind: "format", sheet: "一月", r0: 1, r1: 2, c0: 2, c1: 2, style: { numFmt: "#,##0.00" } }]); // runs to the last row
+    await add([{ kind: "setCells", sheet: "一月", cells: [{ r: 1, c: 0, v: "手改" }] }]); // data-specific: skipped
+    await add([{ kind: "freeze", sheet: "一月", rows: 1, cols: 0 }]);
+
+    const saved = await run(recipeSave, { docId: jan, name: "月度清洗" });
+    expect(saved.skipped).toBe(1);
+    expect(saved.steps).toEqual([
+      "清洗：trim、dedupe",
+      "按「金额」降序排序",
+      "格式（「客户、区域、金额」列 · 表头）",
+      "格式（「金额」列 · 全部数据行）",
+      "冻结到表头",
+    ]);
+    expect(recipeList.toModelOutput(await run(recipeList, {})).value).toMatch(/月度清洗/);
+
+    // A different month: another sheet name, a title row above the header, more rows, columns in another order.
+    const feb = await make("二月.xlsx", "Sheet1", [
+      ["二月客户明细"],
+      ["区域", "客户", "金额"],
+      ["华北", "王五 ", 5],
+      ["华东", "赵六", 50],
+      ["华东", "赵六", 50],
+      ["华南", "孙七", 20],
+      ["华东", "周八", 8],
+    ]);
+    const applied = await run(recipeApply, { docId: feb, recipe: "月度清洗" });
+    expect(applied.status).toBe("pending");
+    await service.accept(feb);
+    const p = await service.preview(feb, "Sheet1");
+    expect(p.rows.slice(0, 6)).toEqual([
+      ["二月客户明细", null, null],
+      ["区域", "客户", "金额"],
+      ["华东", "赵六", 50],
+      ["华南", "孙七", 20],
+      ["华东", "周八", 8],
+      ["华北", "王五", 5],
+    ]);
+    // Header formatting lands on the new header row (below the title), "to the end" covers every
+    // data row, and the 金额 column is found by name.
+    expect(p.styles.filter(([, , st]) => st.bold).map(([r, c]) => [r, c])).toEqual([[1, 0], [1, 1], [1, 2]]);
+    const fmtRows = p.styles.filter(([, c, st]) => c === 2 && st.numFmt).map(([r]) => r);
+    expect([Math.min(...fmtRows), Math.max(...fmtRows)]).toEqual([2, 5]);
+    expect(p.freeze).toEqual({ rows: 2, cols: 0 }); // through the header
+    // Columns found by name even when reordered.
+    const mar = await make("三月.xlsx", "三月", [["金额", "客户", "区域"], [1, "a", "x"], [2, "b", "y"]]);
+    await run(recipeApply, { docId: mar, recipe: "月度清洗" });
+    await service.accept(mar);
+    const q = await service.preview(mar, "三月");
+    expect(q.styles.filter(([, c, st]) => c === 0 && st.numFmt).map(([r]) => r)).toEqual([1, 2]);
+    expect(q.rows.slice(1).map((r) => r[0])).toEqual([2, 1]); // sorted by 金额 desc, found by name
+    await service.discard(mar);
+    await service.discard(feb);
   });
 });
