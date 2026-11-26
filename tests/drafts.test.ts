@@ -487,6 +487,12 @@ describe("draft service + writer", () => {
     });
     expect(f.status).toBe("applied"); // formatting changes no values: no review needed
     expect(formatTool.toModelOutput(f).value).toMatch(/冻结/);
+    expect(formatTool.toModelOutput(f).value).not.toMatch(/没有实际变化/);
+    const readTool = (await import("../agent/tools/excel_read_range")).default as any;
+    const read = readTool.toModelOutput(await run(readTool, { docId, sheet: "销售", range: "A1:F3" })).value;
+    expect(read).toMatch(/A2: \{"bold":true,"fill":"DDEBF7"\}/);
+    expect(read).toMatch(/条件格式/);
+    expect(read).toMatch(/冻结窗格：前 2 行/);
     const p = await service.preview(docId, "销售");
     expect(p.styles).toContainEqual([1, 0, { bold: true, fill: "DDEBF7" }]);
     expect(p.styles.filter(([, c]) => c === 4).length).toBe(p.rowCount);

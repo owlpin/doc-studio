@@ -2,13 +2,15 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { clipRows, loadExcelDoc, toMarkdownTable } from "../lib/excel-context";
 import { colLetter, parseRange, rangeRef } from "../lib/formats/excel/a1";
+import type { CellStyle, ConditionalFormat } from "../lib/drafts/ops";
 import { findSheet } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 
 export default defineTool({
   label: { start: () => "读取单元格" },
   description:
-    "按 A1 范围读取原始单元格值（如 A1:F30、B:B、5:20），保留原始行列位置。用于查看表头之外的区域、核对具体单元格。统计汇总请用 excel_query。",
+    "按 A1 范围读取原始单元格值（如 A1:F30、B:B、5:20），保留原始行列位置。用于查看表头之外的区域、核对具体单元格，" +
+    "也会列出草稿中设置的格式、条件格式和冻结窗格（原文件自带的样式读不到）。统计汇总请用 excel_query。",
   inputSchema: z.object({
     docId: docIdSchema,
     sheet: sheetSchema,
@@ -17,14 +19,23 @@ export default defineTool({
   }),
   async execute({ docId, sheet, range, maxRows }) {
     const { wb } = await loadExcelDoc(docId);
-    const grid = findSheet(wb, sheet);
+    const grid = findSheet(wb, sheet) as ReturnType<typeof findSheet> & {
+      styles?: (Record<number, CellStyle> | undefined)[];
+      conditional?: ConditionalFormat[];
+      freeze?: { rows: number; cols: number };
+    };
     const full = parseRange(range ?? "A1", grid.rowCount, grid.colCount);
     if (!range) Object.assign(full, { r1: grid.rowCount - 1, c1: grid.colCount - 1 });
     const r1 = Math.min(full.r1, grid.rowCount - 1, full.r0 + maxRows - 1);
     const c1 = Math.min(full.c1, grid.colCount - 1);
     const rows = [];
     const formulas: string[] = [];
+    const styles: string[] = [];
     for (let r = full.r0; r <= r1; r++) {
+      const st = grid.styles?.[r];
+      if (st)
+        for (const [c, style] of Object.entries(st))
+          if (Number(c) >= full.c0 && Number(c) <= c1 && styles.length < 50) styles.push(`${colLetter(Number(c))}${r + 1}: ${JSON.stringify(style)}`);
       rows.push((grid.rows[r] ?? []).slice(full.c0, c1 + 1));
       const f = grid.formulas?.[r];
       if (f)
@@ -39,6 +50,10 @@ export default defineTool({
       rows,
       truncated: full.r1 > r1 && r1 < grid.rowCount - 1,
       formulas,
+      /** Formatting set in the draft (the file's own styles aren't read). */
+      styles,
+      conditional: (grid.conditional ?? []).map((f) => `${rangeRef(f)}: ${JSON.stringify(f.when)} → ${JSON.stringify(f.style)}`),
+      freeze: grid.freeze ?? null,
     };
   },
   toModelOutput(out) {
@@ -48,7 +63,10 @@ export default defineTool({
       type: "text",
       value:
         `「${out.sheet}」${out.range}${out.truncated ? "（已截断，可缩小范围继续读取）" : ""}\n${toMarkdownTable(cols, rows)}` +
-        (out.formulas.length ? `\n公式：\n${out.formulas.join("\n")}` : ""),
+        (out.formulas.length ? `\n公式：\n${out.formulas.join("\n")}` : "") +
+        (out.styles.length ? `\n草稿中设置的格式：\n${out.styles.join("\n")}` : "") +
+        (out.conditional.length ? `\n草稿中添加的条件格式：\n${out.conditional.join("\n")}` : "") +
+        (out.freeze ? `\n冻结窗格：前 ${out.freeze.rows} 行、前 ${out.freeze.cols} 列` : ""),
     };
   },
 });
