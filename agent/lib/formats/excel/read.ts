@@ -14,6 +14,8 @@ export type SheetGrid = {
   formulaCount: number;
   /** Names of other sheets that this sheet's formulas reference (e.g. =SUM(明细!D2:D9)). */
   referencedSheets: string[];
+  /** Formulas (without "="), row-aligned with `rows`: formulas[r]?.[c]. Sparse. */
+  formulas?: (Record<number, string> | undefined)[];
 };
 
 export type WorkbookGrid = {
@@ -60,6 +62,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
       let formulaCount = 0;
       const refs = new Set<string>();
       const rows: Cell[][] = [];
+      const formulas: (Record<number, string> | undefined)[] = [];
       for (let r = 0; r < rowCount; r++) {
         const src = data[r];
         const row: Cell[] = new Array(colCount).fill(null);
@@ -69,6 +72,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
             if (!cell) continue;
             if (cell.f) {
               formulaCount++;
+              (formulas[r] ??= {})[c] = cell.f;
               for (const ref of sheetRefs(cell.f)) refs.add(ref);
             }
             row[c] = cellValue(cell, XLSX.SSF);
@@ -88,6 +92,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         merges,
         formulaCount,
         referencedSheets: [...refs].filter((r) => r.toLowerCase() !== name.toLowerCase()),
+        formulas,
       };
     }),
     definedNames: ((wb.Workbook?.Names ?? []) as { Name: string; Ref: string }[]).map((n) => ({ name: n.Name, ref: n.Ref })),

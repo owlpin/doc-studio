@@ -1,6 +1,6 @@
 import type { DocStudioBridge } from "../../electron/bridge-types";
 
-export type { DocMeta, DocPreview, SettingsView } from "../../electron/bridge-types";
+export type { Cell, DocMeta, DocPreview, DraftInfo, DraftOp, SettingsView, SheetDiff } from "../../electron/bridge-types";
 
 declare global {
   interface Window {

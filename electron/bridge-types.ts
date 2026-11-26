@@ -1,7 +1,17 @@
 import type { DocMeta } from "../agent/lib/document-store";
+import type { SheetDiff } from "../agent/lib/drafts/engine";
+import type { DraftOp } from "../agent/lib/drafts/ops";
 import type { Cell } from "../agent/lib/formats/excel/read";
 
-export type { DocMeta };
+export type { Cell, DocMeta, DraftOp, SheetDiff };
+
+export type DraftInfo = {
+  /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
+  mode: "clean" | "draft" | "review";
+  entries: { id: string; label: string; author: "user" | "agent"; status: "applied" | "pending" }[];
+  canUndo: boolean;
+  canRedo: boolean;
+};
 
 export type DocPreview =
   | {
@@ -9,12 +19,29 @@ export type DocPreview =
       docId: string;
       sheets: { name: string; hidden: boolean; rowCount: number; colCount: number }[];
       sheet: string;
-      /** Raw A1-aligned grid (column headers are letters). */
+      /** First window of the raw A1-aligned grid; fetch the rest with `rows()`. */
       rows: Cell[][];
+      /** Total rows in the sheet. */
+      rowCount: number;
+      /** Content version: rows fetched under a different rev are stale. */
+      rev: string;
       colCount: number;
-      truncatedRows: number;
+      /** [row, col, formula without "="] for the rows included. */
+      formulas: [number, number, string][];
+      /** Highlights: vs the saved file (draft) or vs before the pending changes (review). */
+      diff: SheetDiff | null;
+      draft: DraftInfo;
     }
   | { kind: "report"; docId: string; markdown: string };
+
+export type SheetRows = {
+  sheet: string;
+  from: number;
+  rowCount: number;
+  rev: string;
+  rows: Cell[][];
+  formulas: [number, number, string][];
+};
 
 export type ProviderView = {
   /** A key is available (the user's own or a preset one). */
@@ -60,8 +87,23 @@ export type DocStudioBridge = {
   importDialog(): Promise<DocMeta[]>;
   importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[] }>;
   preview(docId: string, sheet?: string): Promise<DocPreview>;
+  /** Rows [from, to) of the sheet's current draft content (lazy loading). */
+  rows(docId: string, sheet: string, from: number, to: number): Promise<SheetRows>;
   saveAs(docId: string, sheet?: string): Promise<string | null>;
   removeDoc(docId: string): Promise<void>;
+  drafts: {
+    apply(docId: string, label: string, ops: DraftOp[]): Promise<string>;
+    undo(docId: string): Promise<void>;
+    redo(docId: string): Promise<void>;
+    accept(docId: string): Promise<void>;
+    reject(docId: string, entryId?: string): Promise<{ dropped: string[] }>;
+    discard(docId: string): Promise<void>;
+    commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }>;
+    summary(): Promise<Record<string, { changes: number; pending: number }>>;
+    onChanged(cb: (docId: string) => void): () => void;
+  };
+  /** Edit menu undo/redo (the renderer decides between text undo and draft undo). */
+  onEditCommand(cb: (cmd: "undo" | "redo") => void): () => void;
   revealWorkspace(): Promise<void>;
   onDocsChanged(cb: () => void): () => void;
   /** Fired by the app menu (⌘, / Ctrl+,). */

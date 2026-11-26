@@ -9,6 +9,10 @@ function openSettings() {
   win.webContents.send("settings:open");
 }
 
+function sendEdit(cmd: "undo" | "redo") {
+  (BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0])?.webContents.send("edit:command", cmd);
+}
+
 /** Native menu: Settings on ⌘, (Ctrl+, elsewhere) plus the standard Edit/View/Window roles. */
 export function installMenu({ isDev }: { isDev: boolean }) {
   const isMac = process.platform === "darwin";
@@ -43,8 +47,9 @@ export function installMenu({ isDev }: { isDev: boolean }) {
     {
       label: "编辑",
       submenu: [
-        { role: "undo", label: "撤销" },
-        { role: "redo", label: "重做" },
+        // The renderer routes these: text fields get native undo, the sheet gets draft undo.
+        { label: "撤销", accelerator: "CmdOrCtrl+Z", click: () => sendEdit("undo") },
+        { label: "重做", accelerator: isMac ? "Shift+Cmd+Z" : "Ctrl+Y", click: () => sendEdit("redo") },
         { type: "separator" },
         { role: "cut", label: "剪切" },
         { role: "copy", label: "复制" },

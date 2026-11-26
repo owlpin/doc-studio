@@ -152,7 +152,7 @@ function autoWidth(name: string, rows: Cell[][], c: number): number {
   return Math.min(Math.max(w + 2, 8), 60);
 }
 
-function toDate(s: string): Date | undefined {
+export function toDate(s: string): Date | undefined {
   const m = /^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}):(\d{2})(?::(\d{2}))?)?$/.exec(s);
   if (!m) return undefined;
   // ExcelJS writes Dates as UTC serials; build in UTC so the cell shows the same wall time.

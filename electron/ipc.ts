@@ -3,16 +3,17 @@ import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DocumentStore } from "../agent/lib/document-store";
+import { draftOpSchema } from "../agent/lib/drafts/ops";
+import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { IMPORTABLE_EXTENSIONS } from "../agent/lib/formats/registry";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 import type { DocPreview, ProviderPatch } from "./bridge-types";
 import { resetToPreset, saveProvider, settingsView, testProvider } from "./settings";
 
-const PREVIEW_MAX_ROWS = 100_000;
-
 export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   const { store } = opts;
+  const drafts = new DraftService(store, readWorkbook);
 
   ipcMain.handle("docs:list", () => store.list());
 
@@ -44,18 +45,26 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     const meta = await store.get(docId);
     const file = store.filePath(meta);
     if (meta.format === "report") return { kind: "report", docId, markdown: await readFile(file, "utf8") };
-    const wb = await readWorkbook(file);
-    const grid = findSheet(wb, sheet);
-    return {
-      kind: "excel",
-      docId,
-      sheets: wb.sheets.map((s) => ({ name: s.name, hidden: s.hidden, rowCount: s.rowCount, colCount: s.colCount })),
-      sheet: grid.name,
-      rows: grid.rows.slice(0, PREVIEW_MAX_ROWS),
-      colCount: grid.colCount,
-      truncatedRows: Math.max(0, grid.rows.length - PREVIEW_MAX_ROWS),
-    };
+    return { kind: "excel", docId, ...(await drafts.preview(docId, sheet)) };
   });
+
+  ipcMain.handle("docs:rows", (_e, docId: string, sheet: string, from: number, to: number) =>
+    drafts.rows(docId, String(sheet), Number(from) || 0, Number(to) || 0),
+  );
+
+  // Drafts: manual edits from the preview (agent tools write the same files from the eve server).
+  ipcMain.handle("drafts:apply", async (_e, docId: string, label: string, ops: unknown) => {
+    const parsed = draftOpSchema.array().min(1).parse(ops);
+    const { entry } = await drafts.addEntry(docId, { author: "user", label: String(label).slice(0, 80), ops: parsed });
+    return entry.id;
+  });
+  ipcMain.handle("drafts:undo", (_e, docId: string) => drafts.undo(docId));
+  ipcMain.handle("drafts:redo", (_e, docId: string) => drafts.redo(docId));
+  ipcMain.handle("drafts:accept", (_e, docId: string) => drafts.accept(docId));
+  ipcMain.handle("drafts:reject", (_e, docId: string, entryId?: string) => drafts.reject(docId, entryId));
+  ipcMain.handle("drafts:discard", (_e, docId: string) => drafts.discard(docId));
+  ipcMain.handle("drafts:commit", (_e, docId: string, name?: string) => drafts.commit(docId, name));
+  ipcMain.handle("drafts:summary", () => drafts.drafts.summary());
 
   ipcMain.handle("docs:saveAs", async (e, docId: string, sheet?: string) => {
     const meta = await store.get(docId);
@@ -81,7 +90,10 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     return res.filePath;
   });
 
-  ipcMain.handle("docs:remove", (_e, docId: string) => store.remove(docId));
+  ipcMain.handle("docs:remove", async (_e, docId: string) => {
+    await drafts.discard(docId);
+    await store.remove(docId);
+  });
   ipcMain.handle("workspace:reveal", async () => {
     await mkdir(store.docsDir, { recursive: true });
     await shell.openPath(store.root);
@@ -101,14 +113,32 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
 }
 
 /** Notify renderers when documents are added/removed (imports or tool output from the eve server). */
-export async function watchDocs(store: DocumentStore): Promise<FSWatcher> {
+export async function watchDocs(store: DocumentStore): Promise<FSWatcher[]> {
   await mkdir(store.docsDir, { recursive: true });
   let timer: NodeJS.Timeout | undefined;
-  return watch(store.docsDir, { recursive: true }, (_event, filename) => {
+  const docsWatcher = watch(store.docsDir, { recursive: true }, (_event, filename) => {
     if (filename && !String(filename).endsWith("meta.json") && String(filename).includes(path.sep)) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       for (const w of BrowserWindow.getAllWindows()) w.webContents.send("docs:changed");
     }, 150);
   });
+  // Draft changes (manual edits, agent edits, accept/reject) refresh the preview of that document.
+  const draftsDir = path.join(store.root, "drafts");
+  await mkdir(draftsDir, { recursive: true });
+  const pending = new Map<string, NodeJS.Timeout>();
+  const draftsWatcher = watch(draftsDir, (_event, filename) => {
+    const m = /^(d_[a-z0-9]+)\.json$/.exec(String(filename ?? ""));
+    if (!m) return;
+    const docId = m[1]!;
+    clearTimeout(pending.get(docId));
+    pending.set(
+      docId,
+      setTimeout(() => {
+        pending.delete(docId);
+        for (const w of BrowserWindow.getAllWindows()) w.webContents.send("drafts:changed", docId);
+      }, 60),
+    );
+  });
+  return [docsWatcher, draftsWatcher];
 }

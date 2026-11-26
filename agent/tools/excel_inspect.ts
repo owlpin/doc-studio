@@ -18,11 +18,15 @@ export default defineTool({
     sheet: sheetSchema.describe("只看某个工作表；省略则概览全部工作表"),
   }),
   async execute({ docId, sheet }) {
-    const { meta, wb } = await loadExcelDoc(docId);
+    const { meta, wb, draft } = await loadExcelDoc(docId);
+    const entries = draft.draft?.entries ?? [];
     const targets = sheet ? [findSheet(wb, sheet)] : wb.sheets.slice(0, MAX_SHEETS);
     return {
       docId,
       name: meta.name,
+      draft: entries.length
+        ? { changes: entries.length, pending: draft.pending.length, labels: entries.slice(-5).map((e) => e.label) }
+        : null,
       sheetNames: wb.sheets.map((s) => s.name),
       omittedSheets: sheet ? 0 : Math.max(0, wb.sheets.length - MAX_SHEETS),
       sheets: targets.map((grid) => {
@@ -47,6 +51,10 @@ export default defineTool({
       `文档 ${out.name}（${out.docId}）共 ${out.sheetNames.length} 个工作表：${out.sheetNames.join("、")}` +
         (out.omittedSheets ? `（另有 ${out.omittedSheets} 个未展开）` : ""),
     ];
+    if (out.draft)
+      parts.push(
+        `该文档有未保存的草稿：${out.draft.changes} 项修改（${out.draft.pending} 项待用户确认；最近：${out.draft.labels.join("、")}）。以下内容已包含草稿修改。`,
+      );
     for (const s of out.sheets) {
       parts.push(
         `\n## 工作表「${s.name}」${s.hidden ? "（隐藏）" : ""}\n已用范围 ${s.usedRange}；表头在第 ${s.headerRow} 行；数据 ${s.dataRows} 行；公式 ${s.formulaCount} 个；合并单元格 ${s.mergeCount} 处${s.merges.length ? `（${s.merges.join(", ")}）` : ""}`,

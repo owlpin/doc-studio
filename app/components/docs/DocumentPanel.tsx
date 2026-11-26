@@ -2,11 +2,13 @@ import { FileSpreadsheet, FileText, FolderOpen, Plus, Settings, Trash2 } from "l
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
 type Props = {
   docs: DocMeta[];
+  drafts: DraftSummary;
   activeId: string | null;
   onSelect: (id: string) => void;
   onImport: () => void;
@@ -15,7 +17,7 @@ type Props = {
 };
 
 /** Imported originals with their derived versions nested underneath (lineage via rootId). */
-export function DocumentPanel({ docs, activeId, onSelect, onImport, onRemove, onSettings }: Props) {
+export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onRemove, onSettings }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -52,11 +54,11 @@ export function DocumentPanel({ docs, activeId, onSelect, onImport, onRemove, on
         )}
         {groups.map(({ root, children }) => (
           <div key={root.id} className="mb-1">
-            <DocRow doc={root} active={root.id === activeId} onSelect={onSelect} onRemove={onRemove} />
+            <DocRow doc={root} draft={drafts[root.id]} active={root.id === activeId} onSelect={onSelect} onRemove={onRemove} />
             {children.length > 0 && (
               <div className="ml-3 border-l pl-1.5">
                 {children.map((d) => (
-                  <DocRow key={d.id} doc={d} active={d.id === activeId} onSelect={onSelect} onRemove={onRemove} child />
+                  <DocRow key={d.id} doc={d} draft={drafts[d.id]} active={d.id === activeId} onSelect={onSelect} onRemove={onRemove} child />
                 ))}
               </div>
             )}
@@ -88,8 +90,10 @@ function DocRow({
   child,
   onSelect,
   onRemove,
+  draft,
 }: {
   doc: DocMeta;
+  draft?: { changes: number; pending: number };
   active: boolean;
   child?: boolean;
   onSelect: (id: string) => void;
@@ -113,7 +117,15 @@ function DocRow({
         className={cn("mt-0.5 size-4 shrink-0", doc.format === "report" ? "text-sky-600" : "text-emerald-600", child && "size-3.5")}
       />
       <div className="min-w-0 flex-1">
-        <div className={cn("truncate", child && "text-xs")}>{doc.name}</div>
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className={cn("truncate", child && "text-xs")}>{doc.name}</span>
+          {draft && (
+            <span
+              className={cn("size-1.5 shrink-0 rounded-full", draft.pending ? "bg-amber-500" : "bg-sky-500")}
+              title={draft.pending ? `${draft.pending} 处 AI 修改待确认` : `${draft.changes} 处未保存的修改`}
+            />
+          )}
+        </div>
         {summary && <div className="line-clamp-1 text-[11px] text-muted-foreground">{summary}</div>}
       </div>
       <button

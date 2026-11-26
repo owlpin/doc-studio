@@ -1,10 +1,16 @@
 import { DocumentStore, type DocMeta } from "./document-store";
+import { DraftService, type Materialized } from "./drafts/service";
 import { findSheet, readWorkbook, type Cell, type SheetGrid, type WorkbookGrid } from "./formats/excel/read";
 import { tableFromGrid, type Table } from "./formats/excel/table";
 
 let shared: DocumentStore | undefined;
 export function store(): DocumentStore {
   return (shared ??= new DocumentStore());
+}
+
+let sharedDrafts: DraftService | undefined;
+export function drafts(): DraftService {
+  return (sharedDrafts ??= new DraftService(store(), readWorkbook));
 }
 
 export type LoadedSheet = {
@@ -17,12 +23,13 @@ export type LoadedSheet = {
   headerRow: number;
 };
 
-export async function loadExcelDoc(docId: string): Promise<{ meta: DocMeta; path: string; wb: WorkbookGrid }> {
-  const s = store();
-  const meta = await s.get(docId);
-  if (meta.format !== "excel") throw new Error(`文档「${meta.name}」不是表格（格式：${meta.format}）`);
-  const path = s.filePath(meta);
-  return { meta, path, wb: await readWorkbook(path) };
+/**
+ * A spreadsheet as the agent sees it: the saved file plus its draft (accepted and pending
+ * changes), so a tool call right after an edit reads the edited values.
+ */
+export async function loadExcelDoc(docId: string): Promise<{ meta: DocMeta; path: string; wb: WorkbookGrid; draft: Materialized }> {
+  const m = await drafts().load(docId);
+  return { meta: m.meta, path: m.path, wb: m.current, draft: m };
 }
 
 /** Load a sheet as a table. `headerRow` (1-based) overrides header detection. */

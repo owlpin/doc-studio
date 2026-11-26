@@ -1,7 +1,7 @@
 import { activeTurn } from "eve/events";
 import { useEveAgent } from "eve/react";
 import { useDefaultLayout } from "react-resizable-panels";
-import { FileUp, Plus, Send, Square } from "lucide-react";
+import { FileUp, Plus, Send, Square, X } from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -15,7 +15,8 @@ import {
 import { MessagePart } from "@/components/chat/MessagePart";
 import { PendingInteractions } from "@/components/chat/PendingInteractions";
 import { DocumentPanel } from "@/components/docs/DocumentPanel";
-import { PreviewPanel } from "@/components/preview/PreviewPanel";
+import { PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
+import { rangeLabel } from "@/components/preview/rangeLabel";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,8 +50,20 @@ const SUGGESTIONS = [
   "生成一份分析报告",
 ];
 
+const QUICK_ACTIONS = [
+  { label: "清洗", prompt: "清洗选中的区域：去除多余空格、统一数字和日期格式" },
+  { label: "填充空值", prompt: "合理填充选中区域中的空单元格" },
+  { label: "解释", prompt: "解释选中区域的内容（如果是公式，解释它在算什么）" },
+  { label: "做图表", prompt: "用选中的数据做一个合适的图表" },
+];
+
+/** Sheet name as written in a reference: quoted when it has spaces or punctuation. */
+function sheetRef(name: string) {
+  return /^[\p{L}\p{N}_]+$/u.test(name) ? name : `'${name.replace(/'/g, "''")}'`;
+}
+
 export function App() {
-  const { docs, refresh: refreshDocs } = useDocs();
+  const { docs, drafts, refresh: refreshDocs } = useDocs();
   // `#doc=<id>` deep link (also used by the smoke test) selects a document on launch.
   const [activeId, setActiveId] = useState<string | null>(
     () => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? null,
@@ -61,6 +74,11 @@ export function App() {
     location.hash.includes("settings"),
   );
   const activeDoc = docs.find((d) => d.id === activeId);
+  const [selection, setSelection] = useState<PreviewSelection | null>(null);
+  const selectionRef =
+    selection && selection.docId === activeId
+      ? `${sheetRef(selection.sheet)}!${rangeLabel(selection.sel)}`
+      : null;
 
   // A tool can open a document before the workspace watcher has refreshed the list. Refresh
   // once and show "opening" meanwhile instead of flashing the empty state.
@@ -85,17 +103,18 @@ export function App() {
   useEffect(() => bridge?.onOpenSettings(() => setSettingsOpen(true)), []);
 
   // The agent learns which document the user is looking at through clientContext on every turn.
-  const ctxRef = useRef({ activeDoc, docs });
-  ctxRef.current = { activeDoc, docs };
+  const ctxRef = useRef({ activeDoc, docs, selectionRef });
+  ctxRef.current = { activeDoc, docs, selectionRef };
 
   // Same-origin in both modes: Vite proxies /eve/v1 in dev, the app:// protocol in production.
   const agent = useEveAgent({
     prepareSend: (input) => {
-      const { activeDoc: a, docs: all } = ctxRef.current;
+      const { activeDoc: a, docs: all, selectionRef: sel } = ctxRef.current;
       return {
         ...input,
         clientContext: {
           activeDoc: a ? { docId: a.id, name: a.name, format: a.format } : null,
+          selection: sel,
           docs: all
             .slice(-20)
             .map((d) => ({ docId: d.id, name: d.name, format: d.format })),
@@ -126,9 +145,13 @@ export function App() {
           continue;
         seenCalls.current.add(p.callId);
         const out = p.output as Record<string, unknown> | undefined;
+        // New documents, and documents whose draft the agent just edited (so the user sees the review).
         const produced = (out?.newDocId ??
-          (p.name === "report_generate" ? out?.docId : undefined)) as
-          string | undefined;
+          (p.name === "report_generate" ||
+          p.name === "excel_transform" ||
+          p.name === "excel_edit"
+            ? out?.docId
+            : undefined)) as string | undefined;
         if (produced) setActiveId(produced);
       }
   }, [agent.messages]);
@@ -251,6 +274,7 @@ export function App() {
         <div className="flex min-h-0 flex-1">
           <DocumentPanel
             docs={docs}
+            drafts={drafts}
             activeId={activeId}
             onSelect={setActiveId}
             onImport={() => void importDialog()}
@@ -356,8 +380,25 @@ export function App() {
                   }}
                   className="mx-auto w-full max-w-3xl px-6 pb-5"
                 >
+                  {selectionRef && (
+                    <div className="mb-1.5 flex flex-wrap gap-1.5">
+                      {QUICK_ACTIONS.map((q) => (
+                        <Button
+                          key={q.label}
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          className="h-6 rounded-full px-2.5 text-xs font-normal"
+                          disabled={resuming}
+                          onClick={() => submit(q.prompt)}
+                        >
+                          {q.label}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
                   {activeDoc && (
-                    <div className="mb-1.5 flex min-w-0 text-xs text-muted-foreground">
+                    <div className="mb-1.5 flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
                       <span className="shrink-0">上下文：</span>
                       <span
                         className="truncate font-medium text-foreground"
@@ -365,6 +406,19 @@ export function App() {
                       >
                         {activeDoc.name}
                       </span>
+                      {selectionRef && (
+                        <span className="flex shrink-0 items-center gap-0.5 rounded bg-primary/10 py-0.5 pr-0.5 pl-1.5 font-mono text-foreground">
+                          {selectionRef}
+                          <button
+                            type="button"
+                            aria-label="不使用选区"
+                            className="rounded p-0.5 hover:bg-primary/15"
+                            onClick={() => setSelection(null)}
+                          >
+                            <X className="size-3" />
+                          </button>
+                        </span>
+                      )}
                     </div>
                   )}
                   <div className="flex items-end gap-2 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
@@ -417,6 +471,9 @@ export function App() {
                   doc={activeDoc}
                   opening={opening}
                   onSave={(id, sheet) => actions.saveDoc(id, sheet)}
+                  onOpenDoc={setActiveId}
+                  onSelectionChange={setSelection}
+                  flash={flash}
                 />
               </aside>
             </ResizablePanel>

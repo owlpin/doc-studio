@@ -1,0 +1,148 @@
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+import { drafts, loadExcelDoc } from "../lib/excel-context";
+import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
+import type { DraftOp } from "../lib/drafts/ops";
+import { colIndex, colLetter, parseRange } from "../lib/formats/excel/a1";
+import { findSheet, type Cell } from "../lib/formats/excel/read";
+import { docIdSchema, scalarSchema, sheetSchema } from "../lib/formats/excel/schemas";
+
+const range = z.string().describe("A1 范围，如 B5 或 B2:D10");
+const colRef = z.string().regex(/^[A-Za-z]{1,3}$/).describe("列字母，如 C");
+
+const actionSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("set"),
+    range,
+    values: z
+      .union([scalarSchema, z.array(z.array(scalarSchema))])
+      .describe("单个值（填满整个范围）或二维数组（按行）。以 = 开头的字符串作为公式写入"),
+  }),
+  z.object({
+    type: z.literal("formula"),
+    range,
+    formula: z.string().describe("Excel 公式，{row} 会替换为每一行的行号，如 =C{row}*D{row}"),
+  }),
+  z.object({ type: z.literal("clear"), range }),
+  z.object({ type: z.literal("insertRows"), before: z.number().int().min(1).describe("在这一行（1 起）之前插入"), count: z.number().int().min(1).max(10_000).default(1) }),
+  z.object({ type: z.literal("deleteRows"), from: z.number().int().min(1), count: z.number().int().min(1).max(100_000).default(1) }),
+  z.object({ type: z.literal("insertColumns"), before: colRef, count: z.number().int().min(1).max(200).default(1) }),
+  z.object({ type: z.literal("deleteColumns"), from: colRef, count: z.number().int().min(1).max(200).default(1) }),
+]);
+
+type Action = z.infer<typeof actionSchema>;
+
+const MAX_CELLS = 200_000;
+
+function toOps(sheet: string, actions: Action[], dims: { rows: number; cols: number }): DraftOp[] {
+  const ops: DraftOp[] = [];
+  let cellsTotal = 0;
+  for (const a of actions) {
+    switch (a.type) {
+      case "set":
+      case "formula":
+      case "clear": {
+        const r = parseRange(a.range, Math.max(dims.rows, 1), Math.max(dims.cols, 1));
+        const n = (r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1);
+        cellsTotal += n;
+        if (n <= 0 || cellsTotal > MAX_CELLS) throw new Error(`范围 ${a.range} 过大或无效（单次最多 ${MAX_CELLS} 个单元格）`);
+        const cells: Extract<DraftOp, { kind: "setCells" }>["cells"] = [];
+        for (let row = r.r0; row <= r.r1; row++)
+          for (let col = r.c0; col <= r.c1; col++) {
+            let v: Cell = null;
+            let f: string | undefined;
+            if (a.type === "set") {
+              if (Array.isArray(a.values)) {
+                const line = a.values[row - r.r0];
+                if (!line || col - r.c0 >= line.length) continue; // shorter matrix: leave the rest untouched
+                v = line[col - r.c0] ?? null;
+              } else v = a.values;
+              if (typeof v === "string" && v.startsWith("=") && v.length > 1) {
+                f = v.slice(1);
+                v = null;
+              }
+            } else if (a.type === "formula") {
+              f = a.formula.replace(/^=/, "").replaceAll("{row}", String(row + 1));
+            }
+            cells.push(f ? { r: row, c: col, v, f } : { r: row, c: col, v });
+          }
+        ops.push({ kind: "setCells", sheet, cells });
+        dims.rows = Math.max(dims.rows, r.r1 + 1);
+        dims.cols = Math.max(dims.cols, r.c1 + 1);
+        break;
+      }
+      case "insertRows":
+        ops.push({ kind: "insertRows", sheet, at: a.before - 1, count: a.count });
+        dims.rows += a.count;
+        break;
+      case "deleteRows":
+        ops.push({ kind: "deleteRows", sheet, at: a.from - 1, count: a.count });
+        dims.rows = Math.max(0, dims.rows - a.count);
+        break;
+      case "insertColumns":
+        ops.push({ kind: "insertCols", sheet, at: colIndex(a.before), count: a.count });
+        dims.cols += a.count;
+        break;
+      case "deleteColumns":
+        ops.push({ kind: "deleteCols", sheet, at: colIndex(a.from), count: a.count });
+        dims.cols = Math.max(0, dims.cols - a.count);
+        break;
+    }
+  }
+  return ops;
+}
+
+function labelFor(actions: Action[]): string {
+  const names = actions.map((a) => {
+    switch (a.type) {
+      case "set":
+        return `编辑 ${a.range.toUpperCase()}`;
+      case "formula":
+        return `公式 ${a.range.toUpperCase()}`;
+      case "clear":
+        return `清除 ${a.range.toUpperCase()}`;
+      case "insertRows":
+        return `插入 ${a.count} 行`;
+      case "deleteRows":
+        return `删除第 ${a.from}${a.count > 1 ? `-${a.from + a.count - 1}` : ""} 行`;
+      case "insertColumns":
+        return `插入 ${a.count} 列`;
+      case "deleteColumns":
+        return `删除 ${a.from.toUpperCase()}${a.count > 1 ? `-${colLetter(colIndex(a.from) + a.count - 1)}` : ""} 列`;
+    }
+  });
+  const label = names.slice(0, 3).join("、");
+  return names.length > 3 ? `${label} 等 ${names.length} 项` : label;
+}
+
+export default defineTool({
+  label: { start: ({ actions }) => `编辑单元格（${actions.length} 项）` },
+  description:
+    "按单元格位置编辑表格，结果写入草稿（原文件不变），用户在预览中看到高亮并确认。适合：改具体单元格的值、写入或填充公式、清空区域、" +
+    "插入/删除行列。按列批量清洗（去重、去空白、替换等）用 excel_transform。actions 按顺序执行，后面的行号/列号基于前面执行后的表格。" +
+    "插入删除行列时，公式中的引用会像 Excel 一样自动调整。",
+  inputSchema: z.object({
+    docId: docIdSchema,
+    sheet: sheetSchema,
+    actions: z.array(actionSchema).min(1).max(100),
+  }),
+  async execute({ docId, sheet, actions }) {
+    const { meta, wb } = await loadExcelDoc(docId);
+    const grid = findSheet(wb, sheet);
+    const ops = toOps(grid.name, actions, { rows: grid.rowCount, cols: grid.colCount });
+    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label: labelFor(actions), ops });
+    return {
+      docId,
+      name: meta.name,
+      sheet: grid.name,
+      entryId: entry.id,
+      status: entry.status,
+      label: entry.label,
+      log: logs,
+      changes: summarizeDiffs(diffs),
+    };
+  },
+  toModelOutput(out) {
+    return { type: "text", value: [draftOutcome(out), ...out.log.map((l) => `- ${l}`)].join("\n") };
+  },
+});

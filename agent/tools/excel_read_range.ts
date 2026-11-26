@@ -23,7 +23,14 @@ export default defineTool({
     const r1 = Math.min(full.r1, grid.rowCount - 1, full.r0 + maxRows - 1);
     const c1 = Math.min(full.c1, grid.colCount - 1);
     const rows = [];
-    for (let r = full.r0; r <= r1; r++) rows.push((grid.rows[r] ?? []).slice(full.c0, c1 + 1));
+    const formulas: string[] = [];
+    for (let r = full.r0; r <= r1; r++) {
+      rows.push((grid.rows[r] ?? []).slice(full.c0, c1 + 1));
+      const f = grid.formulas?.[r];
+      if (f)
+        for (const [c, text] of Object.entries(f))
+          if (Number(c) >= full.c0 && Number(c) <= c1 && formulas.length < 50) formulas.push(`${colLetter(Number(c))}${r + 1}: =${text}`);
+    }
     return {
       sheet: grid.name,
       range: rows.length ? rangeRef({ r0: full.r0, c0: full.c0, r1, c1 }) : "(空)",
@@ -31,6 +38,7 @@ export default defineTool({
       columns: Array.from({ length: Math.max(0, c1 - full.c0 + 1) }, (_, i) => colLetter(full.c0 + i)),
       rows,
       truncated: full.r1 > r1 && r1 < grid.rowCount - 1,
+      formulas,
     };
   },
   toModelOutput(out) {
@@ -38,7 +46,9 @@ export default defineTool({
     const rows = clipRows(out.rows, out.rows.length).map((r, i) => [out.firstRow + i, ...r]);
     return {
       type: "text",
-      value: `「${out.sheet}」${out.range}${out.truncated ? "（已截断，可缩小范围继续读取）" : ""}\n${toMarkdownTable(cols, rows)}`,
+      value:
+        `「${out.sheet}」${out.range}${out.truncated ? "（已截断，可缩小范围继续读取）" : ""}\n${toMarkdownTable(cols, rows)}` +
+        (out.formulas.length ? `\n公式：\n${out.formulas.join("\n")}` : ""),
     };
   },
 });

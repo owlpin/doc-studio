@@ -8,6 +8,7 @@ const dir = await tmpDir();
 process.env.DOC_STUDIO_WORKSPACE = path.join(dir, "ws");
 
 const { DocumentStore } = await import("../agent/lib/document-store");
+const { drafts } = await import("../agent/lib/excel-context");
 const docList = (await import("../agent/tools/doc_list")).default;
 const inspect = (await import("../agent/tools/excel_inspect")).default;
 const readRange = (await import("../agent/tools/excel_read_range")).default;
@@ -66,29 +67,25 @@ describe("tools", () => {
     expect(out.rows[0]).toEqual(["A 型", 1210]);
   });
 
-  it("excel_transform creates a new version and leaves the original", async () => {
-    const t = transform as unknown as AnyTool & { approval: { request: (c: any) => Promise<string> } };
+  it("excel_transform writes a pending draft and leaves the original", async () => {
     const ops = [{ op: "trim" }, { op: "dedupe" }, { op: "cast", column: "销量", to: "number" }];
-    // small deletion -> no approval needed... except 1/5 rows = 20% < 30%
-    expect(await t.approval.request({ toolInput: { docId, ops } })).toBe("not-applicable");
-    // deleting most rows -> approval
-    expect(
-      await t.approval.request({ toolInput: { docId, ops: [{ op: "deleteRows", where: [{ column: "单价", op: "lte", value: 30 }] }] } }),
-    ).toBe("user-approval");
-
     const before = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
     const { out, model } = await run(transform, { docId, ops });
     expect(out.rowsBefore).toBe(5);
     expect(out.rowsAfter).toBe(4);
-    expect(out.name).toBe("销售明细（修改）.xlsx");
-    expect(out.warnings.join()).toMatch(/标题行/);
-    expect(model.value).toContain(out.newDocId);
+    expect(out.status).toBe("pending"); // a row was removed -> needs review
+    expect(out.changes.removedRows).toBe(1);
+    expect(model.value).toMatch(/草稿/);
     const after = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
     expect(after.equals(before)).toBe(true);
 
-    const { out: again } = await run(inspect, { docId: out.newDocId, sheet: "销售" });
-    expect(again.sheets[0].headerRow).toBe(1);
+    // Reads see the draft (title row kept, header still on row 2).
+    const { out: again, model: inspected } = await run(inspect, { docId, sheet: "销售" });
+    expect(again.sheets[0].headerRow).toBe(2);
+    expect(again.sheets[0].dataRows).toBe(4);
     expect(again.sheets[0].columns.find((c: any) => c.name === "销量").type).toBe("number");
+    expect(inspected.value).toMatch(/未保存的草稿/);
+    await drafts().discard(docId);
   });
 
   it("excel_write split + append", async () => {

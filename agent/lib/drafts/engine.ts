@@ -1,0 +1,497 @@
+import { colLetter } from "../formats/excel/a1";
+import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
+import { applyTransforms, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
+import type { DraftOp } from "./ops";
+
+/**
+ * A sheet inside a draft. Besides the values it tracks provenance: rowOrigin[r] / colOrigin[c]
+ * is the row / column of the *starting* state this cell came from (null = inserted). The diff
+ * view and the style-preserving writer are both built on these.
+ *
+ * Invariant: every row array has exactly `colCount` cells.
+ */
+export type SheetState = SheetGrid & {
+  formulas: (Record<number, string> | undefined)[];
+  rowOrigin: (number | null)[];
+  colOrigin: (number | null)[];
+};
+
+export type DraftState = { sheets: SheetState[]; definedNames: WorkbookGrid["definedNames"] };
+
+/** Sheets this module has already copied, so replays may mutate them in place. */
+const owned = new WeakSet<SheetState>();
+
+/** Wrap a parsed workbook as a draft starting point (shares arrays until first mutation). */
+export function initialState(wb: WorkbookGrid): DraftState {
+  return {
+    definedNames: wb.definedNames,
+    sheets: wb.sheets.map((g) => ({
+      ...g,
+      formulas: g.formulas ?? [],
+      rowOrigin: g.rows.map((_, i) => i),
+      colOrigin: Array.from({ length: g.colCount }, (_, i) => i),
+    })),
+  };
+}
+
+/** Same content, provenance reset to identity (diff a later step against this one). */
+export function reorigin(state: DraftState): DraftState {
+  return {
+    definedNames: state.definedNames,
+    sheets: state.sheets.map((s) => ({
+      ...s,
+      rowOrigin: s.rows.map((_, i) => i),
+      colOrigin: Array.from({ length: s.colCount }, (_, i) => i),
+    })),
+  };
+}
+
+function own(state: DraftState, i: number): SheetState {
+  const s = state.sheets[i]!;
+  if (owned.has(s)) return s;
+  const width = s.colCount;
+  const copy: SheetState = {
+    ...s,
+    rows: s.rows.map((r) => (r.length === width ? [...r] : Array.from({ length: width }, (_, c) => r[c] ?? null))),
+    formulas: s.formulas.map((f) => (f ? { ...f } : undefined)),
+    rowOrigin: [...s.rowOrigin],
+    colOrigin: [...s.colOrigin],
+    merges: [...s.merges],
+  };
+  owned.add(copy);
+  state.sheets[i] = copy;
+  return copy;
+}
+
+function sheetIndex(state: DraftState, name: string): number {
+  const i = state.sheets.findIndex((s) => s.name === name);
+  if (i < 0) throw new Error(`工作表「${name}」不存在`);
+  return i;
+}
+
+function recount(s: SheetState) {
+  s.rowCount = s.rows.length;
+  let n = 0;
+  for (const f of s.formulas) if (f) n += Object.keys(f).length;
+  s.formulaCount = n;
+}
+
+function growCols(s: SheetState, width: number) {
+  if (width <= s.colCount) return;
+  for (const r of s.rows) while (r.length < width) r.push(null);
+  while (s.colOrigin.length < width) s.colOrigin.push(null);
+  s.colCount = width;
+}
+
+function growRows(s: SheetState, count: number) {
+  while (s.rows.length < count) {
+    s.rows.push(new Array<Cell>(s.colCount).fill(null));
+    s.rowOrigin.push(null);
+  }
+}
+
+/** Apply one op in place. Returns a human-readable log line. */
+export function applyOp(state: DraftState, op: DraftOp): string {
+  const i = sheetIndex(state, op.sheet);
+  const s = own(state, i);
+  switch (op.kind) {
+    case "setCells": {
+      for (const cell of op.cells) {
+        growCols(s, cell.c + 1);
+        growRows(s, cell.r + 1);
+        s.rows[cell.r]![cell.c] = cell.v === "" ? null : cell.v;
+        while (s.formulas.length <= cell.r) s.formulas.push(undefined);
+        if (cell.f) (s.formulas[cell.r] ??= {})[cell.c] = cell.f.replace(/^=/, "");
+        else if (s.formulas[cell.r]) delete s.formulas[cell.r]![cell.c];
+      }
+      recount(s);
+      return `修改 ${op.cells.length} 个单元格`;
+    }
+    case "clearRange": {
+      let n = 0;
+      const r1 = Math.min(op.r1, s.rows.length - 1);
+      const c1 = Math.min(op.c1, s.colCount - 1);
+      for (let r = op.r0; r <= r1; r++) {
+        const row = s.rows[r]!;
+        const f = s.formulas[r];
+        for (let c = op.c0; c <= c1; c++) {
+          if (row[c] !== null || f?.[c] !== undefined) n++;
+          row[c] = null;
+          if (f) delete f[c];
+        }
+      }
+      recount(s);
+      return `清除 ${n} 个单元格`;
+    }
+    case "insertRows":
+    case "deleteRows": {
+      const at = Math.min(op.at, s.rows.length);
+      while (s.formulas.length < at) s.formulas.push(undefined);
+      if (op.kind === "insertRows") {
+        const blank = Array.from({ length: op.count }, () => new Array<Cell>(s.colCount).fill(null));
+        s.rows.splice(at, 0, ...blank);
+        s.formulas.splice(at, 0, ...new Array(op.count).fill(undefined));
+        s.rowOrigin.splice(at, 0, ...new Array<null>(op.count).fill(null));
+      } else {
+        s.rows.splice(at, op.count);
+        s.formulas.splice(at, op.count);
+        s.rowOrigin.splice(at, op.count);
+      }
+      shiftAllFormulas(state, s.name, "row", at, op.kind === "insertRows" ? op.count : -op.count);
+      recount(s);
+      return `${op.kind === "insertRows" ? "插入" : "删除"} ${op.count} 行（第 ${at + 1} 行${op.kind === "insertRows" ? "前" : "起"}）`;
+    }
+    case "insertCols":
+    case "deleteCols": {
+      const at = Math.min(op.at, s.colCount);
+      const insert = op.kind === "insertCols";
+      for (const r of s.rows) {
+        if (insert) r.splice(at, 0, ...new Array<Cell>(op.count).fill(null));
+        else r.splice(at, op.count);
+      }
+      if (insert) s.colOrigin.splice(at, 0, ...new Array<null>(op.count).fill(null));
+      else s.colOrigin.splice(at, op.count);
+      s.colCount = insert ? s.colCount + op.count : Math.max(0, s.colCount - Math.min(op.count, s.colCount - at));
+      s.formulas = s.formulas.map((f) => (f ? remapKeys(f, at, insert ? op.count : -op.count) : f));
+      shiftAllFormulas(state, s.name, "col", at, insert ? op.count : -op.count);
+      recount(s);
+      return `${insert ? "插入" : "删除"} ${op.count} 列（${colLetter(at)} 列${insert ? "前" : "起"}）`;
+    }
+    case "transform":
+      return applyTransformOp(s, op.headerRow, op.ops);
+  }
+}
+
+function remapKeys(f: Record<number, string>, at: number, delta: number): Record<number, string> | undefined {
+  const out: Record<number, string> = {};
+  let any = false;
+  for (const [k, v] of Object.entries(f)) {
+    const c = Number(k);
+    if (c < at) out[c] = v;
+    else if (delta > 0) out[c + delta] = v;
+    else if (c >= at - delta) out[c + delta] = v;
+    else continue; // deleted
+    any = true;
+  }
+  return any ? out : undefined;
+}
+
+/** Table-level transform (the existing excel_transform ops) applied to a sheet in place. */
+function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof applyTransforms>[1]): string {
+  const t0 = tableFromGrid(s, h);
+  const width = t0.columns.length;
+  const tableRows: Cell[][] = [];
+  for (let r = h + 1; r < s.rows.length; r++) {
+    const row = s.rows[r]!.slice(0, width);
+    if (!row.some((v) => v !== null && v !== "")) continue;
+    rowSource.set(row, r);
+    tableRows.push(row);
+  }
+  const { table, log } = applyTransforms({ columns: t0.columns, rows: tableRows }, ops);
+  const newWidth = table.columns.length;
+
+  // Rows above the header (titles, notes) stay where they are.
+  let topWidth = 0;
+  for (let r = 0; r < h; r++) {
+    const row = s.rows[r]!;
+    for (let c = row.length - 1; c >= topWidth; c--) if (row[c] !== null && row[c] !== "") topWidth = c + 1;
+  }
+  const width2 = Math.max(newWidth, topWidth, 1);
+  const pad = (row: Cell[]) => {
+    const out = row.slice(0, width2);
+    while (out.length < width2) out.push(null);
+    return out;
+  };
+
+  const origins = table.colOrigins ?? [];
+  const oldHeader = s.rows[h] ?? [];
+  const header = table.columns.map((name, c) => {
+    const oc = origins[c];
+    // Keep the original header cell (even an empty one) unless the column was renamed or added.
+    return oc !== undefined && t0.columns[oc] === name ? (oldHeader[oc] ?? null) : name;
+  });
+
+  const rows: Cell[][] = [...s.rows.slice(0, h).map(pad), pad(header), ...table.rows.map(pad)];
+  const rowOrigin = [
+    ...s.rowOrigin.slice(0, h),
+    s.rowOrigin[h] ?? null,
+    ...table.rows.map((r) => s.rowOrigin[rowSource.get(r)!] ?? null),
+  ];
+  const colOrigin = Array.from({ length: width2 }, (_, c) => {
+    if (c < newWidth) {
+      const oc = origins[c];
+      return oc === undefined ? null : (s.colOrigin[oc] ?? null);
+    }
+    return s.colOrigin[c] ?? null;
+  });
+
+  // Formulas: carry unchanged formula cells along; add computed-column formulas.
+  const formulas: (Record<number, string> | undefined)[] = s.formulas.slice(0, h);
+  // A formula cell whose value the transform didn't touch moves with its row/column, and its
+  // relative references follow (Excel does the same when sorting or filtering rows).
+  const keepIfStill = (newR: number, srcR: number, row: Cell[]) => {
+    const src = s.formulas[srcR];
+    let out: Record<number, string> | undefined;
+    if (src)
+      for (let c = 0; c < newWidth; c++) {
+        const oc = origins[c];
+        if (oc === undefined || !src[oc] || row[c] !== s.rows[srcR]![oc]) continue;
+        (out ??= {})[c] = translateFormula(src[oc]!, newR - srcR, c - oc);
+      }
+    return out;
+  };
+  formulas[h] = keepIfStill(h, h, header);
+  const templates = table.columns.map((_, c) => {
+    const tpl = table.formulas?.[c];
+    if (!tpl) return undefined;
+    try {
+      return resolveFormula(tpl, table.columns);
+    } catch {
+      return undefined; // referenced column dropped later -> values only
+    }
+  });
+  table.rows.forEach((row, i) => {
+    const newR = h + 1 + i;
+    let f = keepIfStill(newR, rowSource.get(row)!, row);
+    templates.forEach((tpl, c) => {
+      if (tpl) (f ??= {})[c] = tpl.replaceAll("{row}", String(newR + 1));
+    });
+    formulas[newR] = f;
+  });
+
+  s.rows = rows;
+  s.rowOrigin = rowOrigin;
+  s.colOrigin = colOrigin;
+  s.formulas = formulas;
+  s.colCount = width2;
+  recount(s);
+  return log.join("；");
+}
+
+// ---------------------------------------------------------------- formula reference shifting
+
+const REF_RE =
+  /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?/y;
+
+function colIndex(letters: string): number {
+  let n = 0;
+  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+function sheetOf(prefix: string | undefined): string | undefined {
+  if (!prefix) return undefined;
+  return prefix.startsWith("'") ? prefix.slice(1, -1).replace(/''/g, "'") : prefix;
+}
+
+/** Shift a 0-based index range [a, b] for an insert (delta > 0) or delete (delta < 0) at `at`. */
+function shiftSpan(a: number, b: number, at: number, delta: number): [number, number] | null {
+  if (delta > 0) return [a >= at ? a + delta : a, b >= at ? b + delta : b];
+  const n = -delta;
+  const na = a < at ? a : a < at + n ? at : a - n;
+  const nb = b < at ? b : b < at + n ? at - 1 : b - n;
+  return nb < na ? null : [na, nb];
+}
+
+type Ref = { sheet: string | undefined; a: { c: number; r: number }; b: { c: number; r: number } | null; abs: [boolean, boolean, boolean, boolean] };
+
+/** Rewrite every A1 reference in a formula (string literals and function names are left alone). */
+function rewriteRefs(f: string, fn: (ref: Ref, text: string) => string): string {
+  let out = "";
+  let i = 0;
+  while (i < f.length) {
+    const ch = f[i]!;
+    if (ch === '"') {
+      const end = f.indexOf('"', i + 1);
+      const stop = end < 0 ? f.length : end + 1;
+      out += f.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    const prev = i > 0 ? f[i - 1]! : "";
+    REF_RE.lastIndex = i;
+    const m = /[\w.$]/.test(prev) ? null : REF_RE.exec(f);
+    // Skip function names like LOG10( and things glued to letters/digits.
+    if (!m || /[\w(]/.test(f[REF_RE.lastIndex] ?? "")) {
+      out += ch;
+      i++;
+      continue;
+    }
+    const [text, prefix, d1, c1, d2, r1, d3, c2, d4, r2] = m;
+    const ref: Ref = {
+      sheet: sheetOf(prefix),
+      a: { c: colIndex(c1!), r: Number(r1) - 1 },
+      b: c2 ? { c: colIndex(c2), r: Number(r2) - 1 } : null,
+      abs: [d1 === "$", d2 === "$", d3 === "$", d4 === "$"],
+    };
+    out += fn(ref, text);
+    i += text.length;
+  }
+  return out;
+}
+
+function formatRef(prefix: string | undefined, ref: Ref): string {
+  const pre = prefix ? `${prefix}!` : "";
+  const cell = (p: { c: number; r: number }, cd: boolean, rd: boolean) => `${cd ? "$" : ""}${colLetter(p.c)}${rd ? "$" : ""}${p.r + 1}`;
+  return pre + cell(ref.a, ref.abs[0], ref.abs[1]) + (ref.b ? `:${cell(ref.b, ref.abs[2], ref.abs[3])}` : "");
+}
+
+function prefixOf(text: string): string | undefined {
+  const bang = text.lastIndexOf("!");
+  return bang < 0 ? undefined : text.slice(0, bang);
+}
+
+/**
+ * Adjust A1 references in a formula after rows/columns were inserted or deleted in `target`,
+ * the way Excel does (ranges grow/shrink, references into deleted cells become #REF!).
+ * `inTarget` = the formula lives on the target sheet (so unqualified refs point at it).
+ */
+export function shiftFormula(f: string, target: string, inTarget: boolean, axis: "row" | "col", at: number, delta: number): string {
+  const lower = target.toLowerCase();
+  return rewriteRefs(f, (ref, text) => {
+    const applies = ref.sheet === undefined ? inTarget : ref.sheet.toLowerCase() === lower;
+    if (!applies) return text;
+    const b = ref.b ?? ref.a;
+    const span = axis === "row" ? shiftSpan(ref.a.r, b.r, at, delta) : shiftSpan(ref.a.c, b.c, at, delta);
+    const prefix = prefixOf(text);
+    if (!span) return `${prefix ? `${prefix}!` : ""}#REF!`;
+    const [na, nb] = span;
+    const a2 = axis === "row" ? { c: ref.a.c, r: na } : { c: na, r: ref.a.r };
+    const b2 = axis === "row" ? { c: b.c, r: nb } : { c: nb, r: b.r };
+    return formatRef(prefix, { ...ref, a: a2, b: ref.b ? b2 : null });
+  });
+}
+
+/** Excel copy/move semantics: relative parts of every reference move by (dRow, dCol). */
+export function translateFormula(f: string, dRow: number, dCol: number): string {
+  if (!dRow && !dCol) return f;
+  return rewriteRefs(f, (ref, text) => {
+    const move = (p: { c: number; r: number }, cAbs: boolean, rAbs: boolean) => ({ c: cAbs ? p.c : p.c + dCol, r: rAbs ? p.r : p.r + dRow });
+    const a = move(ref.a, ref.abs[0], ref.abs[1]);
+    const b = ref.b ? move(ref.b, ref.abs[2], ref.abs[3]) : null;
+    const prefix = prefixOf(text);
+    if (a.r < 0 || a.c < 0 || (b && (b.r < 0 || b.c < 0))) return `${prefix ? `${prefix}!` : ""}#REF!`;
+    return formatRef(prefix, { ...ref, a, b });
+  });
+}
+
+function shiftAllFormulas(state: DraftState, target: string, axis: "row" | "col", at: number, delta: number) {
+  const needle = target.toLowerCase();
+  state.sheets.forEach((s0, idx) => {
+    const inTarget = s0.name === target;
+    const touches = (f: string) => inTarget || f.toLowerCase().includes(`${needle}!`) || f.toLowerCase().includes(`${needle}'!`);
+    if (!s0.formulas.some((row) => row && Object.values(row).some(touches))) return;
+    const s = inTarget ? s0 : own(state, idx);
+    for (const row of s.formulas) {
+      if (!row) continue;
+      for (const k of Object.keys(row)) {
+        const f = row[Number(k)]!;
+        if (touches(f)) row[Number(k)] = shiftFormula(f, target, inTarget, axis, at, delta);
+      }
+    }
+  });
+}
+
+// ---------------------------------------------------------------- diff
+
+export type SheetDiff = {
+  /** [row, col, previous value] in `after` coordinates (capped). */
+  changed: [number, number, Cell][];
+  changedCount: number;
+  addedRows: number[];
+  addedCols: number[];
+  /** Deleted rows to show as ghosts: insert before display row `at` (capped). */
+  removedRows: { at: number; cells: Cell[] }[];
+  removedRowCount: number;
+  removedColCount: number;
+};
+
+/** Compare `after` with `before`; `after`'s origins must index into `before`. */
+export function diffSheet(before: SheetState | undefined, after: SheetState, caps = { changed: 50_000, removed: 2_000 }): SheetDiff {
+  const diff: SheetDiff = {
+    changed: [],
+    changedCount: 0,
+    addedRows: [],
+    addedCols: [],
+    removedRows: [],
+    removedRowCount: 0,
+    removedColCount: 0,
+  };
+  if (!before) {
+    diff.addedRows = after.rows.map((_, i) => i);
+    return diff;
+  }
+  after.colOrigin.forEach((o, c) => o === null && diff.addedCols.push(c));
+  const usedRows = new Uint8Array(before.rows.length);
+  const usedCols = new Uint8Array(before.colCount);
+  for (const o of after.colOrigin) if (o !== null && o < usedCols.length) usedCols[o] = 1;
+  diff.removedColCount = usedCols.reduce((n, u) => n + (u ? 0 : 1), 0);
+
+  after.rows.forEach((row, r) => {
+    const ro = after.rowOrigin[r];
+    if (ro === null || ro === undefined || ro >= before.rows.length) {
+      diff.addedRows.push(r);
+      return;
+    }
+    usedRows[ro] = 1;
+    const prev = before.rows[ro]!;
+    const af = after.formulas[r];
+    const bf = before.formulas[ro];
+    for (let c = 0; c < row.length; c++) {
+      const co = after.colOrigin[c];
+      if (co === null || co === undefined) continue;
+      const old = prev[co] ?? null;
+      const now = row[c] ?? null;
+      // A formula whose text shifted but whose value is the same is not a change.
+      const formulaChanged = Boolean(af?.[c]) !== Boolean(bf?.[co]);
+      if (old !== now || formulaChanged) {
+        if (diff.changed.length < caps.changed) diff.changed.push([r, c, old]);
+        diff.changedCount++;
+      }
+    }
+  });
+
+  // Ghost rows go where they would have been among the surviving rows (by original position).
+  const keptOrigins = after.rowOrigin.filter((o): o is number => o !== null).sort((a, b) => a - b);
+  const displayIndexForOrigin = new Map<number, number>();
+  after.rowOrigin.forEach((o, r) => o !== null && displayIndexForOrigin.set(o, r));
+  for (let k = 0; k < before.rows.length; k++) {
+    if (usedRows[k]) continue;
+    const row = before.rows[k]!;
+    // Deleted blank rows aren't worth showing or counting.
+    if (!row.some((v) => v !== null && v !== "")) continue;
+    diff.removedRowCount++;
+    if (diff.removedRows.length >= caps.removed) continue;
+    // first kept origin greater than k -> show the ghost just before that row
+    let lo = 0;
+    let hi = keptOrigins.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (keptOrigins[mid]! < k) lo = mid + 1;
+      else hi = mid;
+    }
+    const next = keptOrigins[lo];
+    const at = next === undefined ? after.rows.length : displayIndexForOrigin.get(next)!;
+    diff.removedRows.push({ at, cells: row });
+  }
+  return diff;
+}
+
+/** Small, structure-preserving changes can skip review. */
+export function isMinor(diffs: SheetDiff[], maxCells = 20): boolean {
+  let cells = 0;
+  for (const d of diffs) {
+    if (d.addedRows.length || d.addedCols.length || d.removedRowCount || d.removedColCount) return false;
+    cells += d.changedCount;
+  }
+  return cells < maxCells;
+}
+
+export function cloneState(state: DraftState): DraftState {
+  // Fresh (un-owned) sheet objects: the next op on a sheet copies it instead of mutating `state`.
+  return { definedNames: state.definedNames, sheets: state.sheets.map((s) => ({ ...s })) };
+}
+
+export function applyOps(state: DraftState, ops: DraftOp[]): string[] {
+  return ops.map((op) => applyOp(state, op));
+}

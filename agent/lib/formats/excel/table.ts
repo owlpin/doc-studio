@@ -9,7 +9,20 @@ export type Table = {
   rows: Cell[][];
   /** Per-column Excel formula template with `{row}` placeholder (computed columns). */
   formulas?: (string | undefined)[];
+  /** Per-column source: index of the input column this column came from (undefined = new). */
+  colOrigins?: (number | undefined)[];
 };
+
+/**
+ * Row provenance through applyTransforms: rows tagged here keep their tag across copies,
+ * filters and sorts, so a caller can tell which input row each output row came from.
+ */
+export const rowSource = new WeakMap<Cell[], number>();
+function inherit(from: Cell[], to: Cell[]): Cell[] {
+  const tag = rowSource.get(from);
+  if (tag !== undefined) rowSource.set(to, tag);
+  return to;
+}
 
 export type ColumnType = "number" | "string" | "date" | "boolean" | "empty" | "mixed";
 
@@ -284,9 +297,11 @@ export type TransformResult = { table: Table; log: string[] };
 export function applyTransforms(input: Table, ops: TransformOp[]): TransformResult {
   let t: Table = {
     columns: [...input.columns],
-    rows: input.rows.map((r) => [...r]),
+    rows: input.rows.map((r) => inherit(r, [...r])),
     formulas: input.formulas ? [...input.formulas] : input.columns.map(() => undefined),
+    colOrigins: input.columns.map((_, i) => i),
   };
+  const origins = () => (t.colOrigins ??= t.columns.map(() => undefined));
   const log: string[] = [];
   const formulas = () => (t.formulas ??= t.columns.map(() => undefined));
   const textCols = (names?: string[]) =>
@@ -392,6 +407,7 @@ export function applyTransforms(input: Table, ops: TransformOp[]): TransformResu
         });
         t.columns.splice(c + 1, 0, ...op.into);
         formulas().splice(c + 1, 0, ...op.into.map(() => undefined));
+        origins().splice(c + 1, 0, ...op.into.map(() => undefined));
         t.rows.forEach((r, i) => r.splice(c + 1, 0, ...parts[i]!));
         if (!op.keepOriginal) t = pick(t, t.columns.map((_, i) => i).filter((i) => i !== c));
         log.push(`拆分列「${op.column}」→ ${op.into.join("、")}`);
@@ -403,6 +419,7 @@ export function applyTransforms(input: Table, ops: TransformOp[]): TransformResu
         const at = Math.max(...cols) + 1;
         t.columns.splice(at, 0, op.into);
         formulas().splice(at, 0, undefined);
+        origins().splice(at, 0, undefined);
         for (const r of t.rows) {
           const merged = cols.map((c) => r[c]).filter((v) => v != null && v !== "").join(op.separator);
           r.splice(at, 0, merged === "" ? null : merged);
@@ -424,6 +441,7 @@ export function applyTransforms(input: Table, ops: TransformOp[]): TransformResu
           r.push(v);
         }
         t.columns.push(op.name);
+        origins().push(undefined);
         formulas().push(op.asFormula ? expr.toFormula((n) => `{col:${t.columns[idx[n]!]}}`) : undefined);
         const notes = [
           ...(blanks ? [`${blanks} 行引用了空单元格（按 Excel 规则计为 0）`] : []),
@@ -470,8 +488,9 @@ export function applyTransforms(input: Table, ops: TransformOp[]): TransformResu
 function pick(t: Table, cols: number[]): Table {
   return {
     columns: cols.map((c) => t.columns[c]!),
-    rows: t.rows.map((r) => cols.map((c) => r[c] ?? null)),
+    rows: t.rows.map((r) => inherit(r, cols.map((c) => r[c] ?? null))),
     formulas: cols.map((c) => t.formulas?.[c]),
+    colOrigins: cols.map((c) => t.colOrigins?.[c]),
   };
 }
 

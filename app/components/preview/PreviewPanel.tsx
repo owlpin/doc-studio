@@ -1,65 +1,159 @@
-import { AlertCircle, Download, FileSpreadsheet, FileText, Loader2 } from "lucide-react";
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { AlertCircle, Check, Download, FileSpreadsheet, FileText, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
-import { bridge, type DocMeta, type DocPreview } from "@/lib/bridge";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { bridge, type DocMeta, type DocPreview, type DraftOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
-import type { SheetData } from "./SheetPreview";
+import type { CellEdit, SheetSelection, StructureOp } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
 
-function colLetter(i: number) {
-  let n = i + 1;
-  let s = "";
-  while (n > 0) {
-    const m = (n - 1) % 26;
-    s = String.fromCharCode(65 + m) + s;
-    n = Math.floor((n - 1) / 26);
-  }
-  return s;
-}
+type ExcelPreview = Extract<DocPreview, { kind: "excel" }>;
+export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection };
 
-/** Right-hand panel: renders the active document by format (excel grid / report markdown). */
+const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
+const MOD = isMac ? "⌘" : "Ctrl+";
+
+/** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 export function PreviewPanel({
   doc,
   opening = false,
   onSave,
+  onOpenDoc,
+  onSelectionChange,
+  flash,
 }: {
   doc: DocMeta | undefined;
   /** A document was selected but isn't in the list yet (just produced by a tool). */
   opening?: boolean;
   onSave: (docId: string, sheet?: string) => void;
+  onOpenDoc: (docId: string) => void;
+  onSelectionChange: (sel: PreviewSelection | null) => void;
+  flash: (msg: string) => void;
 }) {
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [sheet, setSheet] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const gridBox = useRef<HTMLDivElement>(null);
+  const seq = useRef(0);
 
   useEffect(() => setSheet(undefined), [doc?.id]);
 
-  useEffect(() => {
-    if (!doc || !bridge) {
+  const docId = doc?.id;
+  const load = useCallback(async () => {
+    if (!docId || !bridge) {
       setPreview(null);
       return;
     }
-    let cancelled = false;
+    const n = ++seq.current;
     setLoading(true);
-    setError(null);
-    bridge
-      .preview(doc.id, sheet)
-      .then((p) => !cancelled && setPreview(p))
-      .catch((e: Error) => !cancelled && setError(e.message))
-      .finally(() => !cancelled && setLoading(false));
-    return () => {
-      cancelled = true;
-    };
-  }, [doc?.id, sheet]);
+    try {
+      const p = await bridge.preview(docId, sheet);
+      if (n === seq.current) {
+        setPreview(p);
+        setError(null);
+      }
+    } catch (e) {
+      if (n === seq.current) setError((e as Error).message);
+    } finally {
+      if (n === seq.current) setLoading(false);
+    }
+  }, [docId, sheet]);
 
-  const grid = useMemo<SheetData | null>(() => {
-    if (preview?.kind !== "excel") return null;
-    const cols = Math.max(preview.colCount, 1);
-    return { columns: Array.from({ length: cols }, (_, i) => colLetter(i)), rows: preview.rows };
-  }, [preview]);
+  useEffect(() => {
+    setPreview((p) => (p && p.docId === docId ? p : null));
+    void load();
+  }, [load, docId]);
+
+  // Agent edits and accept/reject from elsewhere arrive as draft-file changes.
+  useEffect(() => bridge?.drafts.onChanged((id) => id === docId && void load()), [docId, load]);
+
+  const excel = preview?.kind === "excel" && preview.docId === doc?.id ? preview : null;
+  const mode = excel?.draft.mode ?? "clean";
+  const sheetName = excel?.sheet;
+
+  useEffect(() => onSelectionChange(null), [doc?.id, sheetName, onSelectionChange]);
+
+  const mutate = useCallback(
+    async (fn: () => Promise<unknown>, done?: string) => {
+      setBusy(true);
+      try {
+        await fn();
+        if (done) flash(done);
+      } catch (e) {
+        flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+      } finally {
+        setBusy(false);
+        await load();
+      }
+    },
+    [flash, load],
+  );
+
+  const applyOps = useCallback(
+    (ops: DraftOp[], label: string) => doc && bridge && void mutate(() => bridge!.drafts.apply(doc.id, label, ops)),
+    [doc, mutate],
+  );
+
+  const onEdit = useCallback(
+    (cells: CellEdit[], label: string) => {
+      if (!excel) return;
+      applyOps([{ kind: "setCells", sheet: excel.sheet, cells }], label);
+    },
+    [excel, applyOps],
+  );
+
+  const onStructure = useCallback(
+    (op: StructureOp, label: string) => excel && applyOps([{ ...op, sheet: excel.sheet } as DraftOp], label),
+    [excel, applyOps],
+  );
+
+  const onSheetSelection = useCallback(
+    (sel: SheetSelection | null) => onSelectionChange(sel && doc && sheetName ? { docId: doc.id, sheet: sheetName, sel } : null),
+    [doc, sheetName, onSelectionChange],
+  );
+
+  const undo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.undo(doc.id)), [doc, mutate]);
+  const redo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.redo(doc.id)), [doc, mutate]);
+
+  // Edit menu / ⌘Z: text fields get native undo; the sheet (or nothing focused) gets draft undo.
+  useEffect(
+    () =>
+      bridge?.onEditCommand((cmd) => {
+        const el = document.activeElement as HTMLElement | null;
+        const inGrid = Boolean(el && gridBox.current?.contains(el));
+        const textual = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+        if (textual && !inGrid) return void document.execCommand(cmd);
+        if (!excel) return;
+        if (cmd === "undo" && excel.draft.canUndo) undo();
+        else if (cmd === "redo" && excel.draft.canRedo) redo();
+      }),
+    [excel, undo, redo],
+  );
+
+  async function commit() {
+    if (!doc || !bridge) return;
+    setBusy(true);
+    try {
+      const { meta, warnings } = await bridge.drafts.commit(doc.id);
+      flash(`已保存为「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+      onOpenDoc(meta.id);
+    } catch (e) {
+      flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function discard() {
+    if (!doc || !excel) return;
+    const n = excel.draft.entries.length;
+    if (!window.confirm(`放弃草稿中的 ${n} 处修改？此操作不能撤销。`)) return;
+    void mutate(() => bridge!.drafts.discard(doc.id), "已放弃修改");
+  }
 
   if (!doc) {
     return (
@@ -71,53 +165,110 @@ export function PreviewPanel({
   }
 
   const Icon = doc.format === "report" ? FileText : FileSpreadsheet;
+  const pending = excel?.draft.entries.filter((e) => e.status === "pending") ?? [];
+  const unsaved = excel?.draft.entries.length ?? 0;
+  const editable = Boolean(excel && bridge && mode !== "review" && !busy);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b px-3">
+      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b px-3">
         <Icon className="size-4 shrink-0 text-muted-foreground" />
-        <span className="truncate text-sm font-medium" title={doc.name}>
+        <span className="min-w-0 truncate text-sm font-medium" title={doc.name}>
           {doc.name}
         </span>
-        {loading && <Loader2 className="size-3.5 animate-spin text-muted-foreground" />}
-        <Button
-          variant="outline"
-          size="sm"
-          className="ml-auto"
-          onClick={() => onSave(doc.id, preview?.kind === "excel" ? preview.sheet : undefined)}
-        >
-          <Download /> 另存为
-        </Button>
+        {(loading || busy) && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
+        <div className="ml-auto flex shrink-0 items-center gap-1">
+          {excel && (
+            <>
+              <IconButton label={`撤销（${MOD}Z）`} disabled={!excel.draft.canUndo || busy} onClick={undo}>
+                <Undo2 />
+              </IconButton>
+              <IconButton label={`重做（${isMac ? "⇧⌘Z" : "Ctrl+Y"}）`} disabled={!excel.draft.canRedo || busy} onClick={redo}>
+                <Redo2 />
+              </IconButton>
+            </>
+          )}
+          <IconButton
+            label={mode === "clean" ? "另存为…" : "有未保存的修改：先保存为新版本再导出"}
+            disabled={mode !== "clean"}
+            onClick={() => onSave(doc.id, excel?.sheet)}
+          >
+            <Download />
+          </IconButton>
+        </div>
       </div>
+
+      {mode === "draft" && excel && (
+        <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5">
+          <span className="size-1.5 shrink-0 rounded-full bg-sky-500" />
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={excel.draft.entries.map((e) => e.label).join("、")}>
+            <span className="font-medium text-foreground">{unsaved} 处未保存的修改</span>
+            {" · "}
+            {excel.draft.entries.slice(-3).map((e) => e.label).join("、")}
+          </span>
+          <Button variant="ghost" size="xs" disabled={busy} onClick={discard}>
+            放弃
+          </Button>
+          <Button size="xs" disabled={busy} onClick={() => void commit()}>
+            保存为新版本
+          </Button>
+        </div>
+      )}
+
+      {mode === "review" && excel && (
+        <ReviewBar
+          entries={pending}
+          diff={excel.diff}
+          busy={busy}
+          onAccept={() => void mutate(() => bridge!.drafts.accept(doc.id), "已接受修改")}
+          onReject={(id) =>
+            void mutate(async () => {
+              const { dropped } = await bridge!.drafts.reject(doc.id, id);
+              if (dropped.length) flash(`以下修改依赖被拒绝的内容，已一并移除：${dropped.join("、")}`);
+            })
+          }
+        />
+      )}
 
       {error ? (
         <div className="m-4 flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
           <AlertCircle className="mt-0.5 size-4 shrink-0" /> {error}
         </div>
-      ) : preview?.kind === "report" ? (
+      ) : preview?.kind === "report" && preview.docId === doc.id ? (
         <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
           <Markdown text={preview.markdown} />
         </div>
-      ) : grid && preview?.kind === "excel" ? (
+      ) : excel ? (
         <>
-          <div className="relative min-h-0 flex-1">
+          <div ref={gridBox} className="relative min-h-0 flex-1">
             <Suspense fallback={null}>
-              <SheetPreview key={`${preview.docId}:${preview.sheet}`} data={grid} />
+              <SheetPreview
+                key={`${excel.docId}:${excel.sheet}`}
+                docId={excel.docId}
+                sheet={excel.sheet}
+                rev={excel.rev}
+                initialRows={excel.rows}
+                initialFormulas={excel.formulas}
+                rowCount={excel.rowCount}
+                colCount={excel.colCount}
+                diff={excel.diff}
+                mode={mode}
+                editable={editable}
+                onEdit={onEdit}
+                onStructure={onStructure}
+                onSelectionChange={onSheetSelection}
+              />
             </Suspense>
           </div>
-          {preview.truncatedRows > 0 && (
-            <div className="border-t px-3 py-1 text-xs text-muted-foreground">
-              预览仅显示前 {preview.rows.length.toLocaleString()} 行（另有 {preview.truncatedRows.toLocaleString()} 行）
-            </div>
-          )}
           <div className="flex shrink-0 gap-0.5 overflow-x-auto border-t bg-muted/30 px-2 py-1">
-            {preview.sheets.map((s) => (
+            {excel.sheets.map((s) => (
               <button
                 key={s.name}
                 type="button"
                 onClick={() => setSheet(s.name)}
                 className={cn(
                   "shrink-0 rounded px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent",
-                  s.name === preview.sheet && "bg-background font-medium text-foreground shadow-xs",
+                  s.name === excel.sheet && "bg-background font-medium text-foreground shadow-xs",
                   s.hidden && "italic opacity-60",
                 )}
                 title={`${s.rowCount} 行 × ${s.colCount} 列`}
@@ -129,5 +280,95 @@ export function PreviewPanel({
         </>
       ) : null}
     </div>
+  );
+}
+
+function IconButton({ label, disabled, onClick, children }: { label: string; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        {/* span keeps the tooltip working on a disabled button */}
+        <span>
+          <Button variant="ghost" size="icon-sm" disabled={disabled} onClick={onClick} aria-label={label}>
+            {children}
+          </Button>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent>{label}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function ReviewBar({
+  entries,
+  diff,
+  busy,
+  onAccept,
+  onReject,
+}: {
+  entries: ExcelPreview["draft"]["entries"];
+  diff: ExcelPreview["diff"];
+  busy: boolean;
+  onAccept: () => void;
+  onReject: (entryId?: string) => void;
+}) {
+  const stats = diff
+    ? [
+        diff.changedCount && `修改 ${diff.changedCount.toLocaleString()} 个单元格`,
+        diff.addedRows.length && `新增 ${diff.addedRows.length} 行`,
+        diff.removedRowCount && `删除 ${diff.removedRowCount} 行`,
+        diff.addedCols.length && `新增 ${diff.addedCols.length} 列`,
+        diff.removedColCount && `删除 ${diff.removedColCount} 列`,
+      ].filter(Boolean)
+    : [];
+  return (
+    <div className="shrink-0 border-b bg-amber-500/10 px-3 py-2">
+      <div className="flex items-center gap-2">
+        <Sparkles className="size-4 shrink-0 text-amber-600" />
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm font-medium">AI 提议的修改</div>
+          <div className="truncate text-xs text-muted-foreground">
+            {stats.length ? stats.join("，") : "当前工作表没有变化（可能在其他工作表）"}
+          </div>
+        </div>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => onReject()}>
+          <X /> 拒绝
+        </Button>
+        <Button size="sm" disabled={busy} onClick={onAccept}>
+          <Check /> 接受
+        </Button>
+      </div>
+      {entries.length > 1 && (
+        <ul className="mt-1.5 flex flex-col gap-0.5 pl-6">
+          {entries.map((e) => (
+            <li key={e.id} className="group flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="truncate">{e.label}</span>
+              <button
+                type="button"
+                className="invisible shrink-0 underline group-hover:visible"
+                disabled={busy}
+                onClick={() => onReject(e.id)}
+              >
+                拒绝这项
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-1 flex gap-3 pl-6 text-[11px] text-muted-foreground">
+        <Legend className="bg-amber-500/40" label="修改" />
+        <Legend className="bg-green-500/40" label="新增" />
+        <Legend className="bg-red-500/30" label="删除" />
+      </div>
+    </div>
+  );
+}
+
+function Legend({ className, label }: { className: string; label: string }) {
+  return (
+    <span className="flex items-center gap-1">
+      <span className={cn("size-2.5 rounded-sm", className)} />
+      {label}
+    </span>
   );
 }

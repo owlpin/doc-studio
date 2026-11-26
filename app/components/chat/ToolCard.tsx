@@ -74,7 +74,7 @@ export function ToolCard({ part }: { part: ToolPart }) {
 
   if (!body && !errorText) return <div className={cn(shell, "flex items-center gap-2 px-2.5 py-1.5")}>{header}</div>;
   return (
-    <details className={cn(shell, "group")} open={part.name === "excel_chart" || part.name === "excel_transform"}>
+    <details className={cn(shell, "group")} open={part.name === "excel_chart" || part.name === "excel_transform" || part.name === "excel_edit"}>
       <summary className="flex cursor-pointer list-none items-center gap-2 px-2.5 py-1.5 select-none">
         <ChevronRight className="size-3 shrink-0 transition-transform group-open:rotate-90" />
         {header}
@@ -121,7 +121,25 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
               <AlertTriangle className="mt-0.5 size-3 shrink-0" /> {w}
             </p>
           ))}
-          <DocResult docId={out.newDocId} name={out.name} extra={`${out.rowsBefore} → ${out.rowsAfter} 行`} />
+          <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
+        </div>
+      );
+    case "excel_edit":
+      return (
+        <div className="space-y-2">
+          <p>{out.label}</p>
+          <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
+        </div>
+      );
+    case "excel_save_version":
+      return (
+        <div className="space-y-2">
+          {(out.warnings as string[]).map((w, i) => (
+            <p key={i} className="flex items-start gap-1 text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="mt-0.5 size-3 shrink-0" /> {w}
+            </p>
+          ))}
+          <DocResult docId={out.newDocId} name={out.name} extra={`${(out.changes as string[]).length} 项修改`} />
         </div>
       );
     case "excel_write":
@@ -149,6 +167,37 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
     default:
       return null;
   }
+}
+
+type Changes = { cells: number; addedRows: number; removedRows: number; addedCols: number; removedCols: number };
+
+/** Where an agent edit went: the document's draft, waiting for review or already applied. */
+function DraftResult({ docId, name, status, changes }: { docId: string; name: string; status: "pending" | "applied"; changes: Changes }) {
+  const { openDoc } = useDocActions();
+  const parts = [
+    changes.cells && `修改 ${changes.cells} 格`,
+    changes.addedRows && `+${changes.addedRows} 行`,
+    changes.removedRows && `−${changes.removedRows} 行`,
+    changes.addedCols && `+${changes.addedCols} 列`,
+    changes.removedCols && `−${changes.removedCols} 列`,
+  ].filter(Boolean);
+  return (
+    <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1.5">
+      <span
+        className={cn(
+          "shrink-0 rounded px-1.5 py-0.5 text-[11px]",
+          status === "pending" ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
+        )}
+      >
+        {status === "pending" ? "待确认" : "已应用到草稿"}
+      </span>
+      <span className="truncate font-medium">{name}</span>
+      {parts.length > 0 && <span className="shrink-0 text-muted-foreground">{parts.join("，")}</span>}
+      <Button variant="ghost" size="xs" className="ml-auto" onClick={() => openDoc(docId)}>
+        <ExternalLink /> 查看
+      </Button>
+    </div>
+  );
 }
 
 function DocResult({ docId, name, extra }: { docId: string; name: string; extra?: string }) {

@@ -1,0 +1,218 @@
+import { isExcelError } from "../formats/excel/expr";
+import type { Cell } from "../formats/excel/read";
+import { gridToCsv, safeSheetName, toDate } from "../formats/excel/write";
+import type { DraftState, SheetState } from "./engine";
+
+type ExcelJS = typeof import("exceljs");
+type Worksheet = import("exceljs").Worksheet;
+type ExcelCell = import("exceljs").Cell;
+type Style = Partial<import("exceljs").Style>;
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$/;
+
+async function loadExcelJS(): Promise<ExcelJS> {
+  const mod = (await import("exceljs")) as unknown as { default?: ExcelJS } & ExcelJS;
+  return mod.default ?? mod;
+}
+
+async function dateFormatTest(): Promise<(fmt: string | undefined) => boolean> {
+  const XLSX = await import("xlsx");
+  return (fmt) => {
+    if (!fmt || fmt === "General") return false;
+    try {
+      return XLSX.SSF.is_date(fmt);
+    } catch {
+      return false;
+    }
+  };
+}
+
+/**
+ * Write the draft `final` (whose origins index into `base`) as a file at `outPath`.
+ * xlsx/xlsm bases are patched in place: untouched cells keep their raw value and style, moved
+ * cells carry their style along, merges/row heights/column widths follow their rows and columns.
+ * Returns warnings for things that could not be carried over.
+ */
+export async function writeDraft(opts: {
+  basePath: string;
+  baseExt: string;
+  base: DraftState;
+  final: DraftState;
+  outPath: string;
+  outExt: string;
+}): Promise<string[]> {
+  const { base, final, outPath } = opts;
+  if (opts.outExt === "csv") {
+    const s = final.sheets[0]!;
+    const rows = s.rows.map((row, r) => row.map((v, c) => (v === null && s.formulas[r]?.[c] ? `=${s.formulas[r]![c]}` : v)));
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(outPath, gridToCsv(rows), "utf8");
+    return [];
+  }
+  const ExcelJS = await loadExcelJS();
+  const isDateFmt = await dateFormatTest();
+  const warnings: string[] = [];
+  const wb = new ExcelJS.Workbook();
+  const patching = opts.baseExt === "xlsx" || opts.baseExt === "xlsm";
+  if (patching) await wb.xlsx.readFile(opts.basePath);
+  else wb.creator = "Doc Studio";
+  let wroteFormula = false;
+
+  const writeValue = (cell: ExcelCell, v: Cell, f: string | undefined, numFmt: string | undefined) => {
+    if (f) {
+      wroteFormula = true;
+      cell.value = { formula: f, result: isExcelError(v) ? { error: v } : (v ?? undefined) } as never;
+      return;
+    }
+    if (typeof v === "string" && DATE_RE.test(v)) {
+      const d = toDate(v);
+      if (d) {
+        cell.value = d;
+        if (!isDateFmt(numFmt)) cell.numFmt = v.length > 10 ? "yyyy-mm-dd hh:mm:ss" : "yyyy-mm-dd";
+        return;
+      }
+    }
+    cell.value = v;
+  };
+
+  for (const fs of final.sheets) {
+    const bs = base.sheets.find((s) => s.name === fs.name);
+    let ws = patching ? wb.getWorksheet(fs.name) : undefined;
+    if (!ws || !bs) {
+      ws = wb.addWorksheet(safeSheetName(fs.name));
+      fs.rows.forEach((row, r) => row.forEach((v, c) => {
+        if (v !== null || fs.formulas[r]?.[c]) writeValue(ws!.getCell(r + 1, c + 1), v, fs.formulas[r]?.[c], undefined);
+      }));
+      continue;
+    }
+    const identity =
+      fs.rowOrigin.length === bs.rows.length &&
+      fs.colCount === bs.colCount &&
+      fs.rowOrigin.every((o, i) => o === i) &&
+      fs.colOrigin.every((o, i) => o === i);
+    if (identity) patchCells(ws, bs, fs, writeValue);
+    else warnings.push(...rebuildSheet(ws, bs, fs, writeValue));
+  }
+  if (wroteFormula) wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
+  await wb.xlsx.writeFile(outPath);
+  return warnings;
+}
+
+type WriteValue = (cell: ExcelCell, v: Cell, f: string | undefined, numFmt: string | undefined) => void;
+
+function sameCell(bs: SheetState, ro: number, co: number, fs: SheetState, r: number, c: number) {
+  const bf = bs.formulas[ro]?.[co];
+  const ff = fs.formulas[r]?.[c];
+  return (bs.rows[ro]?.[co] ?? null) === (fs.rows[r]?.[c] ?? null) && Boolean(bf) === Boolean(ff) && (!ff || ff === bf);
+}
+
+/** Same layout: only rewrite cells whose value or formula changed. */
+function patchCells(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue: WriteValue) {
+  fs.rows.forEach((row, r) => {
+    for (let c = 0; c < row.length; c++) {
+      if (sameCell(bs, r, c, fs, r, c)) continue;
+      const cell = ws.getCell(r + 1, c + 1);
+      writeValue(cell, row[c] ?? null, fs.formulas[r]?.[c], cell.numFmt);
+    }
+  });
+}
+
+/** Rows/columns moved, were inserted or deleted: re-lay the sheet, carrying styles by origin. */
+function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue: WriteValue): string[] {
+  const warnings: string[] = [];
+  const internal = ws as unknown as { _merges: Record<string, { range: string }> };
+  const merges = Object.values(internal._merges ?? {}).map((m) => m.range);
+  for (const m of merges) ws.unMergeCells(m);
+
+  type Snap = { value: ExcelCell["value"]; style: Style };
+  const snap = new Map<number, Map<number, Snap>>();
+  const heights = new Map<number, number | undefined>();
+  let maxRow = 0;
+  let maxCol = 0;
+  ws.eachRow({ includeEmpty: true }, (row, rn) => {
+    maxRow = Math.max(maxRow, rn);
+    heights.set(rn, row.height);
+    const cells = new Map<number, Snap>();
+    row.eachCell({ includeEmpty: true }, (cell, cn) => {
+      maxCol = Math.max(maxCol, cn);
+      cells.set(cn, { value: cell.value, style: cell.style });
+    });
+    snap.set(rn, cells);
+  });
+  const widths: (number | undefined)[] = [];
+  for (let c = 1; c <= Math.max(maxCol, bs.colCount); c++) widths[c] = ws.getColumn(c).width;
+
+  // Clear everything, then write the new layout.
+  for (const [rn, cells] of snap) {
+    const row = ws.getRow(rn);
+    for (const cn of cells.keys()) {
+      const cell = row.getCell(cn);
+      cell.value = null;
+      cell.style = {};
+    }
+    row.height = undefined as unknown as number;
+  }
+
+  let prevRowStyles: (Style | undefined)[] = [];
+  fs.rows.forEach((row, r) => {
+    const ro = fs.rowOrigin[r];
+    const rowStyles: (Style | undefined)[] = [];
+    for (let c = 0; c < fs.colCount; c++) {
+      const co = fs.colOrigin[c];
+      const src = ro !== null && co !== null ? snap.get(ro + 1)?.get(co + 1) : undefined;
+      // New rows take the style of the row above; new columns the column to the left.
+      const style = src?.style ?? (ro === null ? prevRowStyles[c] : co === null ? rowStyles[c - 1] : undefined);
+      rowStyles.push(style);
+      const v = row[c] ?? null;
+      const f = fs.formulas[r]?.[c];
+      if (!style && v === null && !f && !src) continue;
+      const cell = ws.getCell(r + 1, c + 1);
+      if (style) cell.style = style;
+      if (src && ro !== null && co !== null && sameCell(bs, ro, co, fs, r, c)) cell.value = src.value;
+      else if (v !== null || f) writeValue(cell, v, f, style?.numFmt);
+    }
+    prevRowStyles = rowStyles;
+    if (ro !== null && heights.get(ro + 1)) ws.getRow(r + 1).height = heights.get(ro + 1)!;
+  });
+
+  for (let c = 0; c < fs.colCount; c++) {
+    const co = fs.colOrigin[c];
+    // Existing columns keep their width; new ones copy the column to their left.
+    const w = co !== null ? widths[co + 1] : c > 0 ? ws.getColumn(c).width : undefined;
+    ws.getColumn(c + 1).width = w as number;
+  }
+
+  // Merges follow their cells when the whole block survived intact.
+  const rowAt = new Map<number, number>();
+  fs.rowOrigin.forEach((o, r) => o !== null && rowAt.set(o, r));
+  const colAt = new Map<number, number>();
+  fs.colOrigin.forEach((o, c) => o !== null && colAt.set(o, c));
+  const dropped: string[] = [];
+  for (const m of merges) {
+    const [tl, br] = m.split(":").map(parseAddr) as [{ r: number; c: number }, { r: number; c: number }];
+    const r1 = rowAt.get(tl.r);
+    const r2 = rowAt.get(br.r);
+    const c1 = colAt.get(tl.c);
+    const c2 = colAt.get(br.c);
+    if (r1 !== undefined && r2 !== undefined && c1 !== undefined && c2 !== undefined && r2 - r1 === br.r - tl.r && c2 - c1 === br.c - tl.c) {
+      try {
+        ws.mergeCells(r1 + 1, c1 + 1, r2 + 1, c2 + 1);
+        continue;
+      } catch {
+        /* overlaps a new merge */
+      }
+    }
+    dropped.push(m);
+  }
+  if (dropped.length) warnings.push(`工作表「${fs.name}」的合并单元格 ${dropped.slice(0, 5).join("、")} 因行列变化已取消合并`);
+  const cf = (ws as unknown as { conditionalFormattings?: unknown[] }).conditionalFormattings;
+  if (cf?.length) warnings.push(`工作表「${fs.name}」的条件格式按原区域保留，行列变化后请在 Excel 中核对范围`);
+  return warnings;
+}
+
+function parseAddr(a: string): { r: number; c: number } {
+  const m = /^\$?([A-Z]+)\$?(\d+)$/.exec(a)!;
+  let c = 0;
+  for (const ch of m[1]!) c = c * 26 + (ch.charCodeAt(0) - 64);
+  return { r: Number(m[2]) - 1, c: c - 1 };
+}
