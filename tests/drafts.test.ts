@@ -20,6 +20,7 @@ const pivotTool = (await import("../agent/tools/excel_pivot")).default as any;
 const recipeSave = (await import("../agent/tools/recipe_save")).default as any;
 const recipeApply = (await import("../agent/tools/recipe_apply")).default as any;
 const recipeList = (await import("../agent/tools/recipe_list")).default as any;
+const recipeDelete = (await import("../agent/tools/recipe_delete")).default as any;
 const ExcelJS = (await import("exceljs")).default;
 
 const ctx = { abortSignal: new AbortController().signal } as any;
@@ -829,6 +830,8 @@ describe("draft service + writer", () => {
     expect(q.styles.filter(([, c, st]) => c === 0 && st.numFmt).map(([r]) => r)).toEqual([1, 2]);
     expect(q.rows.slice(1).map((r) => r[0])).toEqual([2, 1]); // sorted by 金额 desc, found by name
     await service.discard(mar);
+    expect((await run(recipeDelete, { recipe: "冻结标题" })).name).toBe("冻结标题");
+    expect(recipeList.toModelOutput(await run(recipeList, {})).value).not.toMatch(/冻结标题/);
     await service.discard(feb);
   });
 });

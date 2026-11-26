@@ -101,13 +101,10 @@ export type DocStudioBridge = {
   rows(docId: string, sheet: string, from: number, to: number): Promise<SheetRows>;
   saveAs(docId: string, sheet?: string): Promise<string | null>;
   removeDoc(docId: string): Promise<void>;
-  /** Reusable step lists captured from drafts. */
+  /** Reusable step lists captured from drafts (applied and managed through the AI). */
   recipes: {
-    list(): Promise<RecipeInfo[]>;
     /** Capture the document's accepted draft steps under `name` (same name replaces). */
     save(docId: string, name: string): Promise<{ name: string; steps: number; skipped: number }>;
-    apply(docId: string, id: string, sheet?: string): Promise<{ name: string; notes: string[] }>;
-    remove(id: string): Promise<void>;
   };
   drafts: {
     apply(docId: string, label: string, ops: DraftOp[]): Promise<string>;

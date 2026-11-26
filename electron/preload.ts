@@ -12,10 +12,7 @@ const bridge: DocStudioBridge = {
   saveAs: (docId, sheet) => ipcRenderer.invoke("docs:saveAs", docId, sheet),
   removeDoc: (docId) => ipcRenderer.invoke("docs:remove", docId),
   recipes: {
-    list: () => ipcRenderer.invoke("recipes:list"),
     save: (docId, name) => ipcRenderer.invoke("recipes:save", docId, name),
-    apply: (docId, id, sheet) => ipcRenderer.invoke("recipes:apply", docId, id, sheet),
-    remove: (id) => ipcRenderer.invoke("recipes:remove", id),
   },
   drafts: {
     apply: (docId, label, ops) => ipcRenderer.invoke("drafts:apply", docId, label, ops),

@@ -1,9 +1,9 @@
-import { AlertCircle, BookMarked, Check, Download, FileSpreadsheet, FileText, Loader2, Plus, Redo2, Sparkles, Trash2, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Download, FileSpreadsheet, FileText, Loader2, MoreHorizontal, Plus, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { bridge, type DocMeta, type DocPreview, type DraftOp, type RecipeInfo } from "@/lib/bridge";
+import { bridge, type DocMeta, type DocPreview, type DraftOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { colLetter } from "./rangeLabel";
 import type { CellEdit, SheetSelection, StructureOp } from "./SheetPreview";
@@ -185,18 +185,6 @@ export function PreviewPanel({
         </span>
         {(loading || busy) && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
         <div className="ml-auto flex shrink-0 items-center gap-1">
-          {excel && bridge && (
-            <RecipeMenu
-              disabled={busy || mode === "review"}
-              onApply={(r) =>
-                void mutate(async () => {
-                  const { name, notes } = await bridge!.recipes.apply(doc.id, r.id, excel.sheet);
-                  flash(`已套用配方「${name}」${notes.length ? `（${notes.join("；")}）` : ""}，可撤销`);
-                })
-              }
-              flash={flash}
-            />
-          )}
           {excel && (
             <>
               <IconButton label={`撤销（${MOD}Z）`} disabled={!excel.draft.canUndo || busy} onClick={undo}>
@@ -225,19 +213,6 @@ export function PreviewPanel({
             {" · "}
             {excel.draft.entries.slice(-3).map((e) => e.label).join("、")}
           </span>
-          <SaveRecipe
-            disabled={busy}
-            onSave={async (name) => {
-              try {
-                const r = await bridge!.recipes.save(doc.id, name);
-                flash(`已存为配方「${r.name}」（${r.steps} 步${r.skipped ? `，${r.skipped} 步与具体数据有关未存入` : ""}）`);
-                return true;
-              } catch (e) {
-                flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-                return false;
-              }
-            }}
-          />
           <Button variant="ghost" size="xs" disabled={busy} onClick={discard}>
             放弃
           </Button>
@@ -250,6 +225,19 @@ export function PreviewPanel({
               "保存为新版本"
             )}
           </Button>
+          <DraftMore
+            disabled={busy}
+            onSaveRecipe={async (name) => {
+              try {
+                const r = await bridge!.recipes.save(doc.id, name);
+                flash(`已存为配方「${r.name}」（${r.steps} 步${r.skipped ? `，${r.skipped} 步与具体数据有关未存入` : ""}）`);
+                return true;
+              } catch (e) {
+                flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+                return false;
+              }
+            }}
+          />
         </div>
       )}
 
@@ -325,98 +313,43 @@ export function PreviewPanel({
   );
 }
 
-/** Header menu: saved recipes, click to apply (undoable), trash to delete. */
-function RecipeMenu({ disabled, onApply, flash }: { disabled: boolean; onApply: (r: RecipeInfo) => void; flash: (m: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [list, setList] = useState<RecipeInfo[] | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    void bridge?.recipes.list().then(setList);
-    const close = () => setOpen(false);
-    window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
-  }, [open]);
-  return (
-    <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
-      <IconButton label="套用配方" disabled={disabled} onClick={() => setOpen((o) => !o)}>
-        <BookMarked />
-      </IconButton>
-      {open && (
-        <div className="absolute top-8 right-0 z-50 w-72 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
-          <div className="px-2 py-1.5 text-xs text-muted-foreground">套用配方到当前工作表</div>
-          {list === null ? (
-            <div className="px-2 py-2 text-xs text-muted-foreground">加载中…</div>
-          ) : list.length === 0 ? (
-            <div className="px-2 py-2 text-xs text-muted-foreground">还没有配方。编辑完一份表后，在草稿栏点「存为配方」。</div>
-          ) : (
-            list.map((r) => (
-              <div key={r.id} className="group flex items-start gap-1 rounded-sm hover:bg-accent">
-                <button
-                  type="button"
-                  className="min-w-0 flex-1 px-2 py-1.5 text-left"
-                  title={r.steps.join("\n")}
-                  onClick={() => {
-                    setOpen(false);
-                    onApply(r);
-                  }}
-                >
-                  <div className="truncate font-medium">{r.name}</div>
-                  <div className="truncate text-xs text-muted-foreground">
-                    {r.steps.length} 步 · 来自 {r.source}
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  aria-label={`删除配方 ${r.name}`}
-                  className="invisible mt-1.5 mr-1 rounded p-1 text-muted-foreground group-hover:visible hover:text-destructive"
-                  onClick={async () => {
-                    if (!window.confirm(`删除配方「${r.name}」？`)) return;
-                    await bridge!.recipes.remove(r.id);
-                    setList((l) => l?.filter((x) => x.id !== r.id) ?? null);
-                    flash(`已删除配方「${r.name}」`);
-                  }}
-                >
-                  <Trash2 className="size-3.5" />
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/** Draft bar action: name the current steps and keep them as a recipe. */
-function SaveRecipe({ disabled, onSave }: { disabled: boolean; onSave: (name: string) => Promise<boolean> }) {
-  const [open, setOpen] = useState(false);
+/** Draft bar "⋯" menu. Its one item, 存为配方, keeps the current steps for reuse (also reachable via the AI). */
+function DraftMore({ disabled, onSaveRecipe }: { disabled: boolean; onSaveRecipe: (name: string) => Promise<boolean> }) {
+  const [open, setOpen] = useState<null | "menu" | "recipe">(null);
   const [name, setName] = useState("");
   const [saving, setSaving] = useState(false);
   useEffect(() => {
     if (!open) return;
-    const close = () => setOpen(false);
+    const close = () => setOpen(null);
     window.addEventListener("pointerdown", close);
     return () => window.removeEventListener("pointerdown", close);
   }, [open]);
   const submit = async () => {
     if (!name.trim() || saving) return;
     setSaving(true);
-    const ok = await onSave(name.trim());
+    const ok = await onSaveRecipe(name.trim());
     setSaving(false);
     if (ok) {
-      setOpen(false);
+      setOpen(null);
       setName("");
     }
   };
   return (
     <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
-      <Button variant="ghost" size="xs" disabled={disabled} onClick={() => setOpen((o) => !o)}>
-        存为配方
+      <Button variant="ghost" size="icon-xs" aria-label="更多" title="更多" disabled={disabled} onClick={() => setOpen((o) => (o ? null : "menu"))}>
+        <MoreHorizontal />
       </Button>
-      {open && (
+      {open === "menu" && (
+        <div className="absolute top-8 right-0 z-50 min-w-36 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+          <button type="button" className="flex w-full rounded-sm px-2 py-1.5 text-left hover:bg-accent" onClick={() => setOpen("recipe")}>
+            存为配方…
+          </button>
+        </div>
+      )}
+      {open === "recipe" && (
         <div className="absolute top-8 right-0 z-50 flex w-64 flex-col gap-2 rounded-md border bg-popover p-2.5 text-xs text-popover-foreground shadow-md">
           <div className="font-medium">把这次的处理步骤存成配方</div>
-          <div className="text-muted-foreground">清洗、排序、格式、条件格式、数据验证和冻结会被存下，下次可一键套用到同样结构的表。</div>
+          <div className="text-muted-foreground">下次拿到同样结构的表，对 AI 说「用这个配方处理」即可一键套用。</div>
           <input
             autoFocus
             value={name}
@@ -426,7 +359,7 @@ function SaveRecipe({ disabled, onSave }: { disabled: boolean; onSave: (name: st
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit();
-              else if (e.key === "Escape") setOpen(false);
+              else if (e.key === "Escape") setOpen(null);
             }}
           />
           <Button size="xs" className="self-end" disabled={!name.trim() || saving} onClick={() => void submit()}>
