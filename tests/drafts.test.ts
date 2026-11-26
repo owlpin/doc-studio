@@ -15,6 +15,7 @@ const edit = (await import("../agent/tools/excel_edit")).default as any;
 const transform = (await import("../agent/tools/excel_transform")).default as any;
 const formatTool = (await import("../agent/tools/excel_format")).default as any;
 const sheetsTool = (await import("../agent/tools/excel_sheets")).default as any;
+const lookupTool = (await import("../agent/tools/excel_lookup")).default as any;
 const ExcelJS = (await import("exceljs")).default;
 
 const ctx = { abortSignal: new AbortController().signal } as any;
@@ -557,5 +558,45 @@ describe("draft service + writer", () => {
     const nums = Object.values(model).filter((v: any) => v?.type === "decimal" || v?.type === "whole");
     expect(nums).toContainEqual(expect.objectContaining({ type: "decimal", operator: "greaterThanOrEqual", formulae: [1] }));
     expect(nums).toContainEqual(expect.objectContaining({ type: "whole", operator: "between", formulae: [0, 1000] }));
+  });
+
+  it("excel_lookup matches across documents and within a workbook (INDEX/MATCH)", async () => {
+    const service = drafts();
+    const make = async (name: string, sheets: Record<string, unknown[][]>) => {
+      const wb = new ExcelJS.Workbook();
+      for (const [n, rows] of Object.entries(sheets)) wb.addWorksheet(n).addRows(rows);
+      const f = path.join(dir, name);
+      await wb.xlsx.writeFile(f);
+      return (await new DocumentStore().importFile(f)).id;
+    };
+    const orders = await make("订单.xlsx", {
+      订单: [["订单号", "客户", "金额"], [1, "张三", 100], [2, " 李四 ", 50], [3, "王五", 70], [4, "ZHAO", 30]],
+      客户: [["客户", "城市"], ["张三", "上海"], ["李四", "北京"]],
+    });
+    const customers = await make("客户表.xlsx", {
+      名单: [["客户名", "电话", "等级"], ["张三", "138", "A"], ["李四", "139", "B"], ["zhao", "137", "C"], ["张三", "000", "Z"]],
+    });
+
+    const out = await run(lookupTool, {
+      docId: orders, sheet: "订单", key: "客户", from: { docId: customers, key: "客户名" }, columns: ["电话", "等级"], rename: { 等级: "客户等级" },
+    });
+    expect(out.status).toBe("pending");
+    expect([out.matched, out.rows, out.missingCount]).toEqual([3, 4, 1]);
+    expect(out.missing).toEqual(["第 4 行：王五"]);
+    expect(out.duplicateKeys).toEqual(["张三"]);
+    expect(out.newColumns).toEqual(["D 电话", "E 客户等级"]);
+    let rows = (await service.preview(orders, "订单")).rows;
+    expect(rows.map((r) => [r[3], r[4]])).toEqual([["电话", "客户等级"], ["138", "A"], ["139", "B"], [null, null], ["137", "C"]]);
+    await service.accept(orders);
+
+    const f = await run(lookupTool, { docId: orders, sheet: "订单", key: "客户", from: { sheet: "客户" }, columns: ["城市"], asFormula: true });
+    expect(f.formula).toBe(true);
+    await service.accept(orders);
+    const p = await service.preview(orders, "订单");
+    expect(p.rows[1]![5]).toBe("上海");
+    expect(p.formulas).toContainEqual([1, 5, 'IFERROR(INDEX(客户!$B:$B,MATCH(B2,客户!$A:$A,0)),"")']);
+    const ws = (await openSaved((await service.commit(orders)).meta.id)).getWorksheet("订单")!;
+    expect((ws.getCell("F2").value as any).formula).toBe('IFERROR(INDEX(客户!$B:$B,MATCH(B2,客户!$A:$A,0)),"")');
+    expect(ws.getCell("D2").value).toBe("138");
   });
 });
