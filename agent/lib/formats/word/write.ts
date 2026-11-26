@@ -1,0 +1,450 @@
+import { writeFile } from "node:fs/promises";
+import type { Block, Marks, Para, Role, Run, TableBlock, TableCell, TableRow, TextRun, WordDoc } from "./model";
+import { isInline, isMarker } from "./model";
+import { openDocx } from "./read";
+import { builtinStyleXml } from "./template";
+import {
+  elements,
+  isW,
+  parseXml,
+  PKG_REL_NS,
+  PPR_ORDER,
+  RPR_ORDER,
+  serialize,
+  setOrdered,
+  stripInvalidXmlChars,
+  W_NS,
+  wAttr,
+  wChild,
+  wChildren,
+  wEl,
+  xmldom,
+} from "./xml";
+
+type Xmldom = Awaited<ReturnType<typeof xmldom>>;
+
+const HIGHLIGHTS = new Set([
+  "black", "blue", "cyan", "green", "magenta", "red", "yellow", "white", "darkBlue", "darkCyan", "darkGreen",
+  "darkMagenta", "darkRed", "darkYellow", "darkGray", "lightGray",
+]);
+
+const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Write `final` as a .docx based on `base`: body elements of blocks that didn't change are
+ * moved over untouched; changed and new blocks are generated, keeping the original paragraph
+ * and run properties. Every other part of the package (headers, footers, images, comments,
+ * settings…) is copied as is; styles.xml and numbering.xml only ever gain definitions.
+ */
+export async function writeDocx(opts: { base: string | Buffer; initial: WordDoc; final: Block[]; outPath?: string }): Promise<Buffer> {
+  const x = await xmldom();
+  const pkg = await openDocx(opts.base);
+  const dom = parseXml(x, pkg.documentXml);
+  const body = dom.getElementsByTagNameNS(W_NS, "body")[0] as Element | undefined;
+  if (!body) throw new Error("Word 文档没有正文。");
+  const original = elements(body);
+  const sectPr = original.at(-1) && isW(original.at(-1), "sectPr") ? original.at(-1)! : undefined;
+  const init = new Map<number, Block>();
+  for (const b of opts.initial.blocks) if (b.o !== undefined) init.set(b.o, b);
+
+  const w = new Writer(x, dom, pkg, opts.initial);
+  await w.loadParts();
+  w.planLists(opts.final);
+
+  for (const el of original) body.removeChild(el);
+  for (const b of opts.final) {
+    const orig = b.o !== undefined ? original[b.o] : undefined;
+    const before = b.o !== undefined ? init.get(b.o) : undefined;
+    if (orig && (b.type === "opaque" || same(b, before))) body.appendChild(orig);
+    else if (b.type === "p") body.appendChild(w.para(b, orig));
+    else if (b.type === "table") body.appendChild(w.table(b, orig, before?.type === "table" ? before : undefined));
+  }
+  // Word expects the body to end in a paragraph.
+  if (opts.final.length === 0 || opts.final.at(-1)!.type === "table") body.appendChild(wEl(dom, "p"));
+  if (sectPr) body.appendChild(sectPr);
+
+  pkg.zip.file("word/document.xml", serialize(x, dom));
+  await w.saveParts();
+  const buf = await pkg.zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  if (opts.outPath) await writeFile(opts.outPath, buf);
+  return buf;
+}
+
+class Writer {
+  private nsDecl: string;
+  private styles?: Document;
+  private numbering?: Document;
+  private stylesChanged = false;
+  private numberingChanged = false;
+  private roleStyle = new Map<Role, string>();
+  private listNum = new Map<Para, string>();
+
+  constructor(
+    private x: Xmldom,
+    private dom: Document,
+    private pkg: Awaited<ReturnType<typeof openDocx>>,
+    private initial: WordDoc,
+  ) {
+    const root = dom.documentElement;
+    this.nsDecl = Array.from(root.attributes as unknown as ArrayLike<Attr>)
+      .filter((a) => a.name.startsWith("xmlns"))
+      .map((a) => `${a.name}="${a.value.replace(/"/g, "&quot;")}"`)
+      .join(" ");
+    if (!/xmlns:w=/.test(this.nsDecl)) this.nsDecl += ` xmlns:w="${W_NS}"`;
+  }
+
+  async loadParts() {
+    const s = await this.pkg.zip.file("word/styles.xml")?.async("string");
+    if (s) this.styles = parseXml(this.x, s);
+    const n = await this.pkg.zip.file("word/numbering.xml")?.async("string");
+    if (n) this.numbering = parseXml(this.x, n);
+  }
+
+  async saveParts() {
+    if (this.stylesChanged && this.styles) {
+      if (!this.pkg.zip.file("word/styles.xml"))
+        await this.addPart("word/styles.xml", "styles", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+      this.pkg.zip.file("word/styles.xml", serialize(this.x, this.styles));
+    }
+    if (this.numberingChanged && this.numbering) {
+      if (!this.pkg.zip.file("word/numbering.xml"))
+        await this.addPart("word/numbering.xml", "numbering", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
+      this.pkg.zip.file("word/numbering.xml", serialize(this.x, this.numbering));
+    }
+  }
+
+  /** Register a new part: relationship from document.xml and a content-type override. */
+  private async addPart(partPath: string, relType: string, contentType: string) {
+    const relsPath = "word/_rels/document.xml.rels";
+    const rels = parseXml(
+      this.x,
+      (await this.pkg.zip.file(relsPath)?.async("string")) ?? `<Relationships xmlns="${PKG_REL_NS}"/>`,
+    );
+    const ids = new Set(Array.from(rels.getElementsByTagName("Relationship") as unknown as ArrayLike<Element>).map((r) => r.getAttribute("Id")));
+    let n = ids.size + 1;
+    while (ids.has(`rId${n}`)) n++;
+    const rel = rels.createElementNS(PKG_REL_NS, "Relationship");
+    rel.setAttribute("Id", `rId${n}`);
+    rel.setAttribute("Type", `http://schemas.openxmlformats.org/officeDocument/2006/relationships/${relType}`);
+    rel.setAttribute("Target", partPath.replace(/^word\//, ""));
+    rels.documentElement.appendChild(rel);
+    this.pkg.zip.file(relsPath, serialize(this.x, rels));
+
+    const ctPath = "[Content_Types].xml";
+    const ct = parseXml(this.x, (await this.pkg.zip.file(ctPath)?.async("string")) ?? "");
+    const o = ct.createElementNS(ct.documentElement.namespaceURI, "Override");
+    o.setAttribute("PartName", `/${partPath}`);
+    o.setAttribute("ContentType", contentType);
+    ct.documentElement.appendChild(o);
+    this.pkg.zip.file(ctPath, serialize(this.x, ct));
+  }
+
+  /** Parse XML written with the document's prefixes into nodes owned by the document. */
+  private frag(xml: string): Node[] {
+    const wrap = parseXml(this.x, `<w:wrap ${this.nsDecl}>${xml}</w:wrap>`).documentElement;
+    // Serialized fragments re-declare prefixes the document root already declares: drop those.
+    const root = this.dom.documentElement;
+    const strip = (el: Element) => {
+      for (const a of Array.from(el.attributes as unknown as ArrayLike<Attr>))
+        if (a.name.startsWith("xmlns:") && root.getAttribute(a.name) === a.value) el.removeAttribute(a.name);
+      for (const c of elements(el)) strip(c);
+    };
+    const out: Node[] = [];
+    for (let n = wrap.firstChild; n; n = n.nextSibling) {
+      if (n.nodeType === 1) strip(n as Element);
+      out.push(this.dom.importNode(n, true));
+    }
+    return out;
+  }
+
+  private fragEl(xml: string): Element {
+    return this.frag(xml).find((n) => n.nodeType === 1) as Element;
+  }
+
+  // ---- styles & numbering ----
+
+  private styleIdFor(role: Role): string | undefined {
+    if (role === "p") return undefined;
+    const hit = this.roleStyle.get(role);
+    if (hit) return hit;
+    const canonical = role === "title" ? "title" : role === "quote" ? "quote" : `heading ${role.slice(1)}`;
+    const candidates = Object.entries(this.initial.styles).filter(([, s]) => s.role === role);
+    const found = candidates.find(([, s]) => s.name.toLowerCase() === canonical) ?? candidates[0];
+    let id = found?.[0];
+    if (!id) id = this.addRoleStyle(role);
+    this.roleStyle.set(role, id);
+    return id;
+  }
+
+  private addRoleStyle(role: Role): string {
+    if (!this.styles) {
+      this.styles = parseXml(this.x, `<w:styles xmlns:w="${W_NS}"/>`);
+    }
+    const root = this.styles.documentElement;
+    const all = wChildren(root, "style");
+    const taken = new Set(all.map((s) => wAttr(s, "styleId")));
+    const base = role === "title" ? "Title" : role === "quote" ? "Quote" : `Heading${role.slice(1)}`;
+    let id = base;
+    for (let i = 2; taken.has(id); i++) id = `${base}${i}`;
+    const normal = all.find((s) => wAttr(s, "type") === "paragraph" && wAttr(s, "default") === "1");
+    const kind = role === "title" || role === "quote" ? role : (role as `h${number}`);
+    const wrap = parseXml(this.x, `<w:wrap xmlns:w="${W_NS}">${builtinStyleXml(kind, id, normal ? wAttr(normal, "styleId") : undefined)}</w:wrap>`);
+    root.appendChild(this.styles.importNode(wrap.documentElement.firstChild!, true));
+    this.stylesChanged = true;
+    this.initial.styles = { ...this.initial.styles, [id]: { name: base, role } };
+    return id;
+  }
+
+  /** Lists created by the draft get numbering definitions: one per numbered list, one shared for bullets. */
+  planLists(blocks: Block[]) {
+    let group: Para[] = [];
+    let bullets: Para[] = [];
+    const groups: Para[][] = [];
+    const flush = () => {
+      if (group.length) groups.push(group);
+      group = [];
+    };
+    const visit = (p: Para) => {
+      if (!p.list || p.list.numId) return flush();
+      if (!p.list.ordered) {
+        bullets.push(p);
+        return flush();
+      }
+      group.push(p);
+    };
+    for (const b of blocks) {
+      if (b.type === "p") visit(b);
+      else {
+        flush();
+        if (b.type === "table") for (const r of b.rows) for (const c of r.cells) for (const p of c.paras) visit(p);
+      }
+    }
+    flush();
+    if (!groups.length && !bullets.length) return;
+    if (!this.numbering) this.numbering = parseXml(this.x, `<w:numbering ${this.nsDecl}/>`);
+    const root = this.numbering.documentElement;
+    const absIds = wChildren(root, "abstractNum").map((a) => Number(wAttr(a, "abstractNumId") ?? 0));
+    const numIds = wChildren(root, "num").map((n) => Number(wAttr(n, "numId") ?? 0));
+    let nextAbs = Math.max(-1, ...absIds) + 1;
+    let nextNum = Math.max(0, ...numIds) + 1;
+    const firstNum = wChildren(root, "num")[0] ?? wChild(root, "numIdMacAtCleanup") ?? null;
+    const addAbstract = (ordered: boolean) => {
+      const id = nextAbs++;
+      const lvls = Array.from({ length: 9 }, (_, l) => {
+        const fmt = ordered ? ["decimal", "lowerLetter", "lowerRoman"][l % 3]! : "bullet";
+        const text = ordered ? `%${l + 1}.` : ["•", "◦", "▪"][l % 3]!;
+        const font = ordered ? "" : `<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:hint="default"/></w:rPr>`;
+        return `<w:lvl w:ilvl="${l}"><w:start w:val="1"/><w:numFmt w:val="${fmt}"/><w:lvlText w:val="${text}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${420 * (l + 1)}" w:hanging="420"/></w:pPr>${font}</w:lvl>`;
+      }).join("");
+      const el = this.numbering!.importNode(
+        parseXml(this.x, `<w:wrap xmlns:w="${W_NS}"><w:abstractNum w:abstractNumId="${id}"><w:multiLevelType w:val="hybridMultilevel"/>${lvls}</w:abstractNum></w:wrap>`).documentElement.firstChild!,
+        true,
+      );
+      root.insertBefore(el, firstNum);
+      return id;
+    };
+    const addNum = (abs: number, restart: boolean) => {
+      const id = String(nextNum++);
+      const override = restart ? `<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride>` : "";
+      const el = this.numbering!.importNode(
+        parseXml(this.x, `<w:wrap xmlns:w="${W_NS}"><w:num w:numId="${id}"><w:abstractNumId w:val="${abs}"/>${override}</w:num></w:wrap>`).documentElement.firstChild!,
+        true,
+      );
+      root.insertBefore(el, wChild(root, "numIdMacAtCleanup") ?? null);
+      return id;
+    };
+    if (bullets.length) {
+      const num = addNum(addAbstract(false), false);
+      for (const p of bullets) this.listNum.set(p, num);
+    }
+    if (groups.length) {
+      const abs = addAbstract(true);
+      for (const g of groups) {
+        const num = addNum(abs, true);
+        for (const p of g) this.listNum.set(p, num);
+      }
+    }
+    this.numberingChanged = true;
+  }
+
+  // ---- blocks ----
+
+  para(p: Para, orig?: Element): Element {
+    const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "p");
+    let pPr = p.pPr ? this.fragEl(p.pPr) : undefined;
+    if (p.propsChanged || p.o === undefined) pPr = this.patchPPr(p, pPr);
+    if (pPr && elements(pPr).length) el.appendChild(pPr);
+    let link: string | undefined;
+    let target: Element = el;
+    for (const r of p.runs) {
+      if (r.link !== link) {
+        link = r.link;
+        target = el;
+        if (link) {
+          const h = wEl(this.dom, "hyperlink");
+          for (const [name, value] of JSON.parse(link) as [string, string][]) h.setAttribute(name, value);
+          el.appendChild(h);
+          target = h;
+        }
+      }
+      for (const n of this.run(r)) target.appendChild(n);
+    }
+    return el;
+  }
+
+  private patchPPr(p: Para, pPr: Element | undefined): Element {
+    pPr ??= wEl(this.dom, "pPr");
+    const cur = wAttr(wChild(pPr, "pStyle"), "val");
+    const curRole = (cur && this.initial.styles[cur]?.role) || "p";
+    if (curRole !== p.role) {
+      const id = this.styleIdFor(p.role);
+      setOrdered(pPr, "pStyle", id ? wEl(this.dom, "pStyle", { val: id }) : null, PPR_ORDER);
+      setOrdered(pPr, "outlineLvl", null, PPR_ORDER);
+    }
+    const numId = p.list?.numId ?? this.listNum.get(p);
+    if (p.list && numId) {
+      const numPr = wEl(this.dom, "numPr");
+      numPr.appendChild(wEl(this.dom, "ilvl", { val: String(p.list.level) }));
+      numPr.appendChild(wEl(this.dom, "numId", { val: numId }));
+      setOrdered(pPr, "numPr", numPr, PPR_ORDER);
+    } else if (!p.list) {
+      if (wChild(pPr, "numPr")) setOrdered(pPr, "numPr", null, PPR_ORDER);
+    }
+    const jc = { left: null, center: "center", right: "right", justify: "both" } as const;
+    if (p.align) setOrdered(pPr, "jc", jc[p.align] ? wEl(this.dom, "jc", { val: jc[p.align]! }) : wEl(this.dom, "jc", { val: "left" }), PPR_ORDER);
+    else if (p.propsChanged) setOrdered(pPr, "jc", null, PPR_ORDER);
+    return pPr;
+  }
+
+  private run(r: Run): Node[] {
+    if (isInline(r)) return this.frag(r.xml);
+    if (isMarker(r)) return this.frag(r.marker);
+    return [this.textRun(r)];
+  }
+
+  private textRun(r: TextRun): Element {
+    const el = wEl(this.dom, "r");
+    let rPr = r.rPr ? this.fragEl(r.rPr) : undefined;
+    if (r.set) rPr = this.patchRPr(rPr ?? wEl(this.dom, "rPr"), r.set);
+    if (rPr && elements(rPr).length) el.appendChild(rPr);
+    const text = stripInvalidXmlChars(r.t);
+    let buf = "";
+    const flush = () => {
+      if (!buf) return;
+      const t = wEl(this.dom, "t");
+      t.setAttributeNS("http://www.w3.org/XML/1998/namespace", "xml:space", "preserve");
+      t.appendChild(this.dom.createTextNode(buf));
+      el.appendChild(t);
+      buf = "";
+    };
+    for (const ch of text) {
+      if (ch === "\t" || ch === "\n") {
+        flush();
+        el.appendChild(wEl(this.dom, ch === "\t" ? "tab" : "br"));
+      } else buf += ch;
+    }
+    flush();
+    return el;
+  }
+
+  private patchRPr(rPr: Element, set: Marks): Element {
+    const d = this.dom;
+    const flag = (local: string, v: boolean | undefined) => {
+      if (v === undefined) return;
+      setOrdered(rPr, local, v ? wEl(d, local) : wEl(d, local, { val: "0" }), RPR_ORDER);
+    };
+    flag("b", set.bold);
+    if (set.bold !== undefined) flag("bCs", set.bold);
+    flag("i", set.italic);
+    if (set.italic !== undefined) flag("iCs", set.italic);
+    flag("strike", set.strike);
+    if (set.underline !== undefined) setOrdered(rPr, "u", wEl(d, "u", { val: set.underline ? "single" : "none" }), RPR_ORDER);
+    if (set.color !== undefined) setOrdered(rPr, "color", set.color ? wEl(d, "color", { val: set.color.replace(/^#/, "").toUpperCase() }) : null, RPR_ORDER);
+    if (set.highlight !== undefined) {
+      const hl = set.highlight.replace(/^#/, "");
+      const named = [...HIGHLIGHTS].find((h) => h.toLowerCase() === hl.toLowerCase());
+      setOrdered(rPr, "highlight", hl && named ? wEl(d, "highlight", { val: named }) : null, RPR_ORDER);
+      setOrdered(rPr, "shd", hl && !named ? wEl(d, "shd", { val: "clear", color: "auto", fill: hl.toUpperCase() }) : null, RPR_ORDER);
+    }
+    if (set.size !== undefined) {
+      const v = set.size ? String(Math.round(set.size * 2)) : null;
+      setOrdered(rPr, "sz", v ? wEl(d, "sz", { val: v }) : null, RPR_ORDER);
+      setOrdered(rPr, "szCs", v ? wEl(d, "szCs", { val: v }) : null, RPR_ORDER);
+    }
+    if (set.font !== undefined)
+      setOrdered(rPr, "rFonts", set.font ? wEl(d, "rFonts", { ascii: set.font, hAnsi: set.font, eastAsia: set.font, cs: set.font }) : null, RPR_ORDER);
+    return rPr;
+  }
+
+  table(t: TableBlock, orig: Element | undefined, before: TableBlock | undefined): Element {
+    const origRows = orig ? wChildren(orig, "tr") : [];
+    const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "tbl");
+    if (orig) {
+      for (const c of elements(orig)) if (!isW(c, "tr")) el.appendChild(c.cloneNode(true));
+    } else {
+      el.appendChild(this.newTblPr());
+      const cols = Math.max(1, ...t.rows.map((r) => r.cells.length));
+      const grid = wEl(this.dom, "tblGrid");
+      for (let i = 0; i < cols; i++) grid.appendChild(wEl(this.dom, "gridCol", { w: String(Math.floor(8306 / cols)) }));
+      el.appendChild(grid);
+    }
+    const template = origRows.at(-1);
+    // Rows must come after tblPr/tblGrid, and before nothing else: append in order.
+    for (const row of t.rows) {
+      const o = row.o !== undefined ? origRows[row.o] : undefined;
+      const prev = row.o !== undefined ? before?.rows[row.o] : undefined;
+      if (o && same(row, prev)) el.appendChild(o.cloneNode(true));
+      else el.appendChild(this.row(row, o ?? template, o ? prev : undefined, !o));
+    }
+    return el;
+  }
+
+  private newTblPr(): Element {
+    const tblPr = wEl(this.dom, "tblPr");
+    const grid = Object.entries(this.initial.styles).length && this.styles
+      ? wChildren(this.styles.documentElement, "style").find((s) => wAttr(s, "type") === "table" && /table grid/i.test(wAttr(wChild(s, "name"), "val") ?? ""))
+      : undefined;
+    if (grid) tblPr.appendChild(wEl(this.dom, "tblStyle", { val: wAttr(grid, "styleId")! }));
+    tblPr.appendChild(wEl(this.dom, "tblW", { w: "5000", type: "pct" }));
+    if (!grid) {
+      const borders = wEl(this.dom, "tblBorders");
+      for (const side of ["top", "left", "bottom", "right", "insideH", "insideV"])
+        borders.appendChild(wEl(this.dom, side, { val: "single", sz: "4", space: "0", color: "auto" }));
+      tblPr.appendChild(borders);
+    }
+    tblPr.appendChild(wEl(this.dom, "tblLook", { val: "04A0", firstRow: "1", lastRow: "0", firstColumn: "1", lastColumn: "0", noHBand: "0", noVBand: "1" }));
+    return tblPr;
+  }
+
+  private row(row: TableRow, orig: Element | undefined, before: TableRow | undefined, fresh: boolean): Element {
+    const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "tr");
+    if (orig) for (const c of elements(orig)) if (isW(c, "trPr") || isW(c, "tblPrEx")) el.appendChild(c.cloneNode(true));
+    const origCells = orig ? wChildren(orig, "tc") : [];
+    row.cells.forEach((cell, i) => {
+      const o = fresh ? undefined : cell.o !== undefined ? origCells[cell.o] : undefined;
+      const prev = !fresh && cell.o !== undefined ? before?.cells[cell.o] : undefined;
+      if (o && same(cell, prev)) el.appendChild(o.cloneNode(true));
+      else el.appendChild(this.cell(cell, o ?? origCells[i] ?? origCells.at(-1), o ? prev : undefined));
+    });
+    return el;
+  }
+
+  private cell(cell: TableCell, orig: Element | undefined, before: TableCell | undefined): Element {
+    const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "tc");
+    const tcPr = orig ? wChild(orig, "tcPr") : undefined;
+    if (tcPr) {
+      const copy = tcPr.cloneNode(true) as Element;
+      // A fresh row built from a template row must not continue its vertical merge.
+      if (!before) for (const v of wChildren(copy, "vMerge")) copy.removeChild(v);
+      el.appendChild(copy);
+    }
+    const origParas = orig && before ? wChildren(orig, "p") : [];
+    for (const p of cell.paras) {
+      const o = p.o !== undefined ? origParas[p.o] : undefined;
+      const prev = p.o !== undefined ? before?.paras[p.o] : undefined;
+      el.appendChild(o && same(p, prev) ? o.cloneNode(true) : this.para(p, o));
+    }
+    if (!cell.paras.length) el.appendChild(wEl(this.dom, "p"));
+    return el;
+  }
+}
