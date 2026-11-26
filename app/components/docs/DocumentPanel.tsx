@@ -27,39 +27,45 @@ export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onNe
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
-    return roots
-      .map((root) => ({ root, children: docs.filter((d) => d.rootId === root.id && d.id !== root.id) }))
-      .reverse(); // newest imports first
+    return roots.map((root) => ({ root, children: docs.filter((d) => d.rootId === root.id && d.id !== root.id) })).reverse(); // newest imports first
   }, [docs]);
 
   return (
     <aside className="flex w-60 shrink-0 flex-col border-r bg-muted/20">
       <div className="flex h-11 items-center justify-between px-3">
         <span className="text-xs font-medium tracking-wide text-muted-foreground">文档</span>
-        <DropdownMenu.Root>
+        <div className="flex items-center gap-0.5">
           <Tooltip>
             <TooltipTrigger asChild>
-              <DropdownMenu.Trigger asChild>
-                <Button variant="ghost" size="icon-sm" disabled={!bridge} aria-label="新建或导入">
-                  <Plus />
-                </Button>
-              </DropdownMenu.Trigger>
+              <Button variant="ghost" size="icon-sm" onClick={onImport} disabled={!bridge} aria-label="导入文件">
+                <FileInput />
+              </Button>
             </TooltipTrigger>
-            <TooltipContent>新建或导入</TooltipContent>
+            <TooltipContent>导入文件（也可拖入窗口）</TooltipContent>
           </Tooltip>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              align="end"
-              sideOffset={4}
-              className="z-50 min-w-44 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-            >
-              <MenuItem icon={<FileType2 className="text-blue-600" />} label="新建 Word 文档" onSelect={() => onNew("word")} />
-              <MenuItem icon={<FileSpreadsheet className="text-green-600" />} label="新建 Excel 表格" onSelect={() => onNew("excel")} />
-              <DropdownMenu.Separator className="my-1 h-px bg-border" />
-              <MenuItem icon={<FileInput />} label="导入文件…" hint="也可拖入窗口" onSelect={onImport} />
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
+          <DropdownMenu.Root>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <DropdownMenu.Trigger asChild>
+                  <Button variant="ghost" size="icon-sm" disabled={!bridge} aria-label="新建文档">
+                    <Plus />
+                  </Button>
+                </DropdownMenu.Trigger>
+              </TooltipTrigger>
+              <TooltipContent>新建文档</TooltipContent>
+            </Tooltip>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="end"
+                sideOffset={4}
+                className="z-50 min-w-44 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+              >
+                <MenuItem icon={<FileType2 className="text-blue-600" />} label="新建 Word 文档" onSelect={() => onNew("word")} />
+                <MenuItem icon={<FileSpreadsheet className="text-green-600" />} label="新建 Excel 表格" onSelect={() => onNew("excel")} />
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        </div>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
@@ -87,11 +93,27 @@ export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onNe
         )}
         {groups.map(({ root, children }) => (
           <div key={root.id} className="mb-1">
-            <DocRow doc={root} draft={drafts[root.id]} active={root.id === activeId} onSelect={onSelect} onRemove={onRemove} onOpenExternal={onOpenExternal} />
+            <DocRow
+              doc={root}
+              draft={drafts[root.id]}
+              active={root.id === activeId}
+              onSelect={onSelect}
+              onRemove={onRemove}
+              onOpenExternal={onOpenExternal}
+            />
             {children.length > 0 && (
               <div className="ml-3 border-l pl-1.5">
                 {children.map((d) => (
-                  <DocRow key={d.id} doc={d} draft={drafts[d.id]} active={d.id === activeId} onSelect={onSelect} onRemove={onRemove} onOpenExternal={onOpenExternal} child />
+                  <DocRow
+                    key={d.id}
+                    doc={d}
+                    draft={drafts[d.id]}
+                    active={d.id === activeId}
+                    onSelect={onSelect}
+                    onRemove={onRemove}
+                    onOpenExternal={onOpenExternal}
+                    child
+                  />
                 ))}
               </div>
             )}
@@ -143,15 +165,10 @@ function DocRow({
       onClick={() => onSelect(doc.id)}
       onKeyDown={(e) => e.key === "Enter" && onSelect(doc.id)}
       onDoubleClick={() => onOpenExternal(doc.id)}
-      className={cn(
-        "group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent",
-        active && "bg-accent",
-      )}
+      className={cn("group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent", active && "bg-accent")}
       title={summary ?? doc.name}
     >
-      <Icon
-        className={cn("mt-0.5 size-4 shrink-0", color, child && "size-3.5")}
-      />
+      <Icon className={cn("mt-0.5 size-4 shrink-0", color, child && "size-3.5")} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className={cn("truncate", child && "text-xs")}>{doc.name}</span>
@@ -179,7 +196,7 @@ function DocRow({
   );
 }
 
-function MenuItem({ icon, label, hint, onSelect }: { icon: React.ReactNode; label: string; hint?: string; onSelect: () => void }) {
+function MenuItem({ icon, label, onSelect }: { icon: React.ReactNode; label: string; onSelect: () => void }) {
   return (
     <DropdownMenu.Item
       onSelect={onSelect}
@@ -187,7 +204,6 @@ function MenuItem({ icon, label, hint, onSelect }: { icon: React.ReactNode; labe
     >
       {icon}
       <span>{label}</span>
-      {hint && <span className="ml-auto pl-3 text-xs text-muted-foreground">{hint}</span>}
     </DropdownMenu.Item>
   );
 }
