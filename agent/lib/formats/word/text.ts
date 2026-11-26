@@ -198,21 +198,3 @@ export function parseInlineMarkup(text: string, marks = true): Unit[] {
   }
   return out.filter((u) => u.s !== "");
 }
-
-/** A piece of a manually edited paragraph: text with bold/italic, or an object kept by its placeholder. */
-export type EditUnit = { t: string; b?: boolean; i?: boolean } | { inline: string };
-
-/** A paragraph's content as edit units (the form the preview editor starts from). */
-export function paraUnits(p: Para): EditUnit[] {
-  const out: EditUnit[] = [];
-  for (const r of p.runs) {
-    if (isInline(r)) out.push({ inline: r.inline });
-    else if (isText(r)) {
-      const u = { t: r.t, ...(r.m.bold ? { b: true } : {}), ...(r.m.italic ? { i: true } : {}) };
-      const last = out.at(-1);
-      if (last && "t" in last && !!last.b === !!u.b && !!last.i === !!u.i) last.t += u.t;
-      else out.push(u);
-    }
-  }
-  return out;
-}

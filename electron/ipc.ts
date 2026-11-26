@@ -51,10 +51,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     drafts.call("rows", docId, String(sheet), Number(from) || 0, Number(to) || 0),
   );
 
-  // Drafts: manual edits from the preview (agent tools write the same files from the eve server).
-  ipcMain.handle("drafts:apply", (_e, docId: string, label: string, ops: unknown) =>
-    drafts.call("apply", docId, String(label).slice(0, 80), ops),
-  );
+  // Drafts are written by the agent's tools (eve server); the preview only reviews, undoes and saves them.
   ipcMain.handle("drafts:undo", (_e, docId: string) => drafts.call("undo", docId));
   ipcMain.handle("drafts:redo", (_e, docId: string) => drafts.call("redo", docId));
   ipcMain.handle("drafts:accept", (_e, docId: string) => drafts.call("accept", docId));

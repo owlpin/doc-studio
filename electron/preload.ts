@@ -15,7 +15,6 @@ const bridge: DocStudioBridge = {
     save: (docId, name) => ipcRenderer.invoke("recipes:save", docId, name),
   },
   drafts: {
-    apply: (docId, label, ops) => ipcRenderer.invoke("drafts:apply", docId, label, ops),
     undo: (docId) => ipcRenderer.invoke("drafts:undo", docId),
     redo: (docId) => ipcRenderer.invoke("drafts:redo", docId),
     accept: (docId) => ipcRenderer.invoke("drafts:accept", docId),

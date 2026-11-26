@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { diffSeq } from "../formats/word/diff";
 import { cellPara, markdownToBlocks } from "../formats/word/markdown";
 import {
@@ -18,7 +17,7 @@ import {
   type TextRun,
 } from "../formats/word/model";
 import { CELL_PARA, indexOfBlock, parseInlineMarkup, type Unit } from "../formats/word/text";
-import type { EditUnit, WordOp } from "./word-ops";
+import type { WordOp } from "./word-ops";
 
 /**
  * The Word draft state is the list of top-level blocks. Ops replace the blocks they change
@@ -91,9 +90,6 @@ function unitStyle(tpl: TextRun, u: Unit): TextRun {
 
 const EMPTY_RUN: TextRun = { t: "", m: {} };
 
-/** Paragraph separator inside a manual edit (never part of document text). */
-const SPLIT = "\u2029";
-
 /**
  * Replace a paragraph's text, keeping the formatting of every character that survives
  * (aligned by diff) and giving new characters the formatting of the text before them.
@@ -121,13 +117,13 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
   const a = content.map((c) => (c.k === "c" ? `c${c.s}` : `i${c.run.inline}`));
   const b = units.map((u) => (u.inline ? `i${u.s}` : `c${u.s}`));
   const steps = diffSeq(a, b);
-  const firstText = content.find((c): c is Extract<Item, { k: "c" }> => c.k === "c" && c.s !== SPLIT)?.run;
+  const firstText = content.find((c) => c.k === "c")?.run;
   // Formatting of the next surviving character after each step, for text inserted at the start.
   const nextTpl: (TextRun | undefined)[] = new Array(steps.length + 1).fill(undefined);
   for (let k = steps.length - 1; k >= 0; k--) {
     const s = steps[k]!;
     const c = s.op === "eq" ? content[s.a] : undefined;
-    nextTpl[k] = c?.k === "c" && c.s !== SPLIT ? c.run : nextTpl[k + 1];
+    nextTpl[k] = c?.k === "c" ? c.run : nextTpl[k + 1];
   }
 
   const out: Item[] = [];
@@ -137,12 +133,8 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
   };
   const usedInline = new Set<InlineRun>();
   let prev: TextRun | undefined;
-  let lastA = -1;
   steps.forEach((s, k) => {
-    if (s.op !== "ins") {
-      flushMarkers(s.a);
-      lastA = s.a;
-    } else if (units[s.b]!.s === SPLIT) flushMarkers(lastA + 1); // e.g. a bookmark end stays with the text before a new paragraph break
+    if (s.op !== "ins") flushMarkers(s.a);
     if (s.op === "del") return;
     if (s.op === "eq") {
       const c = content[s.a]!;
@@ -151,8 +143,7 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
         out.push(c);
         return;
       }
-      // Text typed at the start of a paragraph (after a separator) takes the formatting that follows it.
-      prev = c.s === SPLIT ? undefined : c.run;
+      prev = c.run;
       out.push({ k: "c", s: c.s, run: unitStyle(c.run, units[s.b]!) });
       return;
     }
@@ -175,43 +166,6 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
   flushMarkers(content.length);
   const { revisions: _rev, ...rest } = p;
   return { ...rest, runs: implode(out) };
-}
-
-// ---- manual edits ----
-
-function editUnits(units: EditUnit[]): Unit[] {
-  return units.flatMap((u): Unit[] =>
-    "inline" in u ? [{ s: u.inline, inline: true }] : Array.from(u.t.replace(/\r/g, "")).map((s) => ({ s, inline: false, bold: !!u.b, italic: !!u.i })),
-  );
-}
-
-/**
- * The runs of each paragraph after a manual edit of `olds` (one paragraph, or the paragraphs
- * of a cell). They are rewritten as one sequence joined by separators, so text and objects
- * keep their formatting even when they move to a neighbouring paragraph (Enter, Backspace).
- */
-function splitEdit(olds: Para[], parts: EditUnit[][]): Run[][] {
-  const joined: Para = { ...olds[0]!, runs: olds.flatMap((p, k) => (k ? [{ t: SPLIT, m: {} }, ...p.runs] : p.runs)) };
-  const units = parts.flatMap((u, k) => (k ? [{ s: SPLIT, inline: false }, ...editUnits(u)] : editUnits(u)));
-  const pieces: Run[][] = [[]];
-  for (const r of rewritePara(joined, units, true).runs) {
-    if (!isText(r) || !r.t.includes(SPLIT)) {
-      pieces.at(-1)!.push(r);
-      continue;
-    }
-    r.t.split(SPLIT).forEach((t, k) => {
-      if (k) pieces.push([]);
-      if (t) pieces.at(-1)!.push({ ...r, t });
-    });
-  }
-  return pieces;
-}
-
-const sameRuns = (a: Run[], b: Run[]) => isDeepStrictEqual(a, b);
-
-function withoutRevisions(p: Para): Para {
-  const { revisions: _r, ...rest } = p;
-  return rest;
 }
 
 // ---- helpers ----
@@ -262,13 +216,12 @@ function anchorIndex(state: WordState, op: { after?: string; before?: string }, 
 }
 
 /** Paragraph properties a copy must not inherit: section breaks, page breaks before, frames, tracked property changes. */
-function stripParagraphBreaks(pPr: string, keepSection = false): string {
-  return (keepSection ? pPr : stripSection(pPr))
+function stripParagraphBreaks(pPr: string): string {
+  return pPr
+    .replace(/<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g, "")
     .replace(/<w:pPrChange\b[^>]*\/>|<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, "")
     .replace(/<w:(?:pageBreakBefore|framePr)\b[^>]*\/>/g, "");
 }
-
-const stripSection = (pPr: string) => pPr.replace(/<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g, "");
 
 function stripRunEmphasis(rPr: string, bold: boolean, italic: boolean): string {
   let out = rPr;
@@ -350,8 +303,7 @@ function applyOp(state: WordState, op: WordOp): string {
     }
     case "insert": {
       const at = anchorIndex(state, op, "插入");
-      // An empty string inserts one empty paragraph (the preview's "insert paragraph below").
-      const blocks: Block[] = op.markdown === "" ? [{ type: "p", id: `${op.prefix}0`, role: "p", runs: [] }] : markdownToBlocks(op.markdown, op.prefix);
+      const blocks = markdownToBlocks(op.markdown, op.prefix);
       if (!blocks.length) throw new Error("没有要插入的内容。");
       state.splice(at, 0, ...blocks);
       matchNeighbors(state, at, blocks.length);
@@ -458,52 +410,6 @@ function applyOp(state: WordState, op: WordOp): string {
       const cells = row.cells.map((c, k): TableCell => (k === op.c ? { ...c, paras } : c));
       state[i] = { ...t, rows: t.rows.map((r, k) => (k === op.r ? { ...r, cells } : r)) };
       return `修改 ${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列`;
-    }
-    case "edit": {
-      if (op.cell) {
-        const { r, c } = op.cell;
-        const { i, t } = findTable(state, op.id);
-        const row = t.rows[r];
-        const cell = row?.cells[c];
-        if (!row || !cell) throw new Error(`${op.id} 没有第 ${r + 1} 行第 ${c + 1} 列。`);
-        if (cell.locked) throw new Error(`${op.id} 第 ${r + 1} 行第 ${c + 1} 列${cell.locked}，不能修改。`);
-        const old = cell.paras;
-        const last = old.at(-1)!;
-        const paras = splitEdit(old, op.paras).map((runs, k): Para => {
-          const prev = old[k];
-          if (prev) return sameRuns(prev.runs, runs) ? prev : { ...withoutRevisions(prev), runs };
-          const { o: _o, ...rest } = withoutRevisions(last);
-          return { ...rest, id: `${op.prefix}${k}`, ...(last.pPr ? { pPr: stripParagraphBreaks(last.pPr) } : {}), runs };
-        });
-        if (paras.length === old.length && paras.every((p, k) => p === old[k])) return `${op.id} 没有变化`;
-        const cells = row.cells.map((x, k): TableCell => (k === c ? { ...x, paras } : x));
-        state[i] = { ...t, rows: t.rows.map((x, k) => (k === r ? { ...x, cells } : x)) };
-        return `修改 ${op.id} 第 ${r + 1} 行第 ${c + 1} 列`;
-      }
-      const { i, p } = findPara(state, op.id, "编辑");
-      const pieces = splitEdit([p], op.paras);
-      const n = pieces.length;
-      const section = !!p.pPr && stripSection(p.pPr) !== p.pPr;
-      const paras = pieces.map((runs, k): Para => {
-        if (k === 0) {
-          const first = sameRuns(p.runs, runs) ? p : { ...withoutRevisions(p), runs };
-          // A section break ends the last of the pieces.
-          return section && n > 1 ? { ...first, pPr: stripSection(p.pPr!) } : first;
-        }
-        const { o: _o, revisions: _r, ...rest } = p;
-        const next: Para = { ...rest, id: `${op.prefix}${k}`, runs };
-        if (p.pPr) next.pPr = stripParagraphBreaks(p.pPr, section && k === n - 1);
-        // Enter at the end of a heading starts body text, as in Word.
-        if (k === n - 1 && !runs.length && p.role !== "p" && p.role !== "quote") {
-          next.role = "p";
-          next.propsChanged = true;
-          delete next.list;
-        }
-        return next;
-      });
-      if (n === 1 && paras[0] === p) return `${op.id} 没有变化`;
-      state.splice(i, 1, ...paras);
-      return n > 1 ? `编辑 ${op.id}，分为 ${n} 段` : `编辑 ${op.id}`;
     }
     case "addRows": {
       const { i, t } = findTable(state, op.id);

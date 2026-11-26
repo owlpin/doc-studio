@@ -3,12 +3,10 @@
 // drafts-client.ts as { id, method, args } and are answered with { id, ok, value | message }.
 import { parentPort, workerData } from "node:worker_threads";
 import { DocumentStore } from "../agent/lib/document-store";
-import { draftOpSchema } from "../agent/lib/drafts/ops";
 import { RecipeStore, recipeFromDraft } from "../agent/lib/drafts/recipes";
 import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
-import { wordOpSchema } from "../agent/lib/drafts/word-ops";
 import { WordDraftService } from "../agent/lib/drafts/word-service";
 
 const store = new DocumentStore((workerData as { root: string }).root);
@@ -24,12 +22,6 @@ async function serviceFor(docId: string) {
 const api = {
   preview: (docId: string, sheet?: string) => drafts.preview(docId, sheet),
   rows: (docId: string, sheet: string, from: number, to: number) => drafts.rows(docId, sheet, from, to),
-  /** A manual edit from the preview; ops are validated here, against the document's format. */
-  apply: async (docId: string, label: string, ops: unknown) => {
-    if ((await serviceFor(docId)) === word)
-      return (await word.addEntry(docId, { author: "user", label, ops: wordOpSchema.array().min(1).parse(ops) })).entry.id;
-    return (await drafts.addEntry(docId, { author: "user", label, ops: draftOpSchema.array().min(1).parse(ops) })).entry.id;
-  },
   undo: async (docId: string) => (await serviceFor(docId)).undo(docId),
   redo: async (docId: string) => (await serviceFor(docId)).redo(docId),
   accept: async (docId: string) => (await serviceFor(docId)).accept(docId),
