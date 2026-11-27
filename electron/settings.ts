@@ -1,4 +1,3 @@
-import { generateText } from "ai";
 import {
   createLanguageModel,
   defaultsFile,
@@ -102,6 +101,8 @@ export async function testProvider(id: string, patch: ProviderPatch): Promise<{ 
     const values = mergeSettings({ providers: { [id]: presetValues(id) } }, { providers: { [id]: mine } }).providers[id]!;
     const resolved = resolveProvider(id, values);
     const model = await createLanguageModel(resolved);
+    // Loaded on use: only "测试连接" needs the AI SDK in the main process, not every launch.
+    const { generateText } = await import("ai");
     const res = await generateText({
       model,
       prompt: "Reply with the single word: ok",

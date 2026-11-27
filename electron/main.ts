@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, net, protocol, shell } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DocumentStore } from "../agent/lib/document-store";
@@ -51,7 +51,7 @@ function registerAppProtocol() {
   protocol.handle("app", async (request) => {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/eve/")) {
-      const server = eve ?? (await eveStarting);
+      const server = eve ?? (await eveStarting?.catch(() => null));
       if (!server) return new Response("eve server unavailable", { status: 503 });
       const headers = new Headers(request.headers);
       headers.set("authorization", `Bearer ${server.token}`);
@@ -164,13 +164,13 @@ app.whenReady().then(async () => {
   await watchDocs(store);
   if (!devUrl) {
     registerAppProtocol();
-    try {
-      await launchEve();
-    } catch (error) {
+    // Start eve alongside the window instead of before it: the renderer loads its static files
+    // right away, and its /eve/* requests wait for the server in the protocol handler.
+    launchEve().catch((error) => {
       console.error("[doc-studio] failed to start eve:", error);
+      if (!smoke) dialog.showErrorBox("Doc Studio 无法启动", `后台服务启动失败：${(error as Error).message}`);
       app.exit(1);
-      return;
-    }
+    });
   }
   createWindow();
   app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());

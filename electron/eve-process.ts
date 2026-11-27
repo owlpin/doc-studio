@@ -29,6 +29,7 @@ async function waitForHealth(baseUrl: string, child: UtilityProcess, timeoutMs =
   const deadline = Date.now() + timeoutMs;
   let exited = false;
   child.once("exit", () => (exited = true));
+  let delay = 25; // poll quickly at first, backing off to 250ms
   while (Date.now() < deadline) {
     if (exited) throw new Error("eve server exited during startup");
     try {
@@ -37,7 +38,8 @@ async function waitForHealth(baseUrl: string, child: UtilityProcess, timeoutMs =
     } catch {
       /* not listening yet */
     }
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, delay));
+    delay = Math.min(250, delay * 2);
   }
   throw new Error(`eve server not healthy after ${timeoutMs}ms`);
 }

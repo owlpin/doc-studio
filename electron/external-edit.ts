@@ -4,7 +4,7 @@
 // the copy's folder is watched, and each save there is imported. No Electron imports, so the
 // logic can be tested in Node; the caller injects how a file is opened.
 import { createHash } from "node:crypto";
-import { watch, type FSWatcher } from "node:fs";
+import { createReadStream, watch, type FSWatcher, type Stats } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { derivedName, type DocMeta, type DocumentStore } from "../agent/lib/document-store";
@@ -43,6 +43,8 @@ type Session = {
   versionId?: string;
   /** size:sha1 of the copy as last written or imported. */
   sig: string;
+  /** size:mtime of the copy when `sig` was taken: unchanged means no need to hash it again. */
+  stamp?: string;
   /** Draft version of the source when the copy was written. */
   draftVersion: number | null;
 };
@@ -133,7 +135,8 @@ export class ExternalEditor {
       draftVersion !== null
         ? await this.deps.render(meta.id, dir, stem)
         : await copyTo(this.deps.store.filePath(meta), path.join(dir, `${stem}.${meta.ext}`));
-    const s: Live = { sourceId: meta.id, copyPath, sig: await signature(copyPath), draftVersion, queue: Promise.resolve() };
+    const stamp = stampOf(await stat(copyPath));
+    const s: Live = { sourceId: meta.id, copyPath, sig: await signature(copyPath), stamp, draftVersion, queue: Promise.resolve() };
     this.sessions.set(meta.id, s);
     this.watch(s);
     await this.persist();
@@ -170,8 +173,14 @@ export class ExternalEditor {
     await sleep(this.timing.settleMs);
     const b = await stat(s.copyPath).catch(() => null);
     if (!b || a.size !== b.size || a.mtimeMs !== b.mtimeMs) return this.schedule(s, this.timing.debounceMs);
+    // Same size and mtime as when last hashed (e.g. every session on restore): nothing to read.
+    const stamp = stampOf(b);
+    if (stamp === s.stamp) return;
     const sig = await signature(s.copyPath);
-    if (sig === s.sig) return;
+    if (sig === s.sig) {
+      s.stamp = stamp;
+      return this.persist();
+    }
     try {
       await this.deps.validate(s.copyPath);
     } catch (e) {
@@ -181,10 +190,10 @@ export class ExternalEditor {
       }
       throw new Error(`「${path.basename(s.copyPath)}」读取失败（${(e as Error).message}），未导入`);
     }
-    await this.import(s, sig);
+    await this.import(s, sig, stamp);
   }
 
-  private async import(s: Live, sig: string) {
+  private async import(s: Live, sig: string, stamp: string) {
     const { store } = this.deps;
     const source = await store.get(s.sourceId).catch(() => null);
     if (!source) return this.forget(s.sourceId);
@@ -207,6 +216,7 @@ export class ExternalEditor {
       s.versionId = meta.id;
     }
     s.sig = sig;
+    s.stamp = stamp;
     await this.persist();
     this.deps.onImported({
       sourceId: s.sourceId,
@@ -223,11 +233,12 @@ export class ExternalEditor {
 
   private async persist() {
     await mkdir(this.dir, { recursive: true });
-    const list: Session[] = [...this.sessions.values()].map(({ sourceId, copyPath, versionId, sig, draftVersion }) => ({
+    const list: Session[] = [...this.sessions.values()].map(({ sourceId, copyPath, versionId, sig, stamp, draftVersion }) => ({
       sourceId,
       copyPath,
       ...(versionId ? { versionId } : {}),
       sig,
+      ...(stamp ? { stamp } : {}),
       draftVersion,
     }));
     const tmp = `${this.registry()}.${process.pid}.tmp`;
@@ -241,10 +252,18 @@ async function copyTo(src: string, dest: string) {
   return dest;
 }
 
+/** size:sha1, streamed so a large workbook is neither held in memory nor hashed in one main-thread block. */
 async function signature(file: string) {
-  const buf = await readFile(file);
-  return `${buf.length}:${createHash("sha1").update(buf).digest("hex")}`;
+  const hash = createHash("sha1");
+  let size = 0;
+  for await (const chunk of createReadStream(file)) {
+    size += (chunk as Buffer).length;
+    hash.update(chunk as Buffer);
+  }
+  return `${size}:${hash.digest("hex")}`;
 }
+
+const stampOf = (st: Stats) => `${st.size}:${st.mtimeMs}`;
 
 async function exists(file: string) {
   return (await stat(file).catch(() => null)) !== null;
