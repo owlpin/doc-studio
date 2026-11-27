@@ -9,7 +9,6 @@
 .vercel
 *.tsbuildinfo
 build
-config/defaults.json
 dist
 node_modules
 release

@@ -121,7 +121,7 @@ export default defineTool({
     "长文档分批提交（每次一个章节或几十段），并用 label 写清这批做了什么。字体、颜色、标题级别、对齐等格式用 word_format。",
   inputSchema: z.object({
     docId: docIdSchema,
-    label: z.string().max(40).optional().describe("这批修改的简短说明，显示在审阅列表中，如「润色第一章」"),
+    label: z.string().max(40).optional().describe("这批修改的简短说明，显示在修改记录中，如「润色第一章」"),
     edits: z.array(editSchema).min(1).max(200),
   }),
   async execute({ docId, label, edits }) {

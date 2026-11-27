@@ -5,11 +5,11 @@ import path from "node:path";
 import { createBlankDoc } from "../agent/lib/blank";
 import { DocumentStore } from "../agent/lib/document-store";
 import { IMPORT_FILTERS } from "../agent/lib/formats/registry";
-import type { CompareSide, CompareSpec, DocPreview, ProviderPatch } from "./bridge-types";
+import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
-import { resetToPreset, saveProvider, settingsView, testProvider } from "./settings";
+import * as settings from "./settings";
 
 export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   const { store } = opts;
@@ -136,17 +136,25 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     await shell.openPath(store.root);
   });
 
-  const view = () => settingsView({ isDev: opts.isDev, workspace: store.root });
+  const view = () => settings.settingsView({ isDev: opts.isDev, workspace: store.root });
+  const openUrl = (url: string) => {
+    if (/^https:\/\//.test(url)) void shell.openExternal(url);
+  };
   ipcMain.handle("settings:get", () => view());
-  ipcMain.handle("settings:saveProvider", (_e, id: string, patch: ProviderPatch, activate: boolean) => {
-    saveProvider(id, patch, activate);
+  ipcMain.handle("settings:signIn", (_e, id: string) => settings.signIn(String(id), openUrl));
+  ipcMain.handle("settings:signInStatus", (_e, id: string) => settings.signInStatus(String(id)));
+  ipcMain.handle("settings:cancelSignIn", (_e, id: string) => settings.cancelSignIn(String(id)));
+  ipcMain.handle("settings:signOut", (_e, id: string) => {
+    settings.signOut(String(id));
     return view();
   });
-  ipcMain.handle("settings:testProvider", (_e, id: string, patch: ProviderPatch) => testProvider(id, patch));
-  ipcMain.handle("settings:resetToPreset", () => {
-    resetToPreset();
+  ipcMain.handle("settings:listModels", (_e, id: string, fresh?: boolean) => settings.models(String(id), Boolean(fresh)));
+  ipcMain.handle("settings:setActive", (_e, id: string, model: string) => {
+    settings.setActive(String(id), String(model ?? ""));
     return view();
   });
+  ipcMain.handle("settings:testSubscription", (_e, id: string, model: string) => settings.testSubscription(String(id), String(model ?? "")));
+  ipcMain.handle("settings:usage", (_e, id: string) => settings.usage(String(id)));
 }
 
 /** Notify renderers when documents are added/removed (imports or tool output from the eve server). */

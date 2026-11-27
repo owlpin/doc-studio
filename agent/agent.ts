@@ -1,15 +1,16 @@
 import { defineAgent } from "eve";
 import { defineDynamic } from "eve/models";
-import { createLanguageModel, resolveActiveModel } from "./lib/model-config";
+import { createSubscriptionModel, resolveActive } from "./lib/subscriptions/host";
 
 export default defineAgent({
-  // Resolved before every model call from the Settings file (provider, Base URL for
-  // relays, API key, model), so changes apply on the next message in dev and production.
+  // Resolved before every model call from the subscriptions file (the signed-in
+  // WorkBuddy / 千问办公 account and the chosen model), so changes made in Settings
+  // apply on the next message in dev and production, with no restart.
   model: defineDynamic(async () => {
-    const resolved = resolveActiveModel();
+    const active = await resolveActive();
     return {
-      model: await createLanguageModel(resolved),
-      modelContextWindowTokens: resolved.contextWindow,
+      model: await createSubscriptionModel(active.id, active.model),
+      modelContextWindowTokens: active.contextWindow,
     };
   }),
   // Spreadsheet content fills context quickly; compact earlier than the 0.9 default.

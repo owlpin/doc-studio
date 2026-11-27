@@ -8,7 +8,7 @@ import { writeDocx } from "../formats/word/write";
 import type { DraftEntry, DraftFile } from "./ops";
 import type { DraftMode } from "./service";
 import { DraftStore } from "./store";
-import { applyWordOps, diffBlocks, formattingOnly, type WordDiff } from "./word-engine";
+import { applyWordOps, diffBlocks, type WordDiff } from "./word-engine";
 import { withoutBlock, type WordOp } from "./word-ops";
 
 export type WordMaterialized = {
@@ -80,7 +80,9 @@ export class WordDraftService {
       const after = [...before];
       const logs = applyWordOps(after, input.ops);
       const diff = diffBlocks(before, after);
-      const status = input.author === "user" || (m.pending.length === 0 && formattingOnly(input.ops)) ? "applied" : "pending";
+      // Agent edits apply directly (undo takes one back). They only queue as pending behind changes
+      // still awaiting review in drafts made before that: applied entries replay before pending ones.
+      const status = m.pending.length ? "pending" : "applied";
       const entry: DraftEntry<WordOp> = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,
@@ -202,9 +204,9 @@ export class WordDraftService {
     const m = await this.load(docId);
     const mode: DraftMode = m.pending.length ? "review" : m.draft?.entries.length ? "draft" : "clean";
     let diff: WordDiff | null = null;
-    if (mode !== "clean") {
-      diff = diffBlocks(mode === "review" ? m.applied : m.initial.blocks, m.current);
-      if (mode === "draft") diff.deleted = []; // ghosts only while reviewing
+    // Applied changes show as the result only; marks are for changes still awaiting review.
+    if (mode === "review") {
+      diff = diffBlocks(m.applied, m.current);
       diff = {
         ...diff,
         changed: diff.changed.map((c) => ({ ...c, before: previewBlocks([c.before])[0]! })),

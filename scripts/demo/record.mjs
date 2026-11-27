@@ -1,7 +1,7 @@
 // Records the README demo: drives the real app in a hidden window (types prompts, sends,
 // waits for the agent) and captures frames. Run via scripts/demo/make-demo.sh.
 // Env: DEMO_DIR (frames + manifest out), DEMO_WORKSPACE, DEMO_DOC (path to the sample .xlsx),
-//      DEMO_PROMPTS (JSON array). Model settings come from config/defaults.json.
+//      DEMO_PROMPTS (JSON array). The model is the subscription signed in under Settings.
 import { app } from "electron";
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";

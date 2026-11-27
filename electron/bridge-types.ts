@@ -73,42 +73,41 @@ export type SheetRows = {
   styles: [number, number, CellStyle][];
 };
 
-export type ProviderView = {
-  /** A key is available (the user's own or a preset one). */
-  hasKey: boolean;
-  keySource?: "user" | "preset";
-  /** Masked preview of the user's own key; preset keys are never sent to the renderer. */
-  keyPreview?: string;
-  /** The user's own values (empty = use preset/default). */
-  baseURL?: string;
+export type SubscriptionView = {
+  id: "workbuddy" | "qwenwork";
+  label: string;
+  homepage: string;
+  /** Shown on the card: this is an unofficial client of the vendor's subscription. */
+  risk: string;
+  signedIn: boolean;
+  account?: string;
+  /** The model chosen for this subscription (empty = the first one listed). */
   model?: string;
-  contextWindow?: number;
-  /** Values preset by the distributor (bundled defaults.json or env), without the key. */
-  preset: { baseURL?: string; model?: string; contextWindow?: number };
 };
 
 export type SettingsView = {
-  /** The provider in effect (user's choice, else the preset one). */
-  activeProvider?: string;
-  /** Provider chosen by the bundled defaults, if any. */
-  presetProvider?: string;
-  providers: Record<string, ProviderView>;
-  /** ANTHROPIC_API_KEY is set in the environment (used when no provider is active). */
-  envFallback: boolean;
+  /** The subscription in effect. */
+  active?: "workbuddy" | "qwenwork";
+  subscriptions: SubscriptionView[];
   activeSummary?: string;
   activeError?: string;
   isDev: boolean;
   workspace: string;
   settingsPath: string;
-  defaultsPath?: string;
 };
 
-/** apiKey: undefined = keep, null = clear, string = replace. */
-export type ProviderPatch = {
-  apiKey?: string | null;
-  baseURL?: string;
-  model?: string;
-  contextWindow?: number | null;
+export type SignInState = { state: "idle" | "waiting" | "done" | "error"; url?: string; error?: string };
+
+export type ModelOption = { id: string; name: string; context?: number; free?: boolean; rate?: number };
+
+export type TestResult = { ok: boolean; message: string; ms?: number };
+
+export type UsageView = {
+  plan?: string;
+  windows?: { name: string; used?: number; display?: string }[];
+  balance?: string;
+  until?: string;
+  error?: string;
 };
 
 export type DocStudioBridge = {
@@ -156,8 +155,14 @@ export type DocStudioBridge = {
   /** Fired by the app menu (⌘, / Ctrl+,). */
   onOpenSettings(cb: () => void): () => void;
   getSettings(): Promise<SettingsView>;
-  saveProvider(id: string, patch: ProviderPatch, activate: boolean): Promise<SettingsView>;
-  testProvider(id: string, patch: ProviderPatch): Promise<{ ok: boolean; message: string; ms?: number }>;
-  /** Drop the user's own model settings and go back to the bundled defaults. */
-  resetToPreset(): Promise<SettingsView>;
+  /** Opens the subscription's sign-in page in the browser; poll signInStatus for the outcome. */
+  signIn(id: string): Promise<void>;
+  signInStatus(id: string): Promise<SignInState>;
+  cancelSignIn(id: string): Promise<void>;
+  signOut(id: string): Promise<SettingsView>;
+  listModels(id: string, fresh?: boolean): Promise<ModelOption[]>;
+  /** Makes the subscription (and model) the one the agent uses from the next message. */
+  setActive(id: string, model: string): Promise<SettingsView>;
+  testSubscription(id: string, model: string): Promise<TestResult>;
+  usage(id: string): Promise<UsageView>;
 };

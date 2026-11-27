@@ -1,111 +1,34 @@
-import { CheckCircle2, Loader2, PlugZap, XCircle } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { GROUP_LABEL, PRESETS, presetById, type ProviderPreset } from "../../agent/lib/model-presets";
+import { CheckCircle2, ExternalLink, Loader2, LogIn, LogOut, PlugZap, RefreshCw, TriangleAlert, XCircle } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { bridge, type SettingsView } from "@/lib/bridge";
+import { bridge, type ModelOption, type SettingsView, type SignInState, type SubscriptionView, type UsageView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
-type Form = { baseURL: string; apiKey: string; model: string; contextWindow: string };
 type Result = { ok: boolean; message: string };
 
 export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (v: boolean) => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
-  const [selected, setSelected] = useState("anthropic");
-  const [form, setForm] = useState<Form>({ baseURL: "", apiKey: "", model: "", contextWindow: "" });
-  const [busy, setBusy] = useState<"test" | "save" | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
 
-  useEffect(() => {
-    if (!open || !bridge) return;
-    void bridge.getSettings().then((v) => {
-      setView(v);
-      setSelected(knownProvider(v.activeProvider));
-    });
-  }, [open]);
-
-  const preset = presetById(selected) ?? presetById("anthropic")!;
-  const saved = view?.providers[selected];
-  // Placeholders show what applies when a field is left empty: distributor preset, else built-in default.
-  const fallbackBaseURL = saved?.preset.baseURL ?? preset.baseURL;
-  const fallbackModel = saved?.preset.model ?? preset.defaultModel;
-  const fallbackCtx = saved?.preset.contextWindow ?? preset.contextWindow;
-
-  // Load the selected provider's saved values into the form.
-  useEffect(() => {
-    setForm({
-      baseURL: saved?.baseURL ?? "",
-      apiKey: "",
-      model: saved?.model ?? "",
-      contextWindow: saved?.contextWindow ? String(saved.contextWindow) : "",
-    });
-    setResult(null);
-  }, [selected, view]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const patch = () => ({
-    baseURL: form.baseURL,
-    model: form.model,
-    contextWindow: form.contextWindow ? Number(form.contextWindow) : null,
-    ...(form.apiKey.trim() ? { apiKey: form.apiKey.trim() } : {}),
-  });
-
-  async function test() {
-    if (!bridge) return;
-    setBusy("test");
-    setResult(null);
-    try {
-      setResult(await bridge.testProvider(selected, patch()));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function save(activate: boolean) {
-    if (!bridge) return;
-    setBusy("save");
-    setResult(null);
-    try {
-      setView(await bridge.saveProvider(selected, patch(), activate));
-      setResult({ ok: true, message: activate ? `已保存，下一条消息起使用「${preset.label}」` : "已保存" });
-    } catch (e) {
-      setResult({ ok: false, message: cleanIpcError(e) });
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function resetToPreset() {
-    if (!bridge) return;
-    const v = await bridge.resetToPreset();
-    setView(v);
-    setSelected(knownProvider(v.activeProvider));
-    setResult({ ok: true, message: "已恢复为预置配置" });
-  }
-
-  async function clearKey() {
-    if (!bridge) return;
-    setView(await bridge.saveProvider(selected, { apiKey: null }, false));
-  }
-
-  const groups = useMemo(() => {
-    const out = new Map<ProviderPreset["group"], ProviderPreset[]>();
-    for (const p of PRESETS) out.set(p.group, [...(out.get(p.group) ?? []), p]);
-    return [...out.entries()];
+  const reload = useCallback(async () => {
+    if (bridge) setView(await bridge.getSettings());
   }, []);
+
+  useEffect(() => {
+    if (open) void reload();
+  }, [open, reload]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="grid-cols-1 gap-0 overflow-hidden p-0 sm:max-w-3xl">
+      <DialogContent className="grid-cols-1 gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader className="border-b px-6 py-4">
-          <DialogTitle>模型设置</DialogTitle>
+          <DialogTitle>模型订阅</DialogTitle>
           <DialogDescription className="break-words">
             {view?.activeSummary ? (
               <>当前使用：{view.activeSummary}</>
             ) : (
-              <span className="text-destructive">{view?.activeError ?? "加载中…"}</span>
+              <span className="text-destructive">{view ? view.activeError : "加载中…"}</span>
             )}
           </DialogDescription>
         </DialogHeader>
@@ -113,156 +36,18 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
         {!bridge ? (
           <p className="p-6 text-sm text-muted-foreground">请在 Doc Studio 桌面应用中修改设置。</p>
         ) : (
-          <div className="flex h-[min(480px,70vh)] min-w-0">
-            {/* Provider list */}
-            <nav className="w-56 shrink-0 overflow-y-auto border-r bg-muted/30 p-2">
-              {groups.map(([group, presets]) => (
-                <div key={group} className="mb-2">
-                  <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">{GROUP_LABEL[group]}</div>
-                  {presets.map((p) => {
-                    const configured = view?.providers[p.id]?.hasKey || (!p.needsKey && view?.providers[p.id]);
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setSelected(p.id)}
-                        className={cn(
-                          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-accent",
-                          selected === p.id && "bg-background font-medium shadow-xs",
-                        )}
-                      >
-                        <span className="min-w-0 flex-1 truncate" title={p.label}>
-                          {p.label}
-                        </span>
-                        {view?.activeProvider === p.id ? (
-                          <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>
-                        ) : view?.presetProvider === p.id ? (
-                          <Badge variant="outline" className="h-5 px-1.5 text-[10px]">预置</Badge>
-                        ) : configured ? (
-                          <span className="size-1.5 rounded-full bg-emerald-500" title="已配置" />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
-            </nav>
-
-            {/* Provider form */}
-            <div className="flex min-w-0 flex-1 flex-col">
-              <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
-                <div>
-                  <div className="font-medium">{preset.label}</div>
-                  <p className="text-xs text-muted-foreground">
-                    {preset.kind === "anthropic"
-                      ? "Anthropic Messages API 格式"
-                      : preset.kind === "google"
-                        ? "Google Generative AI 格式"
-                        : preset.kind === "openai"
-                          ? "OpenAI 官方 API"
-                          : "OpenAI Chat Completions 兼容格式"}
-                    {preset.hint ? `。${preset.hint}` : ""}
-                  </p>
-                </div>
-
-                <Field
-                  label={`Base URL${preset.requiresBaseURL && !fallbackBaseURL ? " *" : "（可选，用于中转/代理）"}`}
-                  htmlFor="baseURL"
-                >
-                  <Input
-                    id="baseURL"
-                    placeholder={
-                      saved?.preset.baseURL
-                        ? `${saved.preset.baseURL}（预置）`
-                        : preset.baseURL || (preset.requiresBaseURL ? "https://…/v1" : "留空使用官方地址")
-                    }
-                    value={form.baseURL}
-                    onChange={(e) => setForm({ ...form, baseURL: e.target.value })}
-                  />
-                </Field>
-
-                {preset.needsKey && (
-                  <Field label={`API Key${saved?.keySource === "preset" ? "" : " *"}`} htmlFor="apiKey">
-                    <Input
-                      id="apiKey"
-                      type="password"
-                      autoComplete="off"
-                      placeholder={
-                        saved?.keySource === "user"
-                          ? `已保存 ${saved.keyPreview}（输入新值以替换）`
-                          : saved?.keySource === "preset"
-                            ? "使用预置 Key（输入新值以替换）"
-                            : "粘贴 API Key"
-                      }
-                      value={form.apiKey}
-                      onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
-                    />
-                    {saved?.keySource === "user" && (
-                      <button type="button" className="text-xs text-muted-foreground underline" onClick={() => void clearKey()}>
-                        清除我保存的 Key
-                      </button>
-                    )}
-                  </Field>
-                )}
-
-                <div className="grid grid-cols-[1fr_160px] gap-3">
-                  <Field label={`模型${fallbackModel ? "" : " *"}`} htmlFor="model">
-                    <Input
-                      id="model"
-                      placeholder={
-                        saved?.preset.model ? `${saved.preset.model}（预置）` : preset.defaultModel || "模型 ID，如 claude-sonnet-5 / gpt-4o"
-                      }
-                      value={form.model}
-                      onChange={(e) => setForm({ ...form, model: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="上下文窗口（tokens）" htmlFor="ctx">
-                    <Input
-                      id="ctx"
-                      inputMode="numeric"
-                      placeholder={String(fallbackCtx)}
-                      value={form.contextWindow}
-                      onChange={(e) => setForm({ ...form, contextWindow: e.target.value.replace(/\D/g, "") })}
-                    />
-                  </Field>
-                </div>
-                <p className="text-xs text-muted-foreground">模型需要支持工具调用（function calling），否则 Agent 无法读取表格。</p>
-
-                {result && (
-                  <div
-                    className={cn(
-                      "flex items-start gap-2 rounded-md border px-3 py-2 text-xs break-all",
-                      result.ok ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400" : "border-destructive/40 text-destructive",
-                    )}
-                  >
-                    {result.ok ? <CheckCircle2 className="mt-px size-3.5 shrink-0" /> : <XCircle className="mt-px size-3.5 shrink-0" />}
-                    {result.message}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-2 border-t px-6 py-3">
-                <p className="text-[11px] leading-snug break-all text-muted-foreground">
-                  Key 仅保存在本机 {view?.settingsPath}（仅当前用户可读）。保存后下一条消息即生效，无需重启。
-                </p>
-                <div className="flex flex-wrap justify-end gap-2">
-                {view?.presetProvider && (
-                  <Button variant="ghost" size="sm" className="mr-auto" disabled={busy !== null} onClick={() => void resetToPreset()}>
-                    恢复预置
-                  </Button>
-                )}
-                <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void test()}>
-                  {busy === "test" ? <Loader2 className="animate-spin" /> : <PlugZap />} 测试连接
-                </Button>
-                <Button variant="secondary" size="sm" disabled={busy !== null} onClick={() => void save(false)}>
-                  保存
-                </Button>
-                <Button size="sm" disabled={busy !== null} onClick={() => void save(true)}>
-                  {busy === "save" && <Loader2 className="animate-spin" />} 保存并使用
-                </Button>
-                </div>
-              </div>
-            </div>
+          <div className="max-h-[min(560px,75vh)] space-y-4 overflow-y-auto px-6 py-5">
+            {view?.subscriptions.map((sub) => (
+              <SubscriptionCard
+                key={sub.id}
+                sub={sub}
+                active={view.active === sub.id}
+                onChanged={(v) => (v ? setView(v) : void reload())}
+              />
+            ))}
+            <p className="text-[11px] leading-snug break-all text-muted-foreground">
+              登录信息仅保存在本机 {view?.settingsPath}（仅当前用户可读）。切换后下一条消息即生效，无需重启。
+            </p>
           </div>
         )}
       </DialogContent>
@@ -270,18 +55,261 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   );
 }
 
-/** A provider id from settings/defaults that may be stale or mistyped -> a selectable one. */
-function knownProvider(id: string | undefined): string {
-  return id && presetById(id) ? id : "anthropic";
+function SubscriptionCard({
+  sub,
+  active,
+  onChanged,
+}: {
+  sub: SubscriptionView;
+  active: boolean;
+  onChanged: (v?: SettingsView) => void;
+}) {
+  const [signIn, setSignIn] = useState<SignInState>({ state: "idle" });
+  const [models, setModels] = useState<ModelOption[] | null>(null);
+  const [model, setModel] = useState(sub.model ?? "");
+  const [busy, setBusy] = useState<"test" | "save" | "models" | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+  const [usage, setUsage] = useState<UsageView | null>(null);
+  const [usageBusy, setUsageBusy] = useState(false);
+  const poll = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+
+  useEffect(() => () => clearInterval(poll.current), []);
+  useEffect(() => setModel(sub.model ?? ""), [sub.model]);
+
+  const loadModels = useCallback(
+    async (fresh = false) => {
+      if (!bridge) return;
+      setBusy("models");
+      try {
+        setModels(await bridge.listModels(sub.id, fresh));
+      } catch (e) {
+        setResult({ ok: false, message: cleanIpcError(e) });
+      } finally {
+        setBusy(null);
+      }
+    },
+    [sub.id],
+  );
+
+  const loadUsage = useCallback(async () => {
+    if (!bridge) return;
+    setUsageBusy(true);
+    try {
+      setUsage(await bridge.usage(sub.id));
+    } finally {
+      setUsageBusy(false);
+    }
+  }, [sub.id]);
+
+  useEffect(() => {
+    if (!sub.signedIn) {
+      setModels(null);
+      setUsage(null);
+      return;
+    }
+    void loadModels();
+    void loadUsage();
+  }, [sub.signedIn, sub.account, loadModels, loadUsage]);
+
+  async function startSignIn() {
+    if (!bridge) return;
+    setResult(null);
+    setSignIn({ state: "waiting" });
+    await bridge.signIn(sub.id);
+    clearInterval(poll.current);
+    poll.current = setInterval(async () => {
+      const s = await bridge!.signInStatus(sub.id);
+      setSignIn(s);
+      if (s.state === "done" || s.state === "error" || s.state === "idle") {
+        clearInterval(poll.current);
+        if (s.state === "done") {
+          setResult({ ok: true, message: "登录成功" });
+          onChanged();
+        }
+      }
+    }, 1500);
+  }
+
+  async function cancelSignIn() {
+    clearInterval(poll.current);
+    await bridge?.cancelSignIn(sub.id);
+    setSignIn({ state: "idle" });
+  }
+
+  async function signOut() {
+    if (!bridge) return;
+    setResult(null);
+    setSignIn({ state: "idle" });
+    onChanged(await bridge.signOut(sub.id));
+  }
+
+  async function use() {
+    if (!bridge) return;
+    setBusy("save");
+    setResult(null);
+    try {
+      onChanged(await bridge.setActive(sub.id, model));
+      setResult({ ok: true, message: `已切换，下一条消息起使用「${sub.label}」` });
+    } catch (e) {
+      setResult({ ok: false, message: cleanIpcError(e) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function test() {
+    if (!bridge) return;
+    setBusy("test");
+    setResult(null);
+    try {
+      setResult(await bridge.testSubscription(sub.id, model || models?.[0]?.id || ""));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const waiting = signIn.state === "waiting";
+
+  return (
+    <section className={cn("space-y-3 rounded-lg border p-4", active && "border-primary/50 bg-primary/[0.03]")}>
+      <div className="flex items-center gap-2">
+        <div className="font-medium">{sub.label}</div>
+        {active && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
+        {sub.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{sub.account ?? "已登录"}</span>}
+        <a
+          href={sub.homepage}
+          target="_blank"
+          rel="noreferrer"
+          className="ml-auto inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+        >
+          官网 <ExternalLink className="size-3" />
+        </a>
+      </div>
+
+      {!sub.signedIn ? (
+        <div className="space-y-2">
+          {waiting ? (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <Loader2 className="size-4 animate-spin" />
+              <span>请在浏览器中完成登录…</span>
+              {signIn.url && (
+                <a href={signIn.url} target="_blank" rel="noreferrer" className="text-xs underline">
+                  浏览器没有打开？点此
+                </a>
+              )}
+              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void cancelSignIn()}>
+                取消
+              </Button>
+            </div>
+          ) : (
+            <Button size="sm" onClick={() => void startSignIn()}>
+              <LogIn /> 登录 {sub.label}
+            </Button>
+          )}
+          {signIn.state === "error" && <Notice ok={false} message={`登录失败：${signIn.error}`} />}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex items-center gap-2">
+            <label htmlFor={`model-${sub.id}`} className="shrink-0 text-xs text-muted-foreground">
+              模型
+            </label>
+            <select
+              id={`model-${sub.id}`}
+              className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              disabled={!models}
+            >
+              <option value="">{models ? `默认（${models[0]?.name ?? "无"}）` : "加载中…"}</option>
+              {models?.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                  {m.name !== m.id ? ` · ${m.id}` : ""}
+                  {m.free ? "（免费）" : m.rate ? `（×${m.rate}）` : ""}
+                </option>
+              ))}
+            </select>
+            <Button variant="ghost" size="icon" className="size-8" title="刷新模型列表" disabled={busy !== null} onClick={() => void loadModels(true)}>
+              <RefreshCw className={cn(busy === "models" && "animate-spin")} />
+            </Button>
+          </div>
+
+          <UsagePanel usage={usage} busy={usageBusy} onRefresh={() => void loadUsage()} />
+
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="ghost" size="sm" className="mr-auto" disabled={busy !== null} onClick={() => void signOut()}>
+              <LogOut /> 退出登录
+            </Button>
+            <Button variant="outline" size="sm" disabled={busy !== null || !models} onClick={() => void test()}>
+              {busy === "test" ? <Loader2 className="animate-spin" /> : <PlugZap />} 测试连接
+            </Button>
+            <Button size="sm" disabled={busy !== null} onClick={() => void use()}>
+              {busy === "save" && <Loader2 className="animate-spin" />} {active ? "保存模型" : "设为当前"}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {result && <Notice {...result} />}
+
+      <p className="flex items-start gap-1.5 text-[11px] leading-snug text-muted-foreground">
+        <TriangleAlert className="mt-px size-3 shrink-0" />
+        {sub.risk}
+      </p>
+    </section>
+  );
 }
 
-function Field({ label, htmlFor, children }: { label: string; htmlFor: string; children: React.ReactNode }) {
+function UsagePanel({ usage, busy, onRefresh }: { usage: UsageView | null; busy: boolean; onRefresh: () => void }) {
+  const windows = usage?.windows?.filter((w) => typeof w.used === "number") ?? [];
   return (
-    <div className="space-y-1.5">
-      <Label htmlFor={htmlFor} className="text-xs">
-        {label}
-      </Label>
-      {children}
+    <div className="space-y-1.5 rounded-md bg-muted/40 px-3 py-2 text-xs">
+      <div className="flex items-center gap-2">
+        <span className="font-medium">用量</span>
+        {usage?.plan && <span className="text-muted-foreground">{usage.plan}</span>}
+        {usage?.until && <span className="text-muted-foreground">· 到 {new Date(usage.until).toLocaleDateString()}</span>}
+        <button type="button" className="ml-auto text-muted-foreground hover:text-foreground" title="刷新用量" onClick={onRefresh}>
+          <RefreshCw className={cn("size-3", busy && "animate-spin")} />
+        </button>
+      </div>
+      {!usage ? (
+        <div className="text-muted-foreground">{busy ? "读取中…" : "—"}</div>
+      ) : usage.error && !windows.length && !usage.balance ? (
+        <div className="break-all text-muted-foreground">{usage.error}</div>
+      ) : (
+        <>
+          {windows.map((w) => (
+            <div key={w.name} className="space-y-0.5">
+              <div className="flex justify-between text-muted-foreground">
+                <span>{w.name}</span>
+                <span>{w.display ?? `已用 ${Math.round(w.used!)}%`}</span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                <div
+                  className={cn("h-full rounded-full", w.used! >= 90 ? "bg-destructive" : "bg-primary")}
+                  style={{ width: `${Math.min(100, Math.max(0, w.used!))}%` }}
+                />
+              </div>
+            </div>
+          ))}
+          {usage.balance && <div className="text-muted-foreground">剩余：{usage.balance}</div>}
+        </>
+      )}
+    </div>
+  );
+}
+
+function Notice({ ok, message }: Result) {
+  return (
+    <div
+      className={cn(
+        "flex items-start gap-2 rounded-md border px-3 py-2 text-xs break-all",
+        ok ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400" : "border-destructive/40 text-destructive",
+      )}
+    >
+      {ok ? <CheckCircle2 className="mt-px size-3.5 shrink-0" /> : <XCircle className="mt-px size-3.5 shrink-0" />}
+      {message}
     </div>
   );
 }

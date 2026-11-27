@@ -533,8 +533,3 @@ export function describeWordChanges(s: WordChangeSummary, logs: string[] = []): 
   if (parts.length) return parts.join("，");
   return logs.length ? logs.join("；") : "没有实际变化";
 }
-
-/** Agent changes that only touch formatting may apply without review. */
-export function formattingOnly(ops: WordOp[]): boolean {
-  return ops.every((o) => o.kind === "format" || o.kind === "style");
-}

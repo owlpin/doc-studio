@@ -60,9 +60,14 @@ const bridge: DocStudioBridge = {
     return () => ipcRenderer.removeListener("settings:open", listener);
   },
   getSettings: () => ipcRenderer.invoke("settings:get"),
-  saveProvider: (id, patch, activate) => ipcRenderer.invoke("settings:saveProvider", id, patch, activate),
-  testProvider: (id, patch) => ipcRenderer.invoke("settings:testProvider", id, patch),
-  resetToPreset: () => ipcRenderer.invoke("settings:resetToPreset"),
+  signIn: (id) => ipcRenderer.invoke("settings:signIn", id),
+  signInStatus: (id) => ipcRenderer.invoke("settings:signInStatus", id),
+  cancelSignIn: (id) => ipcRenderer.invoke("settings:cancelSignIn", id),
+  signOut: (id) => ipcRenderer.invoke("settings:signOut", id),
+  listModels: (id, fresh) => ipcRenderer.invoke("settings:listModels", id, fresh),
+  setActive: (id, model) => ipcRenderer.invoke("settings:setActive", id, model),
+  testSubscription: (id, model) => ipcRenderer.invoke("settings:testSubscription", id, model),
+  usage: (id) => ipcRenderer.invoke("settings:usage", id),
 };
 
 contextBridge.exposeInMainWorld("docStudio", bridge);

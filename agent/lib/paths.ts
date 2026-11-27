@@ -26,7 +26,7 @@ export function workspaceRoot(): string {
   return process.env.DOC_STUDIO_WORKSPACE ?? path.join(appStateDir(), "workspace");
 }
 
-/** Model/provider settings written by the Settings dialog and read by the agent before each model call. */
-export function settingsFile(): string {
-  return process.env.DOC_STUDIO_SETTINGS ?? path.join(appStateDir(), "settings.json");
+/** Subscription sign-ins (WorkBuddy / 千问办公) and the chosen model, read by the agent before each model call. */
+export function subscriptionsFile(): string {
+  return process.env.DOC_STUDIO_SUBSCRIPTIONS ?? path.join(appStateDir(), "subscriptions.json");
 }

@@ -35,8 +35,7 @@ describe("blank documents", () => {
     expect(doc.blocks.every((b) => b.type === "p" && paraText(b) === "")).toBe(true);
 
     const out = await run(wordEdit, { docId: meta.id, edits: [{ action: "insert", markdown: "# 项目周报\n\n## 本周进展\n- 完成了登录页" }] });
-    expect(out.status).toBe("pending");
-    await wordDrafts().accept(meta.id);
+    expect(out.status).toBe("applied");
     const saved = await wordDrafts().commit(meta.id);
     const text = (await readDocx(store.filePath(saved.meta))).blocks.map((b) => (b.type === "p" ? paraText(b) : "")).join("|");
     expect(text).toContain("项目周报|本周进展|完成了登录页");

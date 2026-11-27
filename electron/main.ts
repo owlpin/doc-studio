@@ -14,11 +14,6 @@ const projectRoot = path.resolve(import.meta.dirname, "..", "..");
 const rendererDir = path.join(projectRoot, "dist", "renderer");
 const devUrl = process.env.DOC_STUDIO_DEV_URL; // set by `npm run dev`
 
-// Distributor-preset model settings (endpoint / key / model). Packaged: <app>/defaults.json,
-// staged from config/defaults.json at build time. The eve server inherits this env var.
-process.env.DOC_STUDIO_DEFAULTS ??= app.isPackaged
-  ? path.join(app.getAppPath(), "defaults.json")
-  : path.join(projectRoot, "config", "defaults.json");
 const smoke = process.env.DOC_STUDIO_SMOKE === "1"; // `npm run smoke`: headless end-to-end check
 
 // One workspace for both processes. In dev, `eve dev` (started by Vite) computes the
@@ -42,7 +37,7 @@ let eve: EveServer | null = null;
 let eveStarting: Promise<EveServer> | null = null;
 
 function launchEve() {
-  // Model settings are read by the agent itself (agent/lib/model-config.ts), so no restart on change.
+  // Subscriptions are read by the agent itself (agent/lib/subscriptions), so no restart on change.
   eveStarting = startEve({ projectRoot, cwd: eveCwd, env: { DOC_STUDIO_WORKSPACE: workspace } });
   return eveStarting.then((s) => (eve = s));
 }

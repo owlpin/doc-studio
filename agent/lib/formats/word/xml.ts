@@ -9,7 +9,10 @@ let lib: Xmldom | undefined;
 
 /** Loaded lazily so formats that don't need it keep their bundles small. */
 export async function xmldom(): Promise<Xmldom> {
-  return (lib ??= await import("@xmldom/xmldom"));
+  // In the Electron bundle (esbuild code splitting) import() of this CommonJS package resolves to
+  // { default: module.exports } with no named exports, so take the exports from default when present.
+  const mod = (await import("@xmldom/xmldom")) as Xmldom & { default?: Xmldom };
+  return (lib ??= mod.default ?? mod);
 }
 
 export function parseXml(x: Xmldom, text: string): Document {

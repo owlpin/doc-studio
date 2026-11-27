@@ -5,7 +5,7 @@ import { defineEvalConfig } from "eve/evals";
 import { DocumentStore } from "../agent/lib/document-store";
 import { makeSalesXlsx, makeSampleDocx } from "../tests/helpers";
 
-// Evals call the real model (needs ANTHROPIC_API_KEY). Setup seeds an isolated
+// Evals call the real model (the subscription signed in under Settings). Setup seeds an isolated
 // workspace before eve starts the local agent server, which inherits DOC_STUDIO_WORKSPACE.
 export default defineEvalConfig({
   timeoutMs: 180_000,

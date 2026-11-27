@@ -1,7 +1,7 @@
 import type { DocStudioBridge } from "../../electron/bridge-types";
 
 export type { CompareSide, CompareSpec, DocCompare, ExcelCompare, SheetAlign, WordCompare, WordRow } from "../../electron/bridge-types";
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DocPreview, DraftInfo, DraftOp, RecipeInfo, SettingsView, SheetDiff, WordBlock, WordDiff, ExternalImport } from "../../electron/bridge-types";
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DocPreview, DraftInfo, DraftOp, RecipeInfo, SettingsView, SubscriptionView, SignInState, ModelOption, UsageView, TestResult, SheetDiff, WordBlock, WordDiff, ExternalImport } from "../../electron/bridge-types";
 
 declare global {
   interface Window {
