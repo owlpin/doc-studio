@@ -219,8 +219,8 @@ function PreviewPanelImpl({
     return (
       <div className="flex flex-1 flex-col">
         {/* No title row here: keep the window top draggable on macOS anyway. */}
-        <div className={cn("h-11 shrink-0", isMac && "[-webkit-app-region:drag]")} />
-        <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-11 text-sm text-muted-foreground">
+        <div className={cn("h-13 shrink-0", isMac && "[-webkit-app-region:drag]")} />
+        <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-13 text-sm text-muted-foreground">
           {opening ? <Loader2 className="size-6 animate-spin opacity-60" /> : <FileSpreadsheet className="size-8 opacity-40" />}
           {opening ? "正在打开…" : "在左侧选择或导入一个文档"}
         </div>
@@ -234,7 +234,7 @@ function PreviewPanelImpl({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className={cn("flex h-11 shrink-0 items-center gap-1.5 border-b px-3", isMac && "[-webkit-app-region:drag]")}>
+      <div className={cn("flex h-13 shrink-0 items-center gap-1.5 border-b px-3", isMac && "[-webkit-app-region:drag]")}>
         <Icon className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate text-sm font-medium" title={doc.name}>
           {doc.name}

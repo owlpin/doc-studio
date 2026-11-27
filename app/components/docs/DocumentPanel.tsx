@@ -38,7 +38,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
   return (
     <aside className="flex min-w-0 flex-1 flex-col bg-muted/60">
       {/* Top row is the window title bar on macOS: traffic lights sit at its left, the row drags the window. */}
-      <div className={cn("flex h-11 shrink-0 items-center justify-end pr-3", isMac ? "pl-20 [-webkit-app-region:drag]" : "pl-3")}>
+      <div className={cn("flex h-13 shrink-0 items-center justify-end pr-3", isMac ? "pl-20 [-webkit-app-region:drag]" : "pl-3")}>
         <div className="flex items-center gap-0.5 [-webkit-app-region:no-drag]">
           <Tooltip>
             <TooltipTrigger asChild>

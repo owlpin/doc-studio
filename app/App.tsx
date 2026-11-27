@@ -481,7 +481,7 @@ export function App() {
                 {/* Chat title bar (drags the window on macOS, where the OS title bar is hidden) */}
                 <div
                   className={cn(
-                    "flex h-11 shrink-0 items-center gap-2 px-3",
+                    "flex h-13 shrink-0 items-center gap-2 px-3",
                     isMac && "[-webkit-app-region:drag]",
                   )}
                 >
