@@ -5,7 +5,13 @@ import type { RecipeInfo } from "../agent/lib/drafts/recipes";
 import type { Cell } from "../agent/lib/formats/excel/read";
 import type { WordDiff } from "../agent/lib/drafts/word-engine";
 import type { ExternalImport } from "./external-edit";
+import type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetWindow, WordCompare } from "../agent/lib/compare/service";
+import type { SheetAlign } from "../agent/lib/compare/sheet-align";
+import type { WordRow } from "../agent/lib/compare/word-align";
 import type { Block as WordBlock } from "../agent/lib/formats/word/model";
+
+export type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetAlign, SheetWindow, WordCompare, WordRow };
+export type DocCompare = WordCompare | ExcelCompare;
 
 export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock, WordDiff, ExternalImport };
 
@@ -113,6 +119,10 @@ export type DocStudioBridge = {
   preview(docId: string, sheet?: string): Promise<DocPreview>;
   /** Rows [from, to) of the sheet's current draft content (lazy loading). */
   rows(docId: string, sheet: string, from: number, to: number): Promise<SheetRows>;
+  /** Side-by-side comparison: a draft against its base, or two saved versions (Excel: one sheet, by display name). */
+  compare(spec: CompareSpec, sheet?: string): Promise<DocCompare>;
+  /** Rows [from, to) of one side of an Excel comparison (lazy loading). */
+  compareRows(side: CompareSide, sheet: string, from: number, to: number): Promise<SheetRows>;
   saveAs(docId: string, sheet?: string): Promise<string | null>;
   removeDoc(docId: string): Promise<void>;
   /** Open in the default desktop app (Word, Excel, WPS…) as a working copy, draft included; saves there come back as versions. */

@@ -5,7 +5,7 @@ import path from "node:path";
 import { createBlankDoc } from "../agent/lib/blank";
 import { DocumentStore } from "../agent/lib/document-store";
 import { IMPORT_FILTERS } from "../agent/lib/formats/registry";
-import type { DocPreview, ProviderPatch } from "./bridge-types";
+import type { CompareSide, CompareSpec, DocPreview, ProviderPatch } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
@@ -76,6 +76,16 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
 
   ipcMain.handle("docs:rows", (_e, docId: string, sheet: string, from: number, to: number) =>
     drafts.call("rows", docId, String(sheet), Number(from) || 0, Number(to) || 0),
+  );
+
+  ipcMain.handle("docs:compare", async (_e, spec: CompareSpec, sheet?: string) => {
+    const ids = spec.kind === "draft" ? [spec.docId] : [spec.leftId, spec.rightId];
+    const metas = await Promise.all(ids.map((id) => store.get(String(id))));
+    if (metas.some((m) => m.format !== metas[0]!.format) || metas[0]!.format === "report") throw new Error("只能比较同一种格式的 Word 或 Excel 文档");
+    return drafts.call("compare", spec, sheet);
+  });
+  ipcMain.handle("docs:compareRows", (_e, side: CompareSide, sheet: string, from: number, to: number) =>
+    drafts.call("compareRows", side, String(sheet), Number(from) || 0, Number(to) || 0),
   );
 
   // Drafts are written by the agent's tools (eve server); the preview only reviews, undoes and saves them.

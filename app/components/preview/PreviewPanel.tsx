@@ -1,4 +1,5 @@
-import { AlertCircle, Check, Save, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Columns2, GitCompare, Save, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -13,6 +14,26 @@ import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
 const WordReview = lazy(() => import("./WordReview"));
+const CompareView = lazy(() => import("./CompareView"));
+
+const LAYOUT_KEY = "doc-studio.diffLayout";
+function readSplit(): boolean {
+  try {
+    return localStorage.getItem(LAYOUT_KEY) === "split";
+  } catch {
+    return false;
+  }
+}
+function writeSplit(split: boolean) {
+  try {
+    localStorage.setItem(LAYOUT_KEY, split ? "split" : "inline");
+  } catch {
+    // per-viewer convenience only
+  }
+}
+
+/** Ask the panel to compare `docId` with `leftId` (from the document list); `n` makes repeats distinct. */
+export type CompareRequest = { docId: string; leftId: string; n: number };
 
 type ExcelPreview = Extract<DocPreview, { kind: "excel" }>;
 type WordPreview = Extract<DocPreview, { kind: "word" }>;
@@ -33,6 +54,8 @@ export function PreviewPanel({
   flash,
   onAskAI,
   blank = false,
+  docs = [],
+  compareRequest = null,
 }: {
   doc: DocMeta | undefined;
   /** A document was selected but isn't in the list yet (just produced by a tool). */
@@ -46,6 +69,9 @@ export function PreviewPanel({
   onAskAI?: (text: string) => void;
   /** A blank document nothing has been written to: show how to fill it instead of an empty page. */
   blank?: boolean;
+  /** All documents (to offer versions to compare with). */
+  docs?: DocMeta[];
+  compareRequest?: CompareRequest | null;
 }) {
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [sheet, setSheet] = useState<string | undefined>();
@@ -58,6 +84,23 @@ export function PreviewPanel({
   const seq = useRef(0);
 
   useEffect(() => setSheet(undefined), [doc?.id]);
+
+  // Side-by-side: drafts toggle between inline and split; a version comparison is always split.
+  const [split, setSplitState] = useState(readSplit);
+  const setSplit = useCallback((v: boolean) => {
+    setSplitState(v);
+    writeSplit(v);
+  }, []);
+  const [versusId, setVersusId] = useState<string | null>(null);
+  useEffect(() => setVersusId(null), [doc?.id]);
+  // Runs after the reset above when a request selects the document at the same time.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (compareRequest && compareRequest.docId === doc?.id) setVersusId(compareRequest.leftId);
+  }, [compareRequest]);
+  const versus = versusId ? docs.find((d) => d.id === versusId) : undefined;
+  const versions = doc ? docs.filter((d) => d.rootId === doc.rootId && d.id !== doc.id && d.format === doc.format) : [];
+  const parentId = doc?.source.kind === "derived" ? doc.source.parentIds.find((id) => versions.some((v) => v.id === id)) : undefined;
 
   const docId = doc?.id;
   const load = useCallback(async () => {
@@ -204,6 +247,20 @@ export function PreviewPanel({
               </IconButton>
             </>
           )}
+          {drafted && mode !== "clean" && !versus && (
+            <IconButton label={split ? "切换为内联视图" : "左右并排对比修改"} onClick={() => setSplit(!split)}>
+              <Columns2 className={cn(split && "text-primary")} />
+            </IconButton>
+          )}
+          {(doc.format === "word" || doc.format === "excel") && versions.length > 0 && (
+            <CompareMenu
+              versions={versions}
+              parentId={parentId}
+              activeId={versus?.id}
+              onPick={(id) => setVersusId(id)}
+              onClear={versus ? () => setVersusId(null) : undefined}
+            />
+          )}
           <IconButton
             label={`${clientAppLabel(clientApp)}${unsaved ? "（含未保存的 AI 修改）" : ""} · 在其中保存后自动导入为新版本`}
             onClick={() => onOpenExternal(doc.id)}
@@ -271,7 +328,23 @@ export function PreviewPanel({
         />
       )}
 
-      {error ? (
+      {versus && doc ? (
+        <Suspense fallback={null}>
+          <CompareView
+            spec={{ kind: "versions", leftId: versus.id, rightId: doc.id }}
+            labels={[versus.name, `${doc.name}${unsaved ? "（已保存的内容，不含草稿）" : ""}`]}
+            onClose={() => setVersusId(null)}
+          />
+        </Suspense>
+      ) : split && drafted && mode !== "clean" && !error ? (
+        <Suspense fallback={null}>
+          <CompareView
+            spec={{ kind: "draft", docId: doc.id }}
+            labels={mode === "review" ? ["修改前", "AI 提议的修改"] : ["已保存的文件", "含未保存的修改"]}
+            onInline={() => setSplit(false)}
+          />
+        </Suspense>
+      ) : error ? (
         <div className="m-4 flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
           <AlertCircle className="mt-0.5 size-4 shrink-0" /> {error}
         </div>
@@ -388,6 +461,61 @@ function DraftMore({ disabled, onSaveRecipe }: { disabled: boolean; onSaveRecipe
         </div>
       )}
     </div>
+  );
+}
+
+/** Header menu: compare this document with another version of it (side by side). */
+function CompareMenu({
+  versions,
+  parentId,
+  activeId,
+  onPick,
+  onClear,
+}: {
+  versions: DocMeta[];
+  parentId?: string;
+  activeId?: string;
+  onPick: (id: string) => void;
+  onClear?: () => void;
+}) {
+  const ordered = [...versions].sort((a, b) => (a.id === parentId ? -1 : b.id === parentId ? 1 : b.createdAt.localeCompare(a.createdAt)));
+  return (
+    <DropdownMenu.Root>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenu.Trigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="与其他版本对比">
+              <GitCompare className={cn(activeId && "text-primary")} />
+            </Button>
+          </DropdownMenu.Trigger>
+        </TooltipTrigger>
+        <TooltipContent>与其他版本对比</TooltipContent>
+      </Tooltip>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="end" sideOffset={4} className="z-50 max-h-80 min-w-56 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+          <DropdownMenu.Label className="px-2 py-1 text-xs text-muted-foreground">左右并排对比（左为所选版本）</DropdownMenu.Label>
+          {ordered.map((v) => (
+            <DropdownMenu.Item
+              key={v.id}
+              onSelect={() => onPick(v.id)}
+              className={cn("flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent", v.id === activeId && "font-medium")}
+            >
+              <span className="min-w-0 flex-1 truncate">{v.name}</span>
+              {v.id === parentId && <span className="shrink-0 text-[11px] text-muted-foreground">上一版本</span>}
+              {v.id === activeId && <Check className="size-3.5 shrink-0" />}
+            </DropdownMenu.Item>
+          ))}
+          {onClear && (
+            <>
+              <DropdownMenu.Separator className="my-1 h-px bg-border" />
+              <DropdownMenu.Item onSelect={onClear} className="flex cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent">
+                退出对比
+              </DropdownMenu.Item>
+            </>
+          )}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 

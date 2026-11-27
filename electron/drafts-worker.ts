@@ -9,12 +9,14 @@ import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 import { WordDraftService } from "../agent/lib/drafts/word-service";
+import { CompareService, type CompareSide, type CompareSpec } from "../agent/lib/compare/service";
 import { readDocx } from "../agent/lib/formats/word/read";
 
 const store = new DocumentStore((workerData as { root: string }).root);
 const drafts = new DraftService(store, (p) => readWorkbook(p, { persist: true }));
 const recipes = new RecipeStore(store.root);
 const word = new WordDraftService(store);
+const compare = new CompareService(drafts, word);
 
 /** The draft service for a document's format. */
 async function serviceFor(docId: string) {
@@ -40,6 +42,12 @@ const api = {
     return { name: r.name, steps: r.steps.length, skipped };
   },
   wordPreview: (docId: string) => word.preview(docId),
+  /** Side-by-side comparison (Word: whole document; Excel: one sheet). */
+  compare: async (spec: CompareSpec, sheet?: string) => {
+    const id = spec.kind === "draft" ? spec.docId : spec.rightId;
+    return (await store.get(id)).format === "word" ? compare.word(spec) : compare.excel(spec, sheet);
+  },
+  compareRows: (side: CompareSide, sheet: string, from: number, to: number) => compare.rows(side, sheet, from, to),
   /** Write the document as previewed (draft included) to `<dir>/<stem>.<ext>`; returns that path. */
   render: async (docId: string, dir: string, stem: string) =>
     (await (await serviceFor(docId)).render(docId, (ext) => path.join(dir, `${stem}.${ext}`))).path,

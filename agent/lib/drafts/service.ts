@@ -328,7 +328,7 @@ export class DraftService {
     return s;
   }
 
-  private slice(s: DraftState["sheets"][number], from: number, to: number) {
+  slice(s: DraftState["sheets"][number], from: number, to: number) {
     const rows = s.rows.slice(from, to) as Cell[][];
     const formulas: [number, number, string][] = [];
     const styles: [number, number, CellStyle][] = [];

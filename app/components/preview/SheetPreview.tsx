@@ -12,8 +12,9 @@ import {
   type Theme,
 } from "@glideapps/glide-data-grid";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { bridge, type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type SheetDiff } from "@/lib/bridge";
+import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
+import { CHUNK, darkTheme, FONT, formatValue, lightTheme, showOld, useRowStore } from "./sheetShared";
 import { cn } from "@/lib/utils";
 
 /** 0-based, inclusive, in sheet coordinates. */
@@ -40,36 +41,6 @@ type Props = {
   /** "Ask AI about this column": c is 0-based. */
   onAskColumn?: (c: number) => void;
 };
-
-const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif";
-
-const darkTheme: Partial<Theme> = {
-  accentColor: "#8c96ff",
-  accentLight: "rgba(202, 206, 255, 0.15)",
-  textDark: "#ededed",
-  textMedium: "#b8b8b8",
-  textLight: "#a0a0a0",
-  textBubble: "#ffffff",
-  bgIconHeader: "#b8b8b8",
-  fgIconHeader: "#000000",
-  textHeader: "#a1a1a1",
-  textHeaderSelected: "#000000",
-  bgCell: "#171717",
-  bgCellMedium: "#202020",
-  bgHeader: "#1f1f1f",
-  bgHeaderHasFocus: "#2a2a2a",
-  bgHeaderHovered: "#2a2a2a",
-  bgBubble: "#212121",
-  bgBubbleSelected: "#000000",
-  bgSearchResult: "#423c24",
-  borderColor: "rgba(225,225,225,0.12)",
-  drilldownBorder: "rgba(225,225,225,0.4)",
-  linkColor: "#4F5DFF",
-  headerFontStyle: "600 12px",
-  baseFontStyle: "13px",
-  fontFamily: FONT,
-};
-const lightTheme: Partial<Theme> = { headerFontStyle: "600 12px", baseFontStyle: "13px", fontFamily: FONT };
 
 /** Highlight colors: strong while reviewing agent changes, subtle for unsaved edits. */
 function palette(dark: boolean, mode: Props["mode"]) {
@@ -137,137 +108,6 @@ function conditionalStyle(list: ConditionalFormat[], r: number, c: number, v: Ce
     if (hit) return f.style;
   }
   return undefined;
-}
-
-/** Common number formats: [prefix]#,##0[.00][%] (currency symbols, thousands, decimals, percent). */
-function applyNumFmt(v: number, fmt: string): string | undefined {
-  const m = /^"?([^#0"]*)"?([#,0]+)(?:\.(0+))?(%?)$/.exec(fmt.split(";")[0]!.trim());
-  if (!m) return undefined;
-  const [, prefix = "", int = "", dec = "", pct] = m;
-  const x = pct ? v * 100 : v;
-  const body = x.toLocaleString("en-US", {
-    minimumFractionDigits: dec.length,
-    maximumFractionDigits: dec.length,
-    useGrouping: int.includes(","),
-  });
-  return `${prefix.replace(/\\/g, "")}${body}${pct ?? ""}`;
-}
-
-function formatValue(v: Cell, numFmt?: string): string {
-  if (v === null) return "";
-  if (typeof v === "number" && numFmt) {
-    const out = applyNumFmt(v, numFmt);
-    if (out !== undefined) return out;
-  }
-  if (typeof v === "number") return v.toLocaleString(undefined, { maximumFractionDigits: 10 });
-  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
-  return v;
-}
-
-/** Previous value for the status line; quoted when whitespace is what changed. */
-function showOld(v: Cell): string {
-  if (v === null || v === "") return "（空）";
-  if (typeof v === "string" && v !== v.trim()) return JSON.stringify(v);
-  return formatValue(v);
-}
-
-/** Rows are fetched in chunks as they scroll into view; far-away chunks are evicted. */
-const CHUNK = 500;
-const MAX_CHUNKS = 200;
-type Chunk = { rev: string; rows: Cell[][]; formulas: Map<string, string>; styles: Map<string, CellStyle> };
-type CellInfo = { loaded: false } | { loaded: true; v: Cell; f: string | undefined; style: CellStyle | undefined };
-
-function toChunks(
-  from: number,
-  rows: Cell[][],
-  formulas: [number, number, string][],
-  styles: [number, number, CellStyle][],
-  rev: string,
-  rowCount: number,
-) {
-  const out = new Map<number, Chunk>();
-  for (let start = from; start < from + rows.length; start += CHUNK) {
-    const idx = Math.floor(start / CHUNK);
-    const slice = rows.slice(start - from, start - from + CHUNK);
-    // Only keep complete chunks (or the last one), so a partial window is never mistaken for a full chunk.
-    if (start % CHUNK !== 0 || (slice.length < CHUNK && start + slice.length < rowCount)) continue;
-    out.set(idx, { rev, rows: slice, formulas: new Map(), styles: new Map() });
-  }
-  // Tolerate responses without these lists (e.g. a renderer newer than the main process in dev).
-  for (const [r, c, f] of formulas ?? []) out.get(Math.floor(r / CHUNK))?.formulas.set(`${r}:${c}`, f);
-  for (const [r, c, st] of styles ?? []) out.get(Math.floor(r / CHUNK))?.styles.set(`${r}:${c}`, st);
-  return out;
-}
-
-function useRowStore(p: Pick<Props, "docId" | "sheet" | "rev" | "initialRows" | "initialFormulas" | "initialStyles" | "rowCount">) {
-  const chunks = useRef(new Map<number, Chunk>());
-  const inflight = useRef(new Map<string, Promise<void>>());
-  const [tick, setTick] = useState(0);
-  const latest = useRef(p);
-  latest.current = p;
-
-  // Seed (or refresh) the first window synchronously when a new preview arrives; other chunks
-  // keep showing their previous content until they are re-fetched.
-  const seeded = useRef<string | null>(null);
-  if (seeded.current !== p.rev) {
-    seeded.current = p.rev;
-    for (const [idx, ch] of toChunks(0, p.initialRows, p.initialFormulas, p.initialStyles, p.rev, p.rowCount)) chunks.current.set(idx, ch);
-  }
-
-  const fetchChunk = useCallback((idx: number): Promise<void> => {
-    const { docId, sheet, rev } = latest.current;
-    const key = `${rev}:${idx}`;
-    const existing = inflight.current.get(key);
-    if (existing) return existing;
-    const job = (async () => {
-      try {
-        const res = await bridge!.rows(docId, sheet, idx * CHUNK, (idx + 1) * CHUNK);
-        const got = toChunks(res.from, res.rows, res.formulas, res.styles, res.rev, res.rowCount).get(idx) ?? {
-          rev: res.rev,
-          rows: [],
-          formulas: new Map(),
-          styles: new Map(),
-        };
-        chunks.current.set(idx, got);
-        if (chunks.current.size > MAX_CHUNKS) {
-          const far = [...chunks.current.keys()].sort((a, b) => Math.abs(b - idx) - Math.abs(a - idx));
-          for (const k of far.slice(0, chunks.current.size - MAX_CHUNKS)) chunks.current.delete(k);
-        }
-        setTick((t) => t + 1);
-      } catch {
-        // Leave the chunk missing; it is requested again when it scrolls into view.
-      } finally {
-        inflight.current.delete(key);
-      }
-    })();
-    inflight.current.set(key, job);
-    return job;
-  }, []);
-
-  /** Make sure rows [r0, r1] are loaded and current. */
-  const ensure = useCallback(
-    (r0: number, r1: number) => {
-      const { rev, rowCount } = latest.current;
-      const jobs: Promise<void>[] = [];
-      const last = Math.min(r1, rowCount - 1);
-      for (let idx = Math.floor(Math.max(0, r0) / CHUNK); idx * CHUNK <= last; idx++) {
-        const ch = chunks.current.get(idx);
-        if (!ch || ch.rev !== rev) jobs.push(fetchChunk(idx));
-      }
-      return Promise.all(jobs);
-    },
-    [fetchChunk],
-  );
-
-  const cell = useCallback((r: number, c: number): CellInfo => {
-    const idx = Math.floor(r / CHUNK);
-    const ch = chunks.current.get(idx);
-    if (!ch) return r >= latest.current.rowCount ? { loaded: true, v: null, f: undefined, style: undefined } : { loaded: false };
-    const key = `${r}:${c}`;
-    return { loaded: true, v: ch.rows[r - idx * CHUNK]?.[c] ?? null, f: ch.formulas.get(key), style: ch.styles.get(key) };
-  }, []);
-
-  return { cell, ensure, tick };
 }
 
 /** Right-click menu on a column header. */

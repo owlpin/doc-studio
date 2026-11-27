@@ -16,7 +16,7 @@ import { MentionPicker } from "@/components/chat/MentionPicker";
 import { MessagePart } from "@/components/chat/MessagePart";
 import { PendingInteractions } from "@/components/chat/PendingInteractions";
 import { DocumentPanel } from "@/components/docs/DocumentPanel";
-import { PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
+import { type CompareRequest, PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
 import { rangeLabel } from "@/components/preview/rangeLabel";
 import { SettingsDialog } from "@/components/SettingsDialog";
 import { Badge } from "@/components/ui/badge";
@@ -86,6 +86,7 @@ export function App() {
     location.hash.includes("settings"),
   );
   const activeDoc = docs.find((d) => d.id === activeId);
+  const [compareRequest, setCompareRequest] = useState<CompareRequest | null>(null);
   const activeBlank = isBlankDoc(activeDoc, activeDoc ? drafts[activeDoc.id] : null);
   const [newKind, setNewKind] = useState<BlankKind | null>(null);
   const [selection, setSelection] = useState<PreviewSelection | null>(null);
@@ -442,6 +443,10 @@ export function App() {
                 drafts={drafts}
                 activeId={activeId}
                 onSelect={setActiveId}
+                onCompare={(doc, parentId) => {
+                  setActiveId(doc.id);
+                  setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
+                }}
                 onImport={() => void importDialog()}
                 onNew={setNewKind}
                 onRemove={(d) => void removeDoc(d)}
@@ -694,6 +699,8 @@ export function App() {
                   flash={flash}
                   onAskAI={focusChat}
                   blank={activeBlank}
+                  docs={docs}
+                  compareRequest={compareRequest}
                 />
               </aside>
             </ResizablePanel>

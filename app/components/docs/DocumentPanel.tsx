@@ -1,4 +1,4 @@
-import { FileInput, FileSpreadsheet, FileType2, FolderOpen, Plus, Settings, Trash2 } from "lucide-react";
+import { FileInput, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Plus, Settings, Trash2 } from "lucide-react";
 import { useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -21,10 +21,12 @@ type Props = {
   onRemove: (doc: DocMeta) => void;
   onOpenExternal: (docId: string) => void;
   onSettings: () => void;
+  /** Compare a version with the one it was derived from (side by side). */
+  onCompare?: (doc: DocMeta, parentId: string) => void;
 };
 
 /** Imported originals with their derived versions nested underneath (lineage via rootId). */
-export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onOpenExternal, onSettings }: Props) {
+export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onOpenExternal, onSettings, onCompare }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -113,6 +115,7 @@ export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onNe
                     onSelect={onSelect}
                     onRemove={onRemove}
                     onOpenExternal={onOpenExternal}
+                    onCompare={onCompare && compareParent(d, docs) ? () => onCompare(d, compareParent(d, docs)!) : undefined}
                     child
                   />
                 ))}
@@ -147,6 +150,7 @@ function DocRow({
   onSelect,
   onRemove,
   onOpenExternal,
+  onCompare,
   draft,
 }: {
   doc: DocMeta;
@@ -156,6 +160,7 @@ function DocRow({
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
   onOpenExternal: (docId: string) => void;
+  onCompare?: () => void;
 }) {
   const { Icon, color } = docIcon(doc.format);
   const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
@@ -188,6 +193,20 @@ function DocRow({
         </div>
         {summary && <div className="line-clamp-1 text-[11px] text-muted-foreground">{summary}</div>}
       </div>
+      {onCompare && (
+        <button
+          type="button"
+          aria-label="与上一版本对比"
+          title="与上一版本对比"
+          onClick={(e) => {
+            e.stopPropagation();
+            onCompare();
+          }}
+          className="invisible shrink-0 rounded p-0.5 text-muted-foreground group-hover:visible hover:text-foreground"
+        >
+          <GitCompare className="size-3.5" />
+        </button>
+      )}
       <button
         type="button"
         aria-label="从工作区移除"
@@ -213,4 +232,10 @@ function MenuItem({ icon, label, onSelect }: { icon: React.ReactNode; label: str
       <span>{label}</span>
     </DropdownMenu.Item>
   );
+}
+
+/** The version `doc` was derived from, when it is a comparable Word/Excel document still in the workspace. */
+function compareParent(doc: DocMeta, docs: DocMeta[]): string | undefined {
+  if (doc.source.kind !== "derived" || (doc.format !== "word" && doc.format !== "excel")) return undefined;
+  return doc.source.parentIds.find((id) => docs.some((d) => d.id === id && d.format === doc.format));
 }
