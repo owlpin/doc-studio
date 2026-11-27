@@ -32,7 +32,7 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
 | 目录 | 内容 |
 |---|---|
 | `agent/` | eve agent：`instructions.md`、`agent.ts`（模型、压缩阈值）、`channels/eve.ts`（token 鉴权） |
-| `agent/tools/` | `doc_list`、`excel_inspect`、`excel_read_range`、`excel_query`、`excel_transform`、`excel_write`、`excel_chart`、`report_generate`；`word_inspect`、`word_read`、`word_search`、`word_edit`、`word_format`、`word_create`、`word_save_version`；`bash`/`read_file`/`web_*` 等默认工具已禁用 |
+| `agent/tools/` | `doc_list`、`excel_inspect`、`excel_read_range`、`excel_query`、`excel_transform`、`excel_write`、`excel_chart`、`report_generate`；`word_inspect`、`word_read`、`word_search`、`word_edit`、`word_format`、`word_create`、`word_save_version`；`web_search` 用模型提供商自带的搜索（仅 Anthropic / OpenAI / Gemini 官方接口可用）；`bash`/`read_file`/`web_fetch` 等默认工具已禁用 |
 | `agent/skills/` | `excel-analysis`、`data-cleaning`、`report-writing`、`word-editing`、`word-writing` |
 | `agent/hooks/audit.ts` | 生成文档的工具调用写入 `<workspace>/audit.jsonl` |
 | `agent/lib/` | `document-store`（工作区与版本血缘）、`formats/registry`（扩展名 → 格式）、`formats/excel/`（SheetJS 读、ExcelJS 写、表格模型、查询/变换引擎、图表）、`formats/word/`（docx ↔ 块模型、局部写回）、`drafts/`（草稿：表格与 Word 各自的引擎和服务） |
