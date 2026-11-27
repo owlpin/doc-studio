@@ -1,4 +1,5 @@
-import { OWLPIN_CLIENT, OWLPIN_OAUTH_CLIENT_ID, owlpinApiBase, owlpinExpired } from "../agent/lib/owlpin";
+import { OWLPIN_CLIENT, OWLPIN_OAUTH_CLIENT_ID, owlpinApiBase, owlpinExpired, owlpinModelName } from "../agent/lib/owlpin";
+import type { ModelOption } from "../agent/lib/subscriptions/host";
 import { readSubscriptions, updateSubscriptions, type OwlpinAuth } from "../agent/lib/subscriptions/store";
 
 /**
@@ -9,7 +10,8 @@ import { readSubscriptions, updateSubscriptions, type OwlpinAuth } from "../agen
 
 type Json = Record<string, unknown>;
 
-async function call(path: string, init: { body?: Json; token?: string } = {}): Promise<Json> {
+async function call(path: string, init: { body?: Json; method?: "GET" | "POST"; token?: string } = {}): Promise<Json> {
+  const method = init.method ?? "POST";
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     "Accept-Language": "zh-CN",
@@ -19,9 +21,9 @@ async function call(path: string, init: { body?: Json; token?: string } = {}): P
   let res: Response;
   try {
     res = await fetch(`${owlpinApiBase()}/api${path}`, {
-      method: "POST",
+      method,
       headers,
-      body: JSON.stringify(init.body ?? {}),
+      ...(method === "POST" ? { body: JSON.stringify(init.body ?? {}) } : {}),
       signal: AbortSignal.timeout(30_000),
     });
   } catch (e) {
@@ -47,7 +49,7 @@ export function errorMessage(status: number, data: Json): string {
   const builtin = (data.errors as { message?: unknown }[] | undefined)?.[0]?.message;
   const message = typeof custom === "string" ? custom : typeof builtin === "string" ? builtin : "";
   if (status === 429) return message || "操作太频繁，请稍后再试";
-  if (status === 401 && !message) return "邮箱或密码错误";
+  if (status === 401 && !message) return "Owlpin 登录已失效，请重新登录";
   return message || `请求失败（HTTP ${status}）`;
 }
 
@@ -221,8 +223,67 @@ function page(title: string, body: string): string {
 export function logout() {
   updateSubscriptions((s) => {
     delete s.owlpin;
+    delete s.owlpinModel;
     if (s.active === "owlpin") s.active = undefined;
   });
+}
+
+/** The signed-in account's token, or why there is none. */
+function currentToken(): string {
+  const auth = readSubscriptions().owlpin;
+  if (!auth) throw new Error("请先登录 Owlpin 账号");
+  if (owlpinExpired(auth)) throw new Error("Owlpin 账号登录已过期，请重新登录");
+  return auth.token;
+}
+
+/** An authenticated call; a 401 / 403 means the server no longer accepts the sign-in, so it is dropped. */
+async function callSignedIn(path: string, init: { body?: Json; method?: "GET" | "POST" } = {}): Promise<Json> {
+  const token = currentToken();
+  try {
+    return await call(path, { ...init, token });
+  } catch (e) {
+    if (e instanceof OwlpinError && (e.status === 401 || e.status === 403)) {
+      updateSubscriptions((s) => {
+        if (s.owlpin?.token === token) {
+          delete s.owlpin;
+          if (s.active === "owlpin") s.active = undefined;
+        }
+      });
+      throw new Error("Owlpin 账号登录已失效，请重新登录");
+    }
+    throw e;
+  }
+}
+
+/** The paid models (Cloudflare Workers AI, billed in Doc Studio credits). The free model is not listed; the caller adds it. */
+export async function listPaidModels(): Promise<ModelOption[]> {
+  const data = await callSignedIn("/llm/v1/models", { method: "GET" });
+  const list = Array.isArray(data.data) ? (data.data as { id?: unknown }[]) : [];
+  return list
+    .filter((m): m is { id: string } => typeof m.id === "string" && m.id !== "")
+    .map((m) => ({ id: m.id, name: owlpinModelName(m.id) }));
+}
+
+/** Doc Studio credits (1 credit = 1 Workers AI neuron); can be slightly negative after a paid chat. */
+export async function balance(): Promise<{ neurons: number }> {
+  const data = await callSignedIn("/llm/v1/balance", { method: "GET" });
+  return { neurons: Number(data.neurons) || 0 };
+}
+
+export type RedeemResult =
+  /** A Doc Studio credit code: `balance` is the new Doc Studio balance. */
+  | { kind: "neurons"; added: number; balance: number }
+  /** An Ast (app generation) credit code: redeemed into the Ast account, not Doc Studio credits. */
+  | { kind: "credits"; added: number; balance: number };
+
+/** Redeems a code. Invalid / used codes fail with the server's message (无效或已使用的兑换码). */
+export async function redeem(code: string): Promise<RedeemResult> {
+  const trimmed = code.trim();
+  if (!trimmed) throw new Error("请输入兑换码");
+  const data = await callSignedIn("/credit-codes/redeem", { body: { code: trimmed } });
+  const added = Number(data.added) || 0;
+  if (data.kind === "neurons") return { kind: "neurons", added, balance: Number(data.neurons) || 0 };
+  return { kind: "credits", added, balance: Number(data.credits) || 0 };
 }
 
 const RENEW_WITHIN_MS = 7 * 24 * 60 * 60 * 1000;

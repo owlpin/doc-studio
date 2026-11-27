@@ -2,9 +2,10 @@ import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { OwlpinAuth } from "./subscriptions/store";
 
 /**
- * The Owlpin account (cn-owlpin-payload). Signed-in users chat with the free GLM-4.7-Flash
- * through the backend's OpenAI-compatible proxy (`/api/llm/v1/chat/completions`), which holds
- * the Zhipu keys; the app only ever sends the user's JWT.
+ * The Owlpin account (cn-owlpin-payload). Signed-in users chat through the backend's OpenAI-compatible
+ * proxy (`/api/llm/v1/chat/completions`): the free GLM-4.7-Flash, or paid models (Cloudflare Workers AI)
+ * billed in Doc Studio credits (`/api/llm/v1/models`, `/api/llm/v1/balance`, redeem codes). The backend
+ * holds the model keys; the app only ever sends the user's JWT.
  */
 
 /** Backend base URL. Override with DOC_STUDIO_OWLPIN_API (e.g. http://localhost:6543 in development). */
@@ -27,14 +28,30 @@ export function owlpinExpired(auth: Pick<OwlpinAuth, "exp">, now = Date.now()): 
   return !auth.exp || auth.exp * 1000 - 60_000 <= now;
 }
 
-/** An AI SDK model for the free model, authenticated as the signed-in user. */
-export async function createOwlpinModel(auth: OwlpinAuth): Promise<LanguageModelV4> {
+/** Whether an Owlpin model id is the free model (unset counts as free). */
+export function isFreeOwlpinModel(id: string | undefined): boolean {
+  return !id || id === FREE_MODEL.id;
+}
+
+/** A short display name: the free model's name, or the last segment of a paid id (`@cf/meta/llama-4-scout` → `llama-4-scout`). */
+export function owlpinModelName(id: string | undefined): string {
+  if (isFreeOwlpinModel(id)) return FREE_MODEL.name;
+  return id!.split("/").filter(Boolean).pop() ?? id!;
+}
+
+/**
+ * An AI SDK model through the Owlpin proxy, authenticated as the signed-in user: the free model (served by the
+ * in-China chat service, no credits) or a paid model (Cloudflare Workers AI, billed in Doc Studio credits).
+ * `Accept-Language` makes the proxy's errors (402 out of credits, 429 busy, …) come back in Chinese; the AI SDK
+ * surfaces their `error.message`.
+ */
+export async function createOwlpinModel(auth: OwlpinAuth, modelId: string = FREE_MODEL.id): Promise<LanguageModelV4> {
   const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
   // The provider name is our own, so eve attaches no vendor tools (web_search) to it.
   return createOpenAICompatible({
     name: "owlpin",
     baseURL: `${owlpinApiBase()}/api/llm/v1`,
-    headers: { Authorization: `JWT ${auth.token}`, "X-Owlpin-Client": OWLPIN_CLIENT },
+    headers: { Authorization: `JWT ${auth.token}`, "X-Owlpin-Client": OWLPIN_CLIENT, "Accept-Language": "zh-CN" },
     includeUsage: true,
-  })(FREE_MODEL.id) as LanguageModelV4;
+  })(modelId) as LanguageModelV4;
 }

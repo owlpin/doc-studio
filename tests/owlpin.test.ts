@@ -17,19 +17,32 @@ const inDays = (d: number) => Math.floor(Date.now() / 1000) + d * DAY;
 const owlpin = (exp = inDays(30), token = "jwt-1") => ({ token, exp, user: { id: "7", email: "a@b.cn" } });
 const workbuddy = { type: "oauth" as const, access: "acc", accountId: "团队" };
 
-type Call = { url: string; headers: Headers; body: any };
+type Call = { url: string; method: string; headers: Headers; body: any };
 function mockFetch(handler: (c: Call) => Response) {
   const calls: Call[] = [];
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const raw = init?.body ? String(init.body) : undefined;
     const form = new Headers(init?.headers).get("content-type")?.includes("x-www-form-urlencoded");
-    const c = { url: String(input), headers: new Headers(init?.headers), body: raw === undefined ? undefined : form ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw) };
+    const c = { url: String(input), method: init?.method ?? "GET", headers: new Headers(init?.headers), body: raw === undefined ? undefined : form ? Object.fromEntries(new URLSearchParams(raw)) : JSON.parse(raw) };
     calls.push(c);
     return handler(c);
   }) as typeof fetch;
   return calls;
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const sseReply = (model: string) =>
+  new Response(
+    [
+      { id: "x", object: "chat.completion.chunk", created: 0, model, choices: [{ index: 0, delta: { role: "assistant", content: "你好" } }] },
+      { id: "x", object: "chat.completion.chunk", created: 0, model, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    ]
+      .map((c) => `data: ${JSON.stringify(c)}\n\n`)
+      .join("") + "data: [DONE]\n\n",
+    { headers: { "content-type": "text/event-stream" } },
+  );
+
+const PAID = "@cf/meta/llama-4-scout-17b-16e-instruct";
 
 beforeEach(() => writeSubscriptions({ model: {}, auth: {} }));
 afterEach(() => {
@@ -82,6 +95,95 @@ describe("model source", () => {
     expect(calls[0].headers.get("authorization")).toBe("JWT jwt-1");
     expect(calls[0].headers.get("x-owlpin-client")).toBe("doc-studio");
     expect(calls[0].body).toMatchObject({ model: "glm-4.7-flash", stream: true });
+  });
+
+  it("uses the paid model chosen in Settings, with the default context window", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(), owlpinModel: PAID });
+    const active = await resolveActive();
+    expect(active).toMatchObject({ id: "owlpin", model: PAID, contextWindow: 128_000 });
+    const calls = mockFetch(() => sseReply(PAID));
+    expect(await streamText({ model: await createActiveModel(active), prompt: "打个招呼" }).text).toBe("你好");
+    expect(calls[0].body).toMatchObject({ model: PAID });
+    // so the proxy's errors (402 out of credits, …) come back in Chinese
+    expect(calls[0].headers.get("accept-language")).toBe("zh-CN");
+  });
+
+  it("treats an empty model as the free one (Settings testing the free model)", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
+    const calls = mockFetch(() => sseReply("glm-4.7-flash"));
+    await streamText({ model: await createActiveModel({ id: "owlpin", model: "" }), prompt: "hi" }).text;
+    expect(calls[0].body).toMatchObject({ model: "glm-4.7-flash" });
+  });
+
+  it("surfaces the proxy's message when the user is out of credits", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(), owlpinModel: PAID });
+    const message = "Doc Studio 积分用完了，兑换积分后才能继续使用付费模型";
+    mockFetch(() => json({ error: { code: "INSUFFICIENT_NEURONS", message } }, 402));
+    let error: unknown;
+    const res = streamText({
+      model: await createActiveModel(await resolveActive()),
+      prompt: "hi",
+      maxRetries: 0,
+      // streaming reports the provider's error here (eve passes it on to the chat's error box)
+      onError: ({ error: e }) => {
+        error = e;
+      },
+    });
+    await Promise.resolve(res.text).catch(() => {});
+    expect((error as Error).message).toBe(message);
+    expect((error as { statusCode?: number }).statusCode).toBe(402);
+  });
+
+  it("keeps the chosen Owlpin model in the file and drops it on logout", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(), owlpinModel: PAID });
+    expect(readSubscriptions().owlpinModel).toBe(PAID);
+    account.logout();
+    expect(readSubscriptions().owlpinModel).toBeUndefined();
+  });
+});
+
+describe("paid models and Doc Studio credits", () => {
+  beforeEach(() => writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() }));
+
+  it("lists the paid models with short names", async () => {
+    const calls = mockFetch(() => json({ object: "list", data: [{ id: PAID, object: "model" }, { id: "" }] }));
+    expect(await account.listPaidModels()).toEqual([{ id: PAID, name: "llama-4-scout-17b-16e-instruct" }]);
+    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/llm/v1/models", method: "GET", body: undefined });
+    expect(calls[0].headers.get("authorization")).toBe("JWT jwt-1");
+    expect(calls[0].headers.get("x-owlpin-client")).toBe("doc-studio");
+  });
+
+  it("reads the balance", async () => {
+    const calls = mockFetch(() => json({ neurons: -3 }));
+    expect(await account.balance()).toEqual({ neurons: -3 });
+    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/llm/v1/balance", method: "GET" });
+  });
+
+  it("redeems a Doc Studio credit code, and tells an Ast credit code apart", async () => {
+    let calls = mockFetch(() => json({ added: 50_000, kind: "neurons", neurons: 49_998 }));
+    expect(await account.redeem("  OWL-AAAA-BBBB-CCCC ")).toEqual({ kind: "neurons", added: 50_000, balance: 49_998 });
+    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/credit-codes/redeem", method: "POST", body: { code: "OWL-AAAA-BBBB-CCCC" } });
+    calls = mockFetch(() => json({ added: 20, credits: 25, kind: "credits" }));
+    expect(await account.redeem("OWL-1111-2222-3333")).toEqual({ kind: "credits", added: 20, balance: 25 });
+  });
+
+  it("reports the server's message for a bad code, and needs a code", async () => {
+    mockFetch(() => json({ error: { code: "BAD_USER_INPUT", message: "无效或已使用的兑换码" } }, 400));
+    await expect(account.redeem("OWL-XXXX")).rejects.toThrow("无效或已使用的兑换码");
+    await expect(account.redeem("  ")).rejects.toThrow("请输入兑换码");
+  });
+
+  it("drops a sign-in the server no longer accepts", async () => {
+    mockFetch(() => json({ error: { code: "UNAUTHENTICATED", message: "请先登录" } }, 401));
+    await expect(account.balance()).rejects.toThrow(/重新登录/);
+    expect(readSubscriptions().owlpin).toBeUndefined();
+  });
+
+  it("needs a signed-in, unexpired account", async () => {
+    writeSubscriptions({ model: {}, auth: {} });
+    await expect(account.balance()).rejects.toThrow(/请先登录/);
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(inDays(-1)) });
+    await expect(account.listPaidModels()).rejects.toThrow(/已过期/);
   });
 });
 

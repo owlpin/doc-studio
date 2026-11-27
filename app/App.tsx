@@ -581,7 +581,10 @@ export function App() {
                     {agent.error && (
                       <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
                         {agent.error.message}
-                        {/API_KEY|API Key|model connection|login|尚未配置模型|尚未登录|已过期|请先登录|Base URL|401|403/i.test(
+                        {/积分|402|INSUFFICIENT_NEURONS/i.test(agent.error.message) && (
+                          <span className="ml-1">可以在 设置 → Owlpin 账号 里兑换积分，或切回免费模型。</span>
+                        )}
+                        {/API_KEY|API Key|model connection|login|尚未配置模型|尚未登录|已过期|已失效|请先登录|Base URL|401|402|403|积分|没有这个模型/i.test(
                           agent.error.message,
                         ) && (
                           <button

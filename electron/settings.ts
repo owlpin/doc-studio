@@ -11,7 +11,7 @@ import {
   usageOf,
 } from "../agent/lib/subscriptions/host";
 import { readSubscriptions, updateSubscriptions, type ModelSource, type SubscriptionId } from "../agent/lib/subscriptions/store";
-import { FREE_MODEL, owlpinExpired } from "../agent/lib/owlpin";
+import { FREE_MODEL, isFreeOwlpinModel, owlpinExpired, owlpinModelName } from "../agent/lib/owlpin";
 import { subscriptionsFile } from "../agent/lib/paths";
 import type { ModelOption, SettingsView, SignInState, TestResult, UsageView } from "./bridge-types";
 
@@ -28,7 +28,10 @@ export async function settingsView(opts: { isDev: boolean; workspace: string }):
   try {
     const a = await resolveActive();
     active = a.id;
-    activeSummary = `${a.label} · ${a.id === "owlpin" ? FREE_MODEL.name : a.model}`;
+    activeSummary =
+      a.id === "owlpin"
+        ? `${a.label} · ${owlpinModelName(a.model)}（${isFreeOwlpinModel(a.model) ? "免费" : "积分"}）`
+        : `${a.label} · ${a.model}`;
   } catch (e) {
     activeError = (e as Error).message;
   }
@@ -39,7 +42,9 @@ export async function settingsView(opts: { isDev: boolean; workspace: string }):
       expired: s.owlpin ? owlpinExpired(s.owlpin) : false,
       email: s.owlpin?.user.email,
       name: s.owlpin?.user.name,
-      model: FREE_MODEL.name,
+      model: owlpinModelName(s.owlpinModel),
+      modelId: isFreeOwlpinModel(s.owlpinModel) ? undefined : s.owlpinModel,
+      paid: !isFreeOwlpinModel(s.owlpinModel),
     },
     subscriptions: SUBSCRIPTIONS.map((sub) => {
       const auth = authOf(sub.id);
@@ -124,6 +129,10 @@ export function setActive(id: string, model: string) {
     if (!auth || owlpinExpired(auth)) throw new Error("请先登录 Owlpin 账号");
     updateSubscriptions((s) => {
       s.active = "owlpin";
+      // the free model is stored as "unset"
+      const chosen = model.trim();
+      if (isFreeOwlpinModel(chosen)) delete s.owlpinModel;
+      else s.owlpinModel = chosen;
     });
     return;
   }
@@ -138,7 +147,7 @@ export function setActive(id: string, model: string) {
 /** A tiny streamed request through the same model the agent would build. */
 export async function testSubscription(id: string, model: string): Promise<TestResult> {
   const source: ModelSource = id === "owlpin" ? "owlpin" : known(id);
-  const name = source === "owlpin" ? FREE_MODEL.name : model;
+  const name = source === "owlpin" ? owlpinModelName(model) : model;
   const started = Date.now();
   try {
     const m = await createActiveModel({ id: source, model });
@@ -156,6 +165,15 @@ export async function testSubscription(id: string, model: string): Promise<TestR
   } catch (e) {
     return { ok: false, message: describeError(e) };
   }
+}
+
+// ---- Owlpin paid models and Doc Studio credits ----------------------------------------
+
+/** Models for the Owlpin card: the free one first, then the paid ones (billed in Doc Studio credits). */
+export async function owlpinModels(): Promise<ModelOption[]> {
+  const { listPaidModels } = await import("./owlpin-account");
+  const free: ModelOption = { id: FREE_MODEL.id, name: FREE_MODEL.name, free: true };
+  return [free, ...(await listPaidModels())];
 }
 
 export async function usage(id: string): Promise<UsageView> {

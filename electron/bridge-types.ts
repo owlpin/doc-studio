@@ -85,16 +85,29 @@ export type SubscriptionView = {
   model?: string;
 };
 
-/** The Owlpin account: signed-in users chat with the free model through the Owlpin backend. */
+/** The Owlpin account: signed-in users chat with the free model, or paid models billed in Doc Studio credits. */
 export type OwlpinView = {
   signedIn: boolean;
   /** Signed in, but the token has lapsed: sign in again. */
   expired: boolean;
   email?: string;
   name?: string;
-  /** The free model's display name. */
+  /** The chosen model's display name. */
   model: string;
+  /** The chosen paid model's id; unset = the free model. */
+  modelId?: string;
+  /** Whether the chosen model is paid (billed in Doc Studio credits). */
+  paid: boolean;
 };
+
+/** Doc Studio credits: 1 credit = 1 Cloudflare Workers AI neuron; can be slightly negative after a paid chat. */
+export type OwlpinBalance = { neurons: number };
+
+export type RedeemResult =
+  /** A Doc Studio credit code: `balance` is the new Doc Studio balance. */
+  | { kind: "neurons"; added: number; balance: number }
+  /** An Ast credit code: redeemed into the Ast (app generation) account instead. */
+  | { kind: "credits"; added: number; balance: number };
 
 export type SettingsView = {
   /** The model source in effect. */
@@ -175,10 +188,14 @@ export type DocStudioBridge = {
   listModels(id: string, fresh?: boolean): Promise<ModelOption[]>;
   /** Makes the subscription (and model) the one the agent uses from the next message. */
   setActive(id: string, model: string): Promise<SettingsView>;
-  /** `id` may be "owlpin" (the free model). */
+  /** `id` may be "owlpin" (`model` empty = the free model). */
   testSubscription(id: string, model: string): Promise<TestResult>;
   usage(id: string): Promise<UsageView>;
   owlpin: {
     logout(): Promise<SettingsView>;
+    /** The free model first, then the paid ones. */
+    models(): Promise<ModelOption[]>;
+    balance(): Promise<OwlpinBalance>;
+    redeem(code: string): Promise<RedeemResult>;
   };
 };
