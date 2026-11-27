@@ -154,6 +154,25 @@ describe("engine", () => {
     expect(g.sheets[0]!.rows[2]![0]).toBe("b"); // source untouched
   });
 
+  it("sortRows and insertRows handle sheets past the call-argument limit (200k rows)", () => {
+    const n = 200_000;
+    const rows: unknown[][] = [["名", "数"]];
+    for (let i = 0; i < n; i++) rows.push([`客户${n - i}`, n - i]);
+    const g = {
+      definedNames: [],
+      sheets: [{ name: "S", hidden: false, merges: [], formulaCount: 0, referencedSheets: [], rowCount: n + 1, colCount: 2, rows, formulas: [] }],
+    };
+    const st = cloneState(initialState(g as any));
+    applyOps(st, [{ kind: "sortRows", sheet: "S", col: 0, desc: false }]);
+    const out = st.sheets[0]!;
+    expect(out.rows.length).toBe(n + 1);
+    expect(out.rows[1]![0]).toBe("客户1"); // numeric-aware text order
+    expect(out.rows[n]![0]).toBe(`客户${n}`);
+    applyOps(st, [{ kind: "insertRows", sheet: "S", at: 1, count: 150_000 }]);
+    expect(st.sheets[0]!.rows.length).toBe(n + 1 + 150_000);
+    expect(st.sheets[0]!.rows[150_001]![0]).toBe("客户1");
+  });
+
   it("inserting rows shifts formulas and marks the new row", () => {
     const base = initialState(wb as any);
     const s = cloneState(base);

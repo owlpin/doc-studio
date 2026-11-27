@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { compareText } from "../../array";
 import type { ChartData } from "../../chart-spec";
 import { toNumber } from "./expr";
 import type { Cell } from "./read";
@@ -130,7 +131,7 @@ function cmp(a: Cell, b: Cell) {
   const na = toNumber(a);
   const nb = toNumber(b);
   if (na !== null && nb !== null) return na - nb;
-  return String(a ?? "").localeCompare(String(b ?? ""), "zh-Hans-CN");
+  return compareText(String(a ?? ""), String(b ?? ""));
 }
 
 /** Chart -> markdown table of its data (for reports and the model). */

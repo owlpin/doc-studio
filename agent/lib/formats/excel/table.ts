@@ -1,3 +1,4 @@
+import { compareText } from "../../array";
 import { colLetter } from "./a1";
 import { compileExpr, toNumber } from "./expr";
 import type { Cell, SheetGrid } from "./read";
@@ -154,7 +155,7 @@ function compare(a: Cell, b: Cell): number {
   const na = toNumber(a);
   const nb = toNumber(b);
   if (na !== null && nb !== null) return na - nb;
-  return String(a).localeCompare(String(b), "zh-Hans-CN");
+  return compareText(String(a), String(b));
 }
 
 function eq(a: Cell, b: unknown): boolean {
@@ -208,17 +209,28 @@ export function compileFilters(table: Pick<Table, "columns">, filters: Filter[] 
 
 function sortRows(table: Table, by: { column: string; dir?: "asc" | "desc" }[]): Cell[][] {
   const keys = by.map((s) => ({ c: resolveColumn(table, s.column), sign: s.dir === "desc" ? -1 : 1 }));
-  return [...table.rows].sort((a, b) => {
-    for (const k of keys) {
-      const av = a[k.c] ?? null;
-      const bv = b[k.c] ?? null;
+  // Parse each sort key once (toNumber is a regex) instead of on every comparison; same order as compare().
+  type Key = { v: Cell; blank: boolean; n: number | null; s: string };
+  const keyed = table.rows.map((row) => ({
+    row,
+    k: keys.map(({ c }): Key => {
+      const v = row[c] ?? null;
+      return { v, blank: v === null || v === "", n: toNumber(v), s: String(v) };
+    }),
+  }));
+  keyed.sort((a, b) => {
+    for (let i = 0; i < keys.length; i++) {
+      const x = a.k[i]!;
+      const y = b.k[i]!;
       // keep nulls last regardless of direction
-      if ((av === null || av === "") !== (bv === null || bv === "")) return av === null || av === "" ? 1 : -1;
-      const d = compare(av, bv);
-      if (d !== 0) return d * k.sign;
+      if (x.blank !== y.blank) return x.blank ? 1 : -1;
+      if (x.blank || x.v === y.v) continue;
+      const d = x.n !== null && y.n !== null ? x.n - y.n : compareText(x.s, y.s);
+      if (d !== 0) return d * keys[i]!.sign;
     }
     return 0;
   });
+  return keyed.map((e) => e.row);
 }
 
 // ---------------------------------------------------------------- query

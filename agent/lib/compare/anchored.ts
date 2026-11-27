@@ -19,8 +19,8 @@ export function anchoredDiff(a: readonly string[], b: readonly string[]): { step
 function align(a: readonly string[], b: readonly string[], a0: number, a1: number, b0: number, b1: number, out: DiffStep[]) {
   // Common prefix and suffix first: they are matches whatever the rest does.
   while (a0 < a1 && b0 < b1 && a[a0] === b[b0]) out.push({ op: "eq", a: a0++, b: b0++ });
-  const tail: DiffStep[] = [];
-  while (a0 < a1 && b0 < b1 && a[a1 - 1] === b[b1 - 1]) tail.unshift({ op: "eq", a: --a1, b: --b1 });
+  const tail: DiffStep[] = []; // collected back to front, appended reversed
+  while (a0 < a1 && b0 < b1 && a[a1 - 1] === b[b1 - 1]) tail.push({ op: "eq", a: --a1, b: --b1 });
 
   const sa = a.slice(a0, a1);
   const sb = b.slice(b0, b1);
@@ -39,7 +39,7 @@ function align(a: readonly string[], b: readonly string[], a0: number, a1: numbe
     }
     align(a, b, pa, a1, pb, b1, out);
   }
-  out.push(...tail);
+  for (let i = tail.length - 1; i >= 0; i--) out.push(tail[i]!);
 }
 
 /** [index in a, index in b] of items unique on both sides, longest run in the same order (LIS). */

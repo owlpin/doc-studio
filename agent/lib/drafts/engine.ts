@@ -1,3 +1,4 @@
+import { compareTextNumeric, spliceAll } from "../array";
 import { colLetter } from "../formats/excel/a1";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
 import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
@@ -257,11 +258,11 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       if (op.kind === "insertRows") {
         const blank = Array.from({ length: op.count }, () => new Array<Cell>(s.colCount).fill(null));
         adopt(s, blank);
-        s.rows.splice(at, 0, ...blank);
-        s.formulas.splice(at, 0, ...new Array(op.count).fill(undefined));
+        spliceAll(s.rows, at, 0, blank);
+        spliceAll(s.formulas, at, 0, new Array(op.count).fill(undefined));
         while (s.styles.length < at) s.styles.push(undefined);
-        s.styles.splice(at, 0, ...new Array(op.count).fill(undefined));
-        s.rowOrigin.splice(at, 0, ...new Array<null>(op.count).fill(null));
+        spliceAll(s.styles, at, 0, new Array(op.count).fill(undefined));
+        spliceAll(s.rowOrigin, at, 0, new Array<null>(op.count).fill(null));
       } else {
         s.rows.splice(at, op.count);
         s.formulas.splice(at, op.count);
@@ -279,10 +280,10 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       const insert = op.kind === "insertCols";
       for (let r = 0; r < s.rows.length; r++) {
         const row = rowW(s, r);
-        if (insert) row.splice(at, 0, ...new Array<Cell>(op.count).fill(null));
+        if (insert) spliceAll(row, at, 0, new Array<Cell>(op.count).fill(null));
         else row.splice(at, op.count);
       }
-      if (insert) s.colOrigin.splice(at, 0, ...new Array<null>(op.count).fill(null));
+      if (insert) spliceAll(s.colOrigin, at, 0, new Array<null>(op.count).fill(null));
       else s.colOrigin.splice(at, op.count);
       s.colCount = insert ? s.colCount + op.count : Math.max(0, s.colCount - Math.min(op.count, s.colCount - at));
       s.formulas = s.formulas.map((f) => (f ? remapKeys(f, at, insert ? op.count : -op.count) : f));
@@ -464,7 +465,7 @@ function compareCells(a: Cell, b: Cell): number {
   const rb = rank(b);
   if (ra !== rb) return ra - rb;
   if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "string" && typeof b === "string") return a.localeCompare(b, "zh-Hans-CN", { numeric: true });
+  if (typeof a === "string" && typeof b === "string") return compareTextNumeric(a, b);
   return Number(a) - Number(b);
 }
 
@@ -494,10 +495,10 @@ function sortRowsOp(s: SheetState, col: number, desc: boolean): string {
   const styles = sorted.map((r) => s.styles[r]);
   while (s.formulas.length < end) s.formulas.push(undefined);
   while (s.styles.length < end) s.styles.push(undefined);
-  s.styles.splice(h + 1, idx.length, ...styles);
-  s.rows.splice(h + 1, idx.length, ...rows);
-  s.rowOrigin.splice(h + 1, idx.length, ...origins);
-  s.formulas.splice(h + 1, idx.length, ...formulas);
+  spliceAll(s.styles, h + 1, idx.length, styles);
+  spliceAll(s.rows, h + 1, idx.length, rows);
+  spliceAll(s.rowOrigin, h + 1, idx.length, origins);
+  spliceAll(s.formulas, h + 1, idx.length, formulas);
   adopt(s, formulas);
   recount(s);
   const name = s.rows[h]?.[col];

@@ -1,5 +1,6 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
+import { compareTextNumeric, maxOf, minOf, pushAll } from "../lib/array";
 import { drafts, loadSheet } from "../lib/excel-context";
 import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
 import { quoteSheet } from "../lib/drafts/engine";
@@ -23,7 +24,7 @@ const keyOf = (v: Cell): Cell => (v === null || v === "" ? BLANK : v);
 const cmp = (a: Cell, b: Cell) => {
   if (a === BLANK || b === BLANK) return a === b ? 0 : a === BLANK ? 1 : -1;
   if (typeof a === "number" && typeof b === "number") return a - b;
-  return String(a).localeCompare(String(b), "zh-Hans-CN", { numeric: true });
+  return compareTextNumeric(String(a), String(b));
 };
 
 function aggregate(fn: Fn, values: Cell[]): number | null {
@@ -32,7 +33,7 @@ function aggregate(fn: Fn, values: Cell[]): number | null {
   if (!nums.length) return fn === "sum" ? 0 : null;
   if (fn === "sum") return Math.round(nums.reduce((a, b) => a + b, 0) * 1e10) / 1e10;
   if (fn === "avg") return Math.round((nums.reduce((a, b) => a + b, 0) / nums.length) * 1e10) / 1e10;
-  return fn === "min" ? Math.min(...nums) : Math.max(...nums);
+  return fn === "min" ? minOf(nums) : maxOf(nums);
 }
 
 /** A literal SUMIFS criterion: exact match ("=" so text like ">5" isn't an operator), wildcards escaped. */
@@ -162,8 +163,8 @@ export default defineTool({
       const rowValues: Cell[] = [];
       colList.forEach(([ck, cv], j) => {
         const vals = cells.get(`${rj}\u0002${ck}`) ?? [];
-        rowValues.push(...vals);
-        totalsByCol[j]!.push(...vals);
+        pushAll(rowValues, vals);
+        pushAll(totalsByCol[j]!, vals);
         const v = aggregate(value.fn, vals);
         const c = nRowFields + j;
         const conds: ([number, string] | null)[] = [
@@ -174,7 +175,7 @@ export default defineTool({
         const f = formulas && conds.every(Boolean) ? build(conds as [number, string][]) : undefined;
         out.push(f ? { r: row, c, v, f } : { r: row, c, v });
       });
-      allValues.push(...rowValues);
+      pushAll(allValues, rowValues);
       if (cc !== undefined) {
         const c = nRowFields + colList.length;
         const v = aggregate(value.fn, rowValues);

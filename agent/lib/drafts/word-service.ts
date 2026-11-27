@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { spliceAll } from "../array";
 import { derivedName, type DocMeta, type DocumentStore } from "../document-store";
 import type { Block, WordDoc } from "../formats/word/model";
 import { previewBlocks, previewImages } from "../formats/word/preview";
@@ -134,7 +135,7 @@ export class WordDraftService {
         try {
           const trial = [...state];
           applyWordOps(trial, e.ops);
-          state.splice(0, state.length, ...trial);
+          spliceAll(state, 0, state.length, trial);
           return true;
         } catch {
           dropped.push(e.label);
