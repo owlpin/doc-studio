@@ -1,6 +1,7 @@
 import type { LanguageModelV4, LanguageModelV4Content, LanguageModelV4GenerateResult, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import type { AuthorizeResult, ModelEntry, PluginAuth, PluginHooks, UsageResult } from "./plugins.mjs";
-import { readSubscriptions, updateSubscriptions, type AuthRecord, type SubscriptionId } from "./store";
+import { createOwlpinModel, FREE_MODEL, OWLPIN_LABEL, owlpinExpired } from "../owlpin";
+import { readSubscriptions, updateSubscriptions, type AuthRecord, type ModelSource, type SubscriptionId } from "./store";
 
 /**
  * A minimal host for the magpie community's OpenCode provider plugins (see plugins.mjs).
@@ -94,7 +95,8 @@ export async function startSignIn(id: SubscriptionId): Promise<{ url: string; do
     const { type: _type, ...rest } = got;
     updateSubscriptions((s) => {
       s.auth[id] = { ...rest, type: "oauth" } as AuthRecord;
-      s.active ??= id;
+      // Take over when nothing usable is chosen (none, or an Owlpin sign-in that is gone or lapsed).
+      if (!s.active || (s.active === "owlpin" && (!s.owlpin || owlpinExpired(s.owlpin)))) s.active = id;
     });
     loaders.delete(id);
     modelLists.delete(id);
@@ -292,13 +294,28 @@ export async function collect(
 
 // ---- active selection -----------------------------------------------------------
 
-export type ActiveModel = { id: SubscriptionId; label: string; model: string; contextWindow: number };
+export type ActiveModel = { id: ModelSource; label: string; model: string; contextWindow: number };
 
-/** The subscription and model the agent should use now. */
+const NO_MODEL =
+  "尚未登录：请在 Doc Studio「设置」中登录 Owlpin 账号（免费使用 GLM-4.7-Flash），或登录 WorkBuddy / 千问办公。";
+const OWLPIN_EXPIRED = "Owlpin 账号登录已过期，请在「设置」中重新登录，或切换到已登录的订阅。";
+
+/**
+ * The model the agent should use now: the chosen source when it is still signed in; otherwise the
+ * Owlpin account (free) first, then the first signed-in subscription.
+ */
 export async function resolveActive(): Promise<ActiveModel> {
   const s = readSubscriptions();
-  const id = s.active && s.auth[s.active] ? s.active : SUBSCRIPTIONS.find((x) => s.auth[x.id])?.id;
-  if (!id) throw new Error("尚未关联模型订阅：请在 Doc Studio「设置」中登录 WorkBuddy 或千问办公。");
+  const owlpinOk = s.owlpin && !owlpinExpired(s.owlpin);
+  if (s.active === "owlpin") {
+    if (owlpinOk) return owlpinActive();
+    // Chosen but lapsed: say so rather than silently switching to a paid subscription.
+    if (s.owlpin) throw new Error(OWLPIN_EXPIRED);
+  }
+  const chosen = s.active && s.active !== "owlpin" && s.auth[s.active] ? s.active : undefined;
+  if (!chosen && owlpinOk) return owlpinActive();
+  const id = chosen ?? SUBSCRIPTIONS.find((x) => s.auth[x.id])?.id;
+  if (!id) throw new Error(s.owlpin ? OWLPIN_EXPIRED : NO_MODEL);
   const label = subscriptionById(id)!.label;
   let model = s.model[id];
   if (!model) {
@@ -310,6 +327,21 @@ export async function resolveActive(): Promise<ActiveModel> {
     await listModels(id).catch(() => {});
   }
   return { id, label, model, contextWindow: contextOf(id, model) };
+}
+
+function owlpinActive(): ActiveModel {
+  return { id: "owlpin", label: OWLPIN_LABEL, model: FREE_MODEL.id, contextWindow: FREE_MODEL.contextWindow };
+}
+
+/** The AI SDK model for a resolved source. */
+export async function createActiveModel(active: Pick<ActiveModel, "id" | "model">): Promise<LanguageModelV4> {
+  if (active.id === "owlpin") {
+    const auth = readSubscriptions().owlpin;
+    if (!auth) throw new Error(NO_MODEL);
+    if (owlpinExpired(auth)) throw new Error(OWLPIN_EXPIRED);
+    return createOwlpinModel(auth);
+  }
+  return createSubscriptionModel(active.id, active.model);
 }
 
 /** The plan's usage, as the plugin reads it. */

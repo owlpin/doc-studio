@@ -8,7 +8,7 @@ const dir = await tmpDir();
 process.env.DOC_STUDIO_SUBSCRIPTIONS = path.join(dir, "subscriptions.json");
 
 const { readSubscriptions, updateSubscriptions, writeSubscriptions } = await import("../agent/lib/subscriptions/store");
-const { collect, createSubscriptionModel, resolveActive, accountName } = await import("../agent/lib/subscriptions/host");
+const { collect, createActiveModel, resolveActive, accountName } = await import("../agent/lib/subscriptions/host");
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -23,7 +23,7 @@ function sse(chunks: unknown[]) {
 describe("subscription store", () => {
   it("starts empty, writes 0600, and requires a sign-in", async () => {
     expect(readSubscriptions()).toEqual({ model: {}, auth: {} });
-    await expect(resolveActive()).rejects.toThrow(/尚未关联模型订阅/);
+    await expect(resolveActive()).rejects.toThrow(/登录 Owlpin 账号/);
     writeSubscriptions({ model: {}, auth: {} });
     expect(statSync(process.env.DOC_STUDIO_SUBSCRIPTIONS!).mode & 0o777).toBe(0o600);
   });
@@ -117,7 +117,7 @@ describe("WorkBuddy through its plugin", () => {
 
     const active = await resolveActive();
     expect(active).toMatchObject({ id: "workbuddy", model: "glm-5.3" });
-    const model = await createSubscriptionModel(active.id, active.model);
+    const model = await createActiveModel(active);
     const res = await generateText({ model, system: "你是助手", prompt: "打个招呼" });
     expect(res.text).toBe("你好");
 

@@ -9,6 +9,7 @@ import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
+import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
 
 export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
@@ -155,6 +156,19 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   });
   ipcMain.handle("settings:testSubscription", (_e, id: string, model: string) => settings.testSubscription(String(id), String(model ?? "")));
   ipcMain.handle("settings:usage", (_e, id: string) => settings.usage(String(id)));
+  ipcMain.handle("owlpin:sendCode", (_e, email: string) => owlpin.sendCode(String(email ?? "")));
+  ipcMain.handle("owlpin:loginWithCode", async (_e, email: string, code: string) => {
+    await owlpin.loginWithCode(String(email ?? ""), String(code ?? ""));
+    return view();
+  });
+  ipcMain.handle("owlpin:loginWithPassword", async (_e, email: string, password: string) => {
+    await owlpin.loginWithPassword(String(email ?? ""), String(password ?? ""));
+    return view();
+  });
+  ipcMain.handle("owlpin:logout", () => {
+    owlpin.logout();
+    return view();
+  });
 }
 
 /** Notify renderers when documents are added/removed (imports or tool output from the eve server). */

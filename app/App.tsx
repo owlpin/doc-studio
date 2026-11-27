@@ -86,6 +86,20 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(() =>
     location.hash.includes("settings"),
   );
+  /** No model is usable yet (nothing signed in, or the sign-in lapsed): prompt to sign in. */
+  const [needsModel, setNeedsModel] = useState(false);
+  useEffect(() => {
+    if (settingsOpen || !bridge) return;
+    let cancelled = false;
+    bridge
+      .getSettings()
+      // By sign-in state, not by whether a model resolved: a signed-in user offline is not asked to sign in.
+      .then((v) => !cancelled && setNeedsModel(!(v.owlpin.signedIn && !v.owlpin.expired) && !v.subscriptions.some((s) => s.signedIn)))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen]);
   const activeDoc = docs.find((d) => d.id === activeId);
   const [compareRequest, setCompareRequest] = useState<CompareRequest | null>(null);
   const activeBlank = isBlankDoc(activeDoc, activeDoc ? drafts[activeDoc.id] : null);
@@ -485,8 +499,19 @@ export function App() {
                   }}
                 >
                   <div className="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-6 py-6 [overflow-wrap:anywhere]">
+                    {agent.messages.length === 0 && needsModel && (
+                      <div className="mx-auto mt-6 flex w-full max-w-xl items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-4 py-3 text-sm">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium">登录 Owlpin 账号，免费使用 GLM-4.7-Flash</div>
+                          <div className="text-xs text-muted-foreground">用邮箱验证码登录，新邮箱自动注册。也可以登录 WorkBuddy / 千问办公订阅。</div>
+                        </div>
+                        <Button size="sm" className="shrink-0" onClick={() => setSettingsOpen(true)}>
+                          去登录
+                        </Button>
+                      </div>
+                    )}
                     {agent.messages.length === 0 && (
-                      <div className="mt-[18vh] flex flex-col items-center gap-4 text-center">
+                      <div className={cn("flex flex-col items-center gap-4 text-center", needsModel ? "mt-[12vh]" : "mt-[18vh]")}>
                         <div className="text-lg font-semibold">
                           今天想处理哪个文档？
                         </div>
@@ -529,7 +554,7 @@ export function App() {
                     {agent.error && (
                       <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
                         {agent.error.message}
-                        {/API_KEY|API Key|model connection|login|尚未配置模型|Base URL|401|403/i.test(
+                        {/API_KEY|API Key|model connection|login|尚未配置模型|尚未登录|已过期|请先登录|Base URL|401|403/i.test(
                           agent.error.message,
                         ) && (
                           <button

@@ -45,7 +45,8 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
 - **文件不进模型上下文**：用户导入的文件复制到工作区，按 `docId` 引用；界面通过 `clientContext` 告诉 agent 当前打开的文档。
 - **原件只读**：所有修改生成新版本文档（`source.parentIds` 记录血缘），界面以树形展示。删除行较多（≥100 行或 ≥30%）的变换需要用户在界面审批。
 - **确定性计算**：统计全部经 `excel_query`（筛选/分组/聚合/排序 DSL），模型不心算。
-- **模型来自订阅**：在设置中用浏览器登录 **WorkBuddy**（copilot.tencent.com）或 **千问办公**（QwenWork，qwenwork.cn）账号，选择模型即可，不内置任何模型或 Key。登录、token 续期、请求签名和协议转换由 magpie 社区的 MIT 插件完成（`@magpie-community/opencode-workbuddy-auth`、`@magpie-community/opencode-qoder-auth`，宿主见 `agent/lib/subscriptions/`）。登录信息写入 `~/Library/Application Support/Doc Studio/subscriptions.json`（0600），agent 通过 `defineDynamic` 在每次模型调用前读取，即时生效、无需重启。这属于非官方客户端接入，账号存在被厂商限制的风险。
+- **Owlpin 账号（免费模型，默认）**：在设置中用邮箱验证码登录 Owlpin 账号（新邮箱自动注册，也可用密码登录），即可免费使用智谱 **GLM-4.7-Flash**。请求发往 cn-owlpin-payload 的 `/api/llm/v1/chat/completions`（OpenAI 兼容，`Authorization: JWT <token>`），智谱 Key 只存在服务端（后台 `llm-providers` 中每个 Key 一行、并发 1，Key 越多可同时服务的人越多），客户端不接触 Key。登录后它是默认的模型来源；JWT 有效期 30 天，启动时若一周内到期会自动续期（`electron/owlpin-account.ts`，模型见 `agent/lib/owlpin.ts`）。
+- **模型也可来自订阅**：在设置中用浏览器登录 **WorkBuddy**（copilot.tencent.com）或 **千问办公**（QwenWork，qwenwork.cn）账号，选择模型即可，不内置任何模型或 Key。登录、token 续期、请求签名和协议转换由 magpie 社区的 MIT 插件完成（`@magpie-community/opencode-workbuddy-auth`、`@magpie-community/opencode-qoder-auth`，宿主见 `agent/lib/subscriptions/`）。登录信息写入 `~/Library/Application Support/Doc Studio/subscriptions.json`（0600），agent 通过 `defineDynamic` 在每次模型调用前读取，即时生效、无需重启。这属于非官方客户端接入，账号存在被厂商限制的风险。
 - **Word 局部写回**：docx 解析为段落/表格「块」（id 如 `b12`），保留原始段落与 run 属性；改写按字符对齐映射回原 run，未改动的文字保留格式。图片、脚注、域等以 `⟦图1⟧` 之类的占位符交给模型，必须原样保留。保存时未改动的块原样搬回，页眉页脚、图片、批注等其他部件逐字节保留。不支持旧版 .doc。
 - **扩展新格式**：在 `formats/registry.ts` 注册扩展名，新增 `agent/lib/formats/<format>/`、`<format>_*` 工具、`app/components/preview/` 下的预览组件；壳、harness、工作区不变。
 
@@ -55,7 +56,7 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
 
 ```sh
 npm install
-npm run dev        # Vite + eve dev + Electron；在应用左下角「设置」里登录 WorkBuddy 或千问办公
+npm run dev        # Vite + eve dev + Electron；在应用左下角「设置」里登录 Owlpin 账号（免费模型），或 WorkBuddy / 千问办公
 npm test           # vitest（不需要模型）
 npm run typecheck
 npm run build      # eve build + vite build + 打包 electron 主进程
@@ -68,7 +69,7 @@ npm run dist:win:public  # 公开发布用：Windows x64 + 32 位安装包
 ```
 
 调试辅助：
-- `DOC_STUDIO_WORKSPACE=<dir>`：指定工作区目录（默认 `~/Library/Application Support/Doc Studio/workspace`）；`DOC_STUDIO_SUBSCRIPTIONS=<file>`：指定订阅登录文件。
+- `DOC_STUDIO_WORKSPACE=<dir>`：指定工作区目录（默认 `~/Library/Application Support/Doc Studio/workspace`）；`DOC_STUDIO_SUBSCRIPTIONS=<file>`：指定订阅登录文件；`DOC_STUDIO_OWLPIN_API=<url>`：Owlpin 后端地址（默认 `https://payload.owlpin.cn`，本地联调用 `http://localhost:6543`）。
 - `DOC_STUDIO_HASH='#doc=<docId>'`：启动时打开某个文档；配合 `DOC_STUDIO_SMOKE_SHOT=<png>` 在冒烟测试中截图。
 - `npx esbuild scripts/seed-workspace.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/scripts/seed-workspace.mjs && node dist/scripts/seed-workspace.mjs <dir>/ws`：用真实工具生成示例工作区。
 

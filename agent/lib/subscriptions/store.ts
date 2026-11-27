@@ -17,11 +17,18 @@ export type AuthRecord = { type: "oauth"; access?: string; refresh?: string; exp
   unknown
 >;
 
+/** An Owlpin account sign-in (cn-owlpin-payload JWT): free GLM-4.7-Flash through the Owlpin proxy. */
+export type OwlpinAuth = { token: string; /** expiry, seconds since epoch (the API's `exp`) */ exp: number; user: { id: string; email: string; name?: string } };
+
+/** Where the agent's model comes from: the Owlpin account or a signed-in subscription. */
+export type ModelSource = SubscriptionId | "owlpin";
+
 export type SubscriptionsFile = {
-  active?: SubscriptionId;
+  active?: ModelSource;
   /** The model chosen per subscription. */
   model: Partial<Record<SubscriptionId, string>>;
   auth: Partial<Record<SubscriptionId, AuthRecord>>;
+  owlpin?: OwlpinAuth;
 };
 
 let cache: { file: string; mtimeMs: number; value: SubscriptionsFile } | undefined;
@@ -32,11 +39,18 @@ export function readSubscriptions(file = subscriptionsFile()): SubscriptionsFile
     if (cache && cache.file === file && cache.mtimeMs === mtimeMs) return cache.value;
     const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<SubscriptionsFile>;
     const value: SubscriptionsFile = { active: raw.active, model: raw.model ?? {}, auth: raw.auth ?? {} };
+    if (isOwlpinAuth(raw.owlpin)) value.owlpin = raw.owlpin;
     cache = { file, mtimeMs, value };
     return value;
   } catch {
     return { model: {}, auth: {} };
   }
+}
+
+/** A usable Owlpin record; anything else in the file (hand-edited, older versions) is ignored. */
+function isOwlpinAuth(v: unknown): v is OwlpinAuth {
+  const o = v as Partial<OwlpinAuth> | undefined;
+  return Boolean(o && typeof o.token === "string" && o.token && typeof o.exp === "number" && o.user && typeof o.user === "object");
 }
 
 export function writeSubscriptions(value: SubscriptionsFile, file = subscriptionsFile()) {

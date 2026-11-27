@@ -85,9 +85,21 @@ export type SubscriptionView = {
   model?: string;
 };
 
+/** The Owlpin account: signed-in users chat with the free model through the Owlpin backend. */
+export type OwlpinView = {
+  signedIn: boolean;
+  /** Signed in, but the token has lapsed: sign in again. */
+  expired: boolean;
+  email?: string;
+  name?: string;
+  /** The free model's display name. */
+  model: string;
+};
+
 export type SettingsView = {
-  /** The subscription in effect. */
-  active?: "workbuddy" | "qwenwork";
+  /** The model source in effect. */
+  active?: "owlpin" | "workbuddy" | "qwenwork";
+  owlpin: OwlpinView;
   subscriptions: SubscriptionView[];
   activeSummary?: string;
   activeError?: string;
@@ -163,6 +175,14 @@ export type DocStudioBridge = {
   listModels(id: string, fresh?: boolean): Promise<ModelOption[]>;
   /** Makes the subscription (and model) the one the agent uses from the next message. */
   setActive(id: string, model: string): Promise<SettingsView>;
+  /** `id` may be "owlpin" (the free model). */
   testSubscription(id: string, model: string): Promise<TestResult>;
   usage(id: string): Promise<UsageView>;
+  owlpin: {
+    /** Emails a 6-digit sign-in code (a new email is registered when it signs in). */
+    sendCode(email: string): Promise<void>;
+    loginWithCode(email: string, code: string): Promise<SettingsView>;
+    loginWithPassword(email: string, password: string): Promise<SettingsView>;
+    logout(): Promise<SettingsView>;
+  };
 };

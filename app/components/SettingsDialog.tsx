@@ -1,8 +1,9 @@
-import { CheckCircle2, ExternalLink, Loader2, LogIn, LogOut, PlugZap, RefreshCw, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2, LogIn, LogOut, Mail, PlugZap, RefreshCw, TriangleAlert, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
 import { bridge, type ModelOption, type SettingsView, type SignInState, type SubscriptionView, type UsageView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
@@ -23,7 +24,7 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="grid-cols-1 gap-0 overflow-hidden p-0 sm:max-w-2xl">
         <DialogHeader className="border-b px-6 py-4">
-          <DialogTitle>模型订阅</DialogTitle>
+          <DialogTitle>模型</DialogTitle>
           <DialogDescription className="break-words">
             {view?.activeSummary ? (
               <>当前使用：{view.activeSummary}</>
@@ -37,6 +38,8 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
           <p className="p-6 text-sm text-muted-foreground">请在 Doc Studio 桌面应用中修改设置。</p>
         ) : (
           <div className="max-h-[min(560px,75vh)] space-y-4 overflow-y-auto px-6 py-5">
+            {view && <OwlpinCard view={view} onChanged={(v) => (v ? setView(v) : void reload())} />}
+            {view && <p className="pt-1 text-xs font-medium text-muted-foreground">或使用已有订阅</p>}
             {view?.subscriptions.map((sub) => (
               <SubscriptionCard
                 key={sub.id}
@@ -52,6 +55,160 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The Owlpin account: email code (signs a new email up) or password; signed in, the free model. */
+function OwlpinCard({ view, onChanged }: { view: SettingsView; onChanged: (v?: SettingsView) => void }) {
+  const o = view.owlpin;
+  const active = view.active === "owlpin";
+  const [mode, setMode] = useState<"code" | "password">("code");
+  const [email, setEmail] = useState(o.email ?? "");
+  const [secret, setSecret] = useState("");
+  const [cooldown, setCooldown] = useState(0);
+  const [busy, setBusy] = useState<"send" | "login" | "test" | "use" | "logout" | null>(null);
+  const [result, setResult] = useState<Result | null>(null);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  async function run(kind: NonNullable<typeof busy>, fn: () => Promise<Result | void>) {
+    if (!bridge) return;
+    setBusy(kind);
+    setResult(null);
+    try {
+      const r = await fn();
+      if (r) setResult(r);
+    } catch (e) {
+      setResult({ ok: false, message: cleanIpcError(e) });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const emailOk = /^\S+@\S+\.\S+$/.test(email.trim());
+  const sendCode = () =>
+    run("send", async () => {
+      await bridge!.owlpin.sendCode(email);
+      setCooldown(60);
+      return { ok: true, message: `验证码已发送到 ${email.trim()}` };
+    });
+  const login = () =>
+    run("login", async () => {
+      const v = mode === "code" ? await bridge!.owlpin.loginWithCode(email, secret) : await bridge!.owlpin.loginWithPassword(email, secret);
+      setSecret("");
+      onChanged(v);
+      return { ok: true, message: "登录成功，可以免费使用 " + v.owlpin.model };
+    });
+  const signedOut = !o.signedIn || o.expired;
+
+  return (
+    <section className={cn("space-y-3 rounded-lg border p-4", active && !o.expired && "border-primary/50 bg-primary/[0.03]")}>
+      <div className="flex items-center gap-2">
+        <div className="font-medium">Owlpin 账号</div>
+        {active && !o.expired && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
+        {o.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{o.name || o.email}</span>}
+        <Badge variant="secondary" className="ml-auto h-5 px-1.5 text-[10px]">
+          免费
+        </Badge>
+      </div>
+
+      {signedOut ? (
+        <form
+          className="space-y-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (emailOk && secret && !busy) void login();
+          }}
+        >
+          <p className="text-xs text-muted-foreground">
+            {o.expired ? "登录已过期，请重新登录。" : `登录后免费使用 ${o.model}。新邮箱会自动注册。`}
+          </p>
+          <div className="flex gap-2">
+            <Input type="email" placeholder="邮箱" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            {mode === "code" && (
+              <Button type="button" variant="outline" className="shrink-0" disabled={!emailOk || cooldown > 0 || busy !== null} onClick={() => void sendCode()}>
+                {busy === "send" ? <Loader2 className="animate-spin" /> : <Mail />} {cooldown > 0 ? `${cooldown} 秒后重发` : "获取验证码"}
+              </Button>
+            )}
+          </div>
+          <div className="flex gap-2">
+            {mode === "code" ? (
+              <Input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6 位验证码" value={secret} onChange={(e) => setSecret(e.target.value.replace(/\D/g, ""))} />
+            ) : (
+              <Input type="password" autoComplete="current-password" placeholder="密码" value={secret} onChange={(e) => setSecret(e.target.value)} />
+            )}
+            <Button type="submit" className="shrink-0" disabled={!emailOk || (mode === "code" ? secret.length !== 6 : !secret) || busy !== null}>
+              {busy === "login" ? <Loader2 className="animate-spin" /> : <LogIn />} {mode === "code" ? "登录 / 注册" : "登录"}
+            </Button>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+              onClick={() => {
+                setMode(mode === "code" ? "password" : "code");
+                setSecret("");
+                setResult(null);
+              }}
+            >
+              {mode === "code" ? "使用密码登录" : "使用邮箱验证码登录"}
+            </button>
+            {o.expired && (
+              <button
+                type="button"
+                className="ml-auto text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                disabled={busy !== null}
+                onClick={() => void run("logout", async () => onChanged(await bridge!.owlpin.logout()))}
+              >
+                退出登录
+              </button>
+            )}
+          </div>
+        </form>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex items-center gap-2 rounded-md bg-muted/40 px-3 py-2 text-sm">
+            <span className="text-xs text-muted-foreground">模型</span>
+            <span className="font-medium">{o.model}</span>
+            <span className="text-xs text-muted-foreground">· 免费，高峰时可能需要排队</span>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="mr-auto"
+              disabled={busy !== null}
+              onClick={() => void run("logout", async () => onChanged(await bridge!.owlpin.logout()))}
+            >
+              <LogOut /> 退出登录
+            </Button>
+            <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void run("test", () => bridge!.testSubscription("owlpin", ""))}>
+              {busy === "test" ? <Loader2 className="animate-spin" /> : <PlugZap />} 测试连接
+            </Button>
+            {!active && (
+              <Button
+                size="sm"
+                disabled={busy !== null}
+                onClick={() =>
+                  void run("use", async () => {
+                    onChanged(await bridge!.setActive("owlpin", ""));
+                    return { ok: true, message: `已切换，下一条消息起使用 ${o.model}` };
+                  })
+                }
+              >
+                {busy === "use" && <Loader2 className="animate-spin" />} 设为当前
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {result && <Notice {...result} />}
+    </section>
   );
 }
 

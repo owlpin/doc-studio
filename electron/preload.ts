@@ -68,6 +68,12 @@ const bridge: DocStudioBridge = {
   setActive: (id, model) => ipcRenderer.invoke("settings:setActive", id, model),
   testSubscription: (id, model) => ipcRenderer.invoke("settings:testSubscription", id, model),
   usage: (id) => ipcRenderer.invoke("settings:usage", id),
+  owlpin: {
+    sendCode: (email) => ipcRenderer.invoke("owlpin:sendCode", email),
+    loginWithCode: (email, code) => ipcRenderer.invoke("owlpin:loginWithCode", email, code),
+    loginWithPassword: (email, password) => ipcRenderer.invoke("owlpin:loginWithPassword", email, password),
+    logout: () => ipcRenderer.invoke("owlpin:logout"),
+  },
 };
 
 contextBridge.exposeInMainWorld("docStudio", bridge);

@@ -169,6 +169,15 @@ app.whenReady().then(async () => {
   }
   createWindow();
   app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());
+  // Renew an Owlpin sign-in close to expiry: off the startup path, then every 6 hours for an app left open.
+  if (!smoke) {
+    const renew = () =>
+      void import("./owlpin-account")
+        .then((m) => m.refreshIfNeeded())
+        .catch((error) => console.error("[doc-studio] renewing the Owlpin sign-in:", error));
+    renew();
+    setInterval(renew, 6 * 60 * 60 * 1000).unref();
+  }
 });
 
 app.on("window-all-closed", () => {

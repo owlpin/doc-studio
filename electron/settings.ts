@@ -1,7 +1,7 @@
 import {
   accountName,
   authOf,
-  createSubscriptionModel,
+  createActiveModel,
   listModels,
   resolveActive,
   signOut as forget,
@@ -10,7 +10,8 @@ import {
   subscriptionById,
   usageOf,
 } from "../agent/lib/subscriptions/host";
-import { readSubscriptions, updateSubscriptions, type SubscriptionId } from "../agent/lib/subscriptions/store";
+import { readSubscriptions, updateSubscriptions, type ModelSource, type SubscriptionId } from "../agent/lib/subscriptions/store";
+import { FREE_MODEL, owlpinExpired } from "../agent/lib/owlpin";
 import { subscriptionsFile } from "../agent/lib/paths";
 import type { ModelOption, SettingsView, SignInState, TestResult, UsageView } from "./bridge-types";
 
@@ -23,16 +24,23 @@ export async function settingsView(opts: { isDev: boolean; workspace: string }):
   const s = readSubscriptions();
   let activeSummary: string | undefined;
   let activeError: string | undefined;
-  let active: SubscriptionId | undefined;
+  let active: ModelSource | undefined;
   try {
     const a = await resolveActive();
     active = a.id;
-    activeSummary = `${a.label} · ${a.model}`;
+    activeSummary = `${a.label} · ${a.id === "owlpin" ? FREE_MODEL.name : a.model}`;
   } catch (e) {
     activeError = (e as Error).message;
   }
   return {
     active,
+    owlpin: {
+      signedIn: Boolean(s.owlpin),
+      expired: s.owlpin ? owlpinExpired(s.owlpin) : false,
+      email: s.owlpin?.user.email,
+      name: s.owlpin?.user.name,
+      model: FREE_MODEL.name,
+    },
     subscriptions: SUBSCRIPTIONS.map((sub) => {
       const auth = authOf(sub.id);
       return {
@@ -96,6 +104,14 @@ export async function models(id: string, fresh = false): Promise<ModelOption[]> 
 }
 
 export function setActive(id: string, model: string) {
+  if (id === "owlpin") {
+    const auth = readSubscriptions().owlpin;
+    if (!auth || owlpinExpired(auth)) throw new Error("请先登录 Owlpin 账号");
+    updateSubscriptions((s) => {
+      s.active = "owlpin";
+    });
+    return;
+  }
   const sub = known(id);
   if (!authOf(sub)) throw new Error(`请先登录「${subscriptionById(sub)!.label}」`);
   updateSubscriptions((s) => {
@@ -106,10 +122,11 @@ export function setActive(id: string, model: string) {
 
 /** A tiny streamed request through the same model the agent would build. */
 export async function testSubscription(id: string, model: string): Promise<TestResult> {
-  const sub = known(id);
+  const source: ModelSource = id === "owlpin" ? "owlpin" : known(id);
+  const name = source === "owlpin" ? FREE_MODEL.name : model;
   const started = Date.now();
   try {
-    const m = await createSubscriptionModel(sub, model);
+    const m = await createActiveModel({ id: source, model });
     // Loaded on use: only "测试连接" needs the AI SDK in the main process.
     const { streamText } = await import("ai");
     const res = streamText({
@@ -120,7 +137,7 @@ export async function testSubscription(id: string, model: string): Promise<TestR
     });
     const text = (await res.text).trim();
     const ms = Date.now() - started;
-    return { ok: true, ms, message: `连接成功（${model}，${ms} ms）：${text.slice(0, 40) || "(空回复)"}` };
+    return { ok: true, ms, message: `连接成功（${name}，${ms} ms）：${text.slice(0, 40) || "(空回复)"}` };
   } catch (e) {
     return { ok: false, message: describeError(e) };
   }
