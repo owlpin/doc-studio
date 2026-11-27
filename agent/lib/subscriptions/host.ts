@@ -297,7 +297,7 @@ export async function collect(
 export type ActiveModel = { id: ModelSource; label: string; model: string; contextWindow: number };
 
 const NO_MODEL =
-  "尚未登录：请在 Doc Studio「设置」中登录 Owlpin 账号（免费使用 GLM-4.7-Flash），或登录 WorkBuddy / 千问办公。";
+  "尚未登录：请在 Doc Studio「设置」中登录 Owlpin 账号，或登录 WorkBuddy / 千问办公。";
 const OWLPIN_EXPIRED = "Owlpin 账号登录已过期，请在「设置」中重新登录，或切换到已登录的订阅。";
 
 /**

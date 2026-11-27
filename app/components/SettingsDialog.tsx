@@ -1,9 +1,8 @@
-import { CheckCircle2, ExternalLink, Loader2, LogIn, LogOut, Mail, PlugZap, RefreshCw, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, ExternalLink, Loader2, LogIn, LogOut, PlugZap, RefreshCw, TriangleAlert, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/input";
 import { bridge, type ModelOption, type SettingsView, type SignInState, type SubscriptionView, type UsageView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
@@ -58,22 +57,76 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
   );
 }
 
-/** The Owlpin account: email code (signs a new email up) or password; signed in, the free model. */
+/** Browser sign-in for a subscription or the Owlpin account ("owlpin"): start it, poll its state, cancel it. */
+function useBrowserSignIn(id: string, onDone: () => void) {
+  const [signIn, setSignIn] = useState<SignInState>({ state: "idle" });
+  const poll = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const onDoneRef = useRef(onDone);
+  onDoneRef.current = onDone;
+  useEffect(() => () => clearInterval(poll.current), []);
+
+  async function start() {
+    if (!bridge) return;
+    setSignIn({ state: "waiting" });
+    await bridge.signIn(id);
+    clearInterval(poll.current);
+    poll.current = setInterval(async () => {
+      const s = await bridge!.signInStatus(id);
+      setSignIn(s);
+      if (s.state === "done" || s.state === "error" || s.state === "idle") {
+        clearInterval(poll.current);
+        if (s.state === "done") onDoneRef.current();
+      }
+    }, 1500);
+  }
+
+  async function cancel() {
+    clearInterval(poll.current);
+    await bridge?.cancelSignIn(id);
+    setSignIn({ state: "idle" });
+  }
+
+  return { signIn, start, cancel, reset: () => setSignIn({ state: "idle" }) };
+}
+
+/** "Waiting for the browser" line, or the button that starts the sign-in, plus its error. */
+function BrowserSignIn({ flow, label }: { flow: ReturnType<typeof useBrowserSignIn>; label: string }) {
+  const { signIn } = flow;
+  return (
+    <div className="space-y-2">
+      {signIn.state === "waiting" ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <Loader2 className="size-4 animate-spin" />
+          <span>请在浏览器中完成登录…</span>
+          {signIn.url && (
+            <a href={signIn.url} target="_blank" rel="noreferrer" className="text-xs underline">
+              浏览器没有打开？点此
+            </a>
+          )}
+          <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void flow.cancel()}>
+            取消
+          </Button>
+        </div>
+      ) : (
+        <Button size="sm" onClick={() => void flow.start()}>
+          <LogIn /> {label}
+        </Button>
+      )}
+      {signIn.state === "error" && <Notice ok={false} message={`登录失败：${signIn.error}`} />}
+    </div>
+  );
+}
+
+/** The Owlpin account: signed in (and signed up) in the browser; signed in, its model. */
 function OwlpinCard({ view, onChanged }: { view: SettingsView; onChanged: (v?: SettingsView) => void }) {
   const o = view.owlpin;
   const active = view.active === "owlpin";
-  const [mode, setMode] = useState<"code" | "password">("code");
-  const [email, setEmail] = useState(o.email ?? "");
-  const [secret, setSecret] = useState("");
-  const [cooldown, setCooldown] = useState(0);
-  const [busy, setBusy] = useState<"send" | "login" | "test" | "use" | "logout" | null>(null);
+  const [busy, setBusy] = useState<"test" | "use" | "logout" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
-
-  useEffect(() => {
-    if (cooldown <= 0) return;
-    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
-    return () => clearTimeout(t);
-  }, [cooldown]);
+  const flow = useBrowserSignIn("owlpin", () => {
+    setResult({ ok: true, message: "登录成功" });
+    onChanged();
+  });
 
   async function run(kind: NonNullable<typeof busy>, fn: () => Promise<Result | void>) {
     if (!bridge) return;
@@ -89,19 +142,10 @@ function OwlpinCard({ view, onChanged }: { view: SettingsView; onChanged: (v?: S
     }
   }
 
-  const emailOk = /^\S+@\S+\.\S+$/.test(email.trim());
-  const sendCode = () =>
-    run("send", async () => {
-      await bridge!.owlpin.sendCode(email);
-      setCooldown(60);
-      return { ok: true, message: `验证码已发送到 ${email.trim()}` };
-    });
-  const login = () =>
-    run("login", async () => {
-      const v = mode === "code" ? await bridge!.owlpin.loginWithCode(email, secret) : await bridge!.owlpin.loginWithPassword(email, secret);
-      setSecret("");
-      onChanged(v);
-      return { ok: true, message: "登录成功，可以免费使用 " + v.owlpin.model };
+  const logout = () =>
+    run("logout", async () => {
+      flow.reset();
+      onChanged(await bridge!.owlpin.logout());
     });
   const signedOut = !o.signedIn || o.expired;
 
@@ -117,58 +161,21 @@ function OwlpinCard({ view, onChanged }: { view: SettingsView; onChanged: (v?: S
       </div>
 
       {signedOut ? (
-        <form
-          className="space-y-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (emailOk && secret && !busy) void login();
-          }}
-        >
+        <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            {o.expired ? "登录已过期，请重新登录。" : `登录后免费使用 ${o.model}。新邮箱会自动注册。`}
+            {o.expired ? "登录已过期，请重新登录。" : "在浏览器中登录或注册 Owlpin 账号。"}
           </p>
-          <div className="flex gap-2">
-            <Input type="email" placeholder="邮箱" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-            {mode === "code" && (
-              <Button type="button" variant="outline" className="shrink-0" disabled={!emailOk || cooldown > 0 || busy !== null} onClick={() => void sendCode()}>
-                {busy === "send" ? <Loader2 className="animate-spin" /> : <Mail />} {cooldown > 0 ? `${cooldown} 秒后重发` : "获取验证码"}
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <BrowserSignIn flow={flow} label={o.expired ? "重新登录" : "在浏览器中登录"} />
+            </div>
+            {o.expired && flow.signIn.state !== "waiting" && (
+              <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void logout()}>
+                退出登录
               </Button>
             )}
           </div>
-          <div className="flex gap-2">
-            {mode === "code" ? (
-              <Input inputMode="numeric" autoComplete="one-time-code" maxLength={6} placeholder="6 位验证码" value={secret} onChange={(e) => setSecret(e.target.value.replace(/\D/g, ""))} />
-            ) : (
-              <Input type="password" autoComplete="current-password" placeholder="密码" value={secret} onChange={(e) => setSecret(e.target.value)} />
-            )}
-            <Button type="submit" className="shrink-0" disabled={!emailOk || (mode === "code" ? secret.length !== 6 : !secret) || busy !== null}>
-              {busy === "login" ? <Loader2 className="animate-spin" /> : <LogIn />} {mode === "code" ? "登录 / 注册" : "登录"}
-            </Button>
-          </div>
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              className="text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-              onClick={() => {
-                setMode(mode === "code" ? "password" : "code");
-                setSecret("");
-                setResult(null);
-              }}
-            >
-              {mode === "code" ? "使用密码登录" : "使用邮箱验证码登录"}
-            </button>
-            {o.expired && (
-              <button
-                type="button"
-                className="ml-auto text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
-                disabled={busy !== null}
-                onClick={() => void run("logout", async () => onChanged(await bridge!.owlpin.logout()))}
-              >
-                退出登录
-              </button>
-            )}
-          </div>
-        </form>
+        </div>
       ) : (
         <div className="space-y-3">
           <div className="flex items-center gap-2 rounded-md bg-muted/40 px-3 py-2 text-sm">
@@ -177,13 +184,7 @@ function OwlpinCard({ view, onChanged }: { view: SettingsView; onChanged: (v?: S
             <span className="text-xs text-muted-foreground">· 免费，高峰时可能需要排队</span>
           </div>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              className="mr-auto"
-              disabled={busy !== null}
-              onClick={() => void run("logout", async () => onChanged(await bridge!.owlpin.logout()))}
-            >
+            <Button variant="ghost" size="sm" className="mr-auto" disabled={busy !== null} onClick={() => void logout()}>
               <LogOut /> 退出登录
             </Button>
             <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void run("test", () => bridge!.testSubscription("owlpin", ""))}>
@@ -221,16 +222,17 @@ function SubscriptionCard({
   active: boolean;
   onChanged: (v?: SettingsView) => void;
 }) {
-  const [signIn, setSignIn] = useState<SignInState>({ state: "idle" });
   const [models, setModels] = useState<ModelOption[] | null>(null);
   const [model, setModel] = useState(sub.model ?? "");
   const [busy, setBusy] = useState<"test" | "save" | "models" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   const [usage, setUsage] = useState<UsageView | null>(null);
   const [usageBusy, setUsageBusy] = useState(false);
-  const poll = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const flow = useBrowserSignIn(sub.id, () => {
+    setResult({ ok: true, message: "登录成功" });
+    onChanged();
+  });
 
-  useEffect(() => () => clearInterval(poll.current), []);
   useEffect(() => setModel(sub.model ?? ""), [sub.model]);
 
   const loadModels = useCallback(
@@ -268,35 +270,10 @@ function SubscriptionCard({
     void loadUsage();
   }, [sub.signedIn, sub.account, loadModels, loadUsage]);
 
-  async function startSignIn() {
-    if (!bridge) return;
-    setResult(null);
-    setSignIn({ state: "waiting" });
-    await bridge.signIn(sub.id);
-    clearInterval(poll.current);
-    poll.current = setInterval(async () => {
-      const s = await bridge!.signInStatus(sub.id);
-      setSignIn(s);
-      if (s.state === "done" || s.state === "error" || s.state === "idle") {
-        clearInterval(poll.current);
-        if (s.state === "done") {
-          setResult({ ok: true, message: "登录成功" });
-          onChanged();
-        }
-      }
-    }, 1500);
-  }
-
-  async function cancelSignIn() {
-    clearInterval(poll.current);
-    await bridge?.cancelSignIn(sub.id);
-    setSignIn({ state: "idle" });
-  }
-
   async function signOut() {
     if (!bridge) return;
     setResult(null);
-    setSignIn({ state: "idle" });
+    flow.reset();
     onChanged(await bridge.signOut(sub.id));
   }
 
@@ -325,8 +302,6 @@ function SubscriptionCard({
     }
   }
 
-  const waiting = signIn.state === "waiting";
-
   return (
     <section className={cn("space-y-3 rounded-lg border p-4", active && "border-primary/50 bg-primary/[0.03]")}>
       <div className="flex items-center gap-2">
@@ -344,27 +319,7 @@ function SubscriptionCard({
       </div>
 
       {!sub.signedIn ? (
-        <div className="space-y-2">
-          {waiting ? (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <Loader2 className="size-4 animate-spin" />
-              <span>请在浏览器中完成登录…</span>
-              {signIn.url && (
-                <a href={signIn.url} target="_blank" rel="noreferrer" className="text-xs underline">
-                  浏览器没有打开？点此
-                </a>
-              )}
-              <Button variant="ghost" size="sm" className="ml-auto" onClick={() => void cancelSignIn()}>
-                取消
-              </Button>
-            </div>
-          ) : (
-            <Button size="sm" onClick={() => void startSignIn()}>
-              <LogIn /> 登录 {sub.label}
-            </Button>
-          )}
-          {signIn.state === "error" && <Notice ok={false} message={`登录失败：${signIn.error}`} />}
-        </div>
+        <BrowserSignIn flow={flow} label={`登录 ${sub.label}`} />
       ) : (
         <div className="space-y-3">
           <div className="flex items-center gap-2">

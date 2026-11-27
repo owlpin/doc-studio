@@ -15,6 +15,9 @@ export function owlpinApiBase(): string {
 /** Sent with every request so the backend can tell where a sign-up or call came from. */
 export const OWLPIN_CLIENT = "doc-studio";
 
+/** The OAuth client the backend registers for this app (its browser sign-in page is /oauth/doc-studio). */
+export const OWLPIN_OAUTH_CLIENT_ID = "doc-studio";
+
 export const OWLPIN_LABEL = "Owlpin 账号";
 
 export const FREE_MODEL = { id: "glm-4.7-flash", name: "GLM-4.7-Flash", contextWindow: 128_000 } as const;

@@ -61,20 +61,33 @@ export async function settingsView(opts: { isDev: boolean; workspace: string }):
   };
 }
 
-// ---- sign-in (one at a time per subscription; the renderer polls its state) ----
+// ---- sign-in (one at a time per subscription / the Owlpin account; the renderer polls its state) ----
 
-const flows = new Map<SubscriptionId, { state: SignInState; token: object }>();
+type FlowId = SubscriptionId | "owlpin";
+const flows = new Map<FlowId, { state: SignInState; token: object; cancel?: () => void }>();
 
-export async function signIn(id: string, openUrl: (url: string) => void): Promise<void> {
-  const sub = known(id);
+function flowId(id: string): FlowId {
+  return id === "owlpin" ? "owlpin" : known(id);
+}
+
+/** `id` is a subscription or "owlpin". `onDone` runs after a successful sign-in (e.g. to bring the window back). */
+export async function signIn(id: string, openUrl: (url: string) => void, onDone?: () => void): Promise<void> {
+  const sub = flowId(id);
+  flows.get(sub)?.cancel?.();
   const token = {};
   flows.set(sub, { state: { state: "waiting" }, token });
   try {
-    const { url, done } = await startSignIn(sub);
+    const { url, done, cancel } =
+      sub === "owlpin" ? await import("./owlpin-account").then((m) => m.startBrowserLogin()) : { ...(await startSignIn(sub)), cancel: undefined };
+    if (flows.get(sub)?.token !== token) return cancel?.(); // cancelled while starting
     openUrl(url);
-    flows.set(sub, { state: { state: "waiting", url }, token });
+    flows.set(sub, { state: { state: "waiting", url }, token, cancel });
     done.then(
-      () => flows.get(sub)?.token === token && flows.set(sub, { state: { state: "done" }, token }),
+      () => {
+        if (flows.get(sub)?.token !== token) return;
+        flows.set(sub, { state: { state: "done" }, token });
+        onDone?.();
+      },
       (e) => flows.get(sub)?.token === token && flows.set(sub, { state: { state: "error", error: (e as Error).message ?? String(e) }, token }),
     );
   } catch (e) {
@@ -83,12 +96,14 @@ export async function signIn(id: string, openUrl: (url: string) => void): Promis
 }
 
 export function signInStatus(id: string): SignInState {
-  return flows.get(known(id))?.state ?? { state: "idle" };
+  return flows.get(flowId(id))?.state ?? { state: "idle" };
 }
 
-/** Stops listening for the result. The plugin's own poll ends when its sign-in page expires. */
+/** Stops listening for the result. A plugin's own poll ends when its sign-in page expires; the Owlpin callback server closes now. */
 export function cancelSignIn(id: string) {
-  flows.delete(known(id));
+  const sub = flowId(id);
+  flows.get(sub)?.cancel?.();
+  flows.delete(sub);
 }
 
 export function signOut(id: string) {

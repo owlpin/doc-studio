@@ -142,7 +142,15 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     if (/^https:\/\//.test(url)) void shell.openExternal(url);
   };
   ipcMain.handle("settings:get", () => view());
-  ipcMain.handle("settings:signIn", (_e, id: string) => settings.signIn(String(id), openUrl));
+  /** Back to the app once the browser sign-in finished. */
+  const focusApp = () => {
+    const w = BrowserWindow.getAllWindows()[0];
+    if (!w) return;
+    if (w.isMinimized()) w.restore();
+    w.show();
+    app.focus({ steal: true });
+  };
+  ipcMain.handle("settings:signIn", (_e, id: string) => settings.signIn(String(id), openUrl, focusApp));
   ipcMain.handle("settings:signInStatus", (_e, id: string) => settings.signInStatus(String(id)));
   ipcMain.handle("settings:cancelSignIn", (_e, id: string) => settings.cancelSignIn(String(id)));
   ipcMain.handle("settings:signOut", (_e, id: string) => {
@@ -156,15 +164,6 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   });
   ipcMain.handle("settings:testSubscription", (_e, id: string, model: string) => settings.testSubscription(String(id), String(model ?? "")));
   ipcMain.handle("settings:usage", (_e, id: string) => settings.usage(String(id)));
-  ipcMain.handle("owlpin:sendCode", (_e, email: string) => owlpin.sendCode(String(email ?? "")));
-  ipcMain.handle("owlpin:loginWithCode", async (_e, email: string, code: string) => {
-    await owlpin.loginWithCode(String(email ?? ""), String(code ?? ""));
-    return view();
-  });
-  ipcMain.handle("owlpin:loginWithPassword", async (_e, email: string, password: string) => {
-    await owlpin.loginWithPassword(String(email ?? ""), String(password ?? ""));
-    return view();
-  });
   ipcMain.handle("owlpin:logout", () => {
     owlpin.logout();
     return view();

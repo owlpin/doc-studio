@@ -69,9 +69,6 @@ const bridge: DocStudioBridge = {
   testSubscription: (id, model) => ipcRenderer.invoke("settings:testSubscription", id, model),
   usage: (id) => ipcRenderer.invoke("settings:usage", id),
   owlpin: {
-    sendCode: (email) => ipcRenderer.invoke("owlpin:sendCode", email),
-    loginWithCode: (email, code) => ipcRenderer.invoke("owlpin:loginWithCode", email, code),
-    loginWithPassword: (email, password) => ipcRenderer.invoke("owlpin:loginWithPassword", email, password),
     logout: () => ipcRenderer.invoke("owlpin:logout"),
   },
 };

@@ -167,7 +167,7 @@ export type DocStudioBridge = {
   /** Fired by the app menu (⌘, / Ctrl+,). */
   onOpenSettings(cb: () => void): () => void;
   getSettings(): Promise<SettingsView>;
-  /** Opens the subscription's sign-in page in the browser; poll signInStatus for the outcome. */
+  /** Opens the sign-in page of a subscription or the Owlpin account (`id` "owlpin") in the browser; poll signInStatus for the outcome. */
   signIn(id: string): Promise<void>;
   signInStatus(id: string): Promise<SignInState>;
   cancelSignIn(id: string): Promise<void>;
@@ -179,10 +179,6 @@ export type DocStudioBridge = {
   testSubscription(id: string, model: string): Promise<TestResult>;
   usage(id: string): Promise<UsageView>;
   owlpin: {
-    /** Emails a 6-digit sign-in code (a new email is registered when it signs in). */
-    sendCode(email: string): Promise<void>;
-    loginWithCode(email: string, code: string): Promise<SettingsView>;
-    loginWithPassword(email: string, password: string): Promise<SettingsView>;
     logout(): Promise<SettingsView>;
   };
 };
