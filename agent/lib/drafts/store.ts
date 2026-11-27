@@ -5,6 +5,8 @@ import type { DraftFile, DraftOp } from "./ops";
 const ID_PATTERN = /^d_[a-z0-9]{6,32}$/;
 const LOCK_STALE_MS = 15_000;
 const LOCK_TIMEOUT_MS = 10_000;
+/** Parsed drafts kept per process (a draft with large cell writes can be tens of MB of JSON). */
+const KEEP_PARSED = 8;
 
 /**
  * Drafts live at `<workspace>/drafts/<docId>.json`. Both the Electron main process (manual
@@ -12,6 +14,8 @@ const LOCK_TIMEOUT_MS = 10_000;
  */
 export class DraftStore<Op = DraftOp> {
   readonly dir: string;
+  /** docId -> parsed draft and the file identity it was parsed from (inode:size:mtime). */
+  private readonly parsed = new Map<string, { stamp: string; draft: DraftFile<Op> }>();
 
   constructor(workspaceRoot: string) {
     this.dir = path.join(path.resolve(workspaceRoot), "drafts");
@@ -22,9 +26,35 @@ export class DraftStore<Op = DraftOp> {
     return path.join(this.dir, `${docId}.json`);
   }
 
+  /**
+   * The draft, re-parsed only when the file changed. Both processes write drafts by renaming a new
+   * file into place, so the inode, size and mtime identify a version. Treat the result as read-only:
+   * it is shared with later reads (update() works on its own fresh copy).
+   */
   async read(docId: string): Promise<DraftFile<Op> | null> {
+    const file = this.file(docId);
+    const st = await stat(file).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!st) {
+      this.parsed.delete(docId);
+      return null;
+    }
+    const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    const hit = this.parsed.get(docId);
+    if (hit?.stamp === stamp) return hit.draft;
+    const draft = await this.parse(file);
+    if (!draft) return null;
+    this.parsed.delete(docId);
+    this.parsed.set(docId, { stamp, draft });
+    while (this.parsed.size > KEEP_PARSED) this.parsed.delete(this.parsed.keys().next().value!);
+    return draft;
+  }
+
+  private async parse(file: string): Promise<DraftFile<Op> | null> {
     try {
-      return JSON.parse(await readFile(this.file(docId), "utf8")) as DraftFile<Op>;
+      return JSON.parse(await readFile(file, "utf8")) as DraftFile<Op>;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
@@ -34,7 +64,8 @@ export class DraftStore<Op = DraftOp> {
   /** Read-modify-write under the lock. An emptied draft (no entries, nothing to redo) is deleted. */
   async update<T>(docId: string, fn: (draft: DraftFile<Op>) => T | Promise<T>): Promise<T> {
     return this.withLock(docId, async () => {
-      const draft: DraftFile<Op> = (await this.read(docId)) ?? { baseDocId: docId, version: 0, entries: [], redo: [] };
+      // A fresh parse, not the shared cached object: fn mutates it.
+      const draft: DraftFile<Op> = (await this.parse(this.file(docId))) ?? { baseDocId: docId, version: 0, entries: [], redo: [] };
       const result = await fn(draft);
       draft.version++;
       const file = this.file(docId);

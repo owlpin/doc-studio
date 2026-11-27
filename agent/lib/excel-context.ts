@@ -36,11 +36,28 @@ export async function loadExcelDoc(docId: string): Promise<{ meta: DocMeta; path
   return { meta: m.meta, path: m.path, wb: m.current, draft: m };
 }
 
+/**
+ * Tables built from a sheet state, by header row. Draft states are copy-on-write (an edit makes new
+ * sheet objects and row arrays), so a sheet object with the same rows array and size has the same
+ * table; this spares re-slicing every row of a large sheet on each tool call. Tables are read-only.
+ */
+const tables = new WeakMap<SheetGrid, Map<number | undefined, { rows: Cell[][]; n: number; cols: number; t: ReturnType<typeof tableFromGrid> }>>();
+
+function cachedTable(grid: SheetGrid, headerRow?: number) {
+  let byHeader = tables.get(grid);
+  if (!byHeader) tables.set(grid, (byHeader = new Map()));
+  const hit = byHeader.get(headerRow);
+  if (hit && hit.rows === grid.rows && hit.n === grid.rows.length && hit.cols === grid.colCount) return hit.t;
+  const t = tableFromGrid(grid, headerRow);
+  byHeader.set(headerRow, { rows: grid.rows, n: grid.rows.length, cols: grid.colCount, t });
+  return t;
+}
+
 /** Load a sheet as a table. `headerRow` (1-based) overrides header detection. */
 export async function loadSheet(docId: string, sheet?: string, headerRow?: number): Promise<LoadedSheet> {
   const doc = await loadExcelDoc(docId);
   const grid = findSheet(doc.wb, sheet);
-  const t = tableFromGrid(grid, headerRow !== undefined ? headerRow - 1 : undefined);
+  const t = cachedTable(grid, headerRow !== undefined ? headerRow - 1 : undefined);
   return { ...doc, grid, table: { columns: t.columns, rows: t.rows }, headerRow: t.headerRow + 1 };
 }
 

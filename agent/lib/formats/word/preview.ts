@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import type { Block, Para, Run } from "./model";
 import { isInline } from "./model";
 import { openDocx } from "./read";
@@ -27,7 +28,15 @@ export function previewBlocks(blocks: Block[]): Block[] {
   );
 }
 
-/** Images referenced by the blocks, as data URLs (formats a browser can't show, like EMF, are left out). */
+/** Encoded images per .docx (path -> file identity and image -> data URL), most recently used last. */
+const imageCache = new Map<string, { stamp: string; images: Map<string, { url: string; bytes: number } | null> }>();
+const KEEP_FILES = 4;
+
+/**
+ * Images referenced by the blocks, as data URLs (formats a browser can't show, like EMF, are left
+ * out). Encoded images are cached per file version, so refreshing a preview doesn't unzip the
+ * document and base64 its images again.
+ */
 export async function previewImages(filePath: string, blocks: Block[]): Promise<Record<string, string>> {
   const paths = new Set<string>();
   const visit = (p: Para) => {
@@ -38,17 +47,35 @@ export async function previewImages(filePath: string, blocks: Block[]): Promise<
     else if (b.type === "table") for (const r of b.rows) for (const c of r.cells) c.paras.forEach(visit);
   }
   if (!paths.size) return {};
-  const { zip } = await openDocx(filePath);
+  const st = await stat(filePath);
+  const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+  let entry = imageCache.get(filePath);
+  if (!entry || entry.stamp !== stamp) entry = { stamp, images: new Map() };
+  imageCache.delete(filePath);
+  imageCache.set(filePath, entry);
+  while (imageCache.size > KEEP_FILES) imageCache.delete(imageCache.keys().next().value!);
+
+  const missing = [...paths].filter((p) => !entry.images.has(p));
+  if (missing.length) {
+    const { zip } = await openDocx(filePath);
+    for (const p of missing) {
+      const mime = MIME[p.split(".").pop()?.toLowerCase() ?? ""];
+      const f = zip.file(p);
+      if (!mime || !f) {
+        entry.images.set(p, null);
+        continue;
+      }
+      const buf = await f.async("nodebuffer");
+      entry.images.set(p, buf.length > MAX_IMAGE ? null : { url: `data:${mime};base64,${buf.toString("base64")}`, bytes: buf.length });
+    }
+  }
   const out: Record<string, string> = {};
   let total = 0;
   for (const p of paths) {
-    const mime = MIME[p.split(".").pop()?.toLowerCase() ?? ""];
-    const f = zip.file(p);
-    if (!mime || !f) continue;
-    const buf = await f.async("nodebuffer");
-    if (buf.length > MAX_IMAGE || total + buf.length > MAX_TOTAL) continue;
-    total += buf.length;
-    out[p] = `data:${mime};base64,${buf.toString("base64")}`;
+    const img = entry.images.get(p);
+    if (!img || total + img.bytes > MAX_TOTAL) continue;
+    total += img.bytes;
+    out[p] = img.url;
   }
   return out;
 }

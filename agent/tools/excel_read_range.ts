@@ -6,6 +6,9 @@ import type { CellStyle, ConditionalFormat, DataValidation } from "../lib/drafts
 import { findSheet } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 
+/** Columns per read: a whole wide sheet (100+ columns × 500 rows) would flood the model's context. */
+const MAX_COLS = 50;
+
 export default defineTool({
   label: { start: () => "读取单元格" },
   description:
@@ -28,7 +31,8 @@ export default defineTool({
     const full = parseRange(range ?? "A1", grid.rowCount, grid.colCount);
     if (!range) Object.assign(full, { r1: grid.rowCount - 1, c1: grid.colCount - 1 });
     const r1 = Math.min(full.r1, grid.rowCount - 1, full.r0 + maxRows - 1);
-    const c1 = Math.min(full.c1, grid.colCount - 1);
+    const c1 = Math.min(full.c1, grid.colCount - 1, full.c0 + MAX_COLS - 1);
+    const colsTruncated = Math.min(full.c1, grid.colCount - 1) > c1;
     const rows = [];
     const formulas: string[] = [];
     const styles: string[] = [];
@@ -50,6 +54,8 @@ export default defineTool({
       columns: Array.from({ length: Math.max(0, c1 - full.c0 + 1) }, (_, i) => colLetter(full.c0 + i)),
       rows,
       truncated: full.r1 > r1 && r1 < grid.rowCount - 1,
+      /** First column left out (letter) when the range was wider than MAX_COLS. */
+      nextCol: colsTruncated ? colLetter(c1 + 1) : null,
       formulas,
       /** Formatting set in the draft (the file's own styles aren't read). */
       styles,
@@ -64,7 +70,8 @@ export default defineTool({
     return {
       type: "text",
       value:
-        `「${out.sheet}」${out.range}${out.truncated ? "（已截断，可缩小范围继续读取）" : ""}\n${toMarkdownTable(cols, rows)}` +
+        `「${out.sheet}」${out.range}${out.truncated ? "（已截断，可缩小范围继续读取）" : ""}` +
+        `${out.nextCol ? `（列过多，只读了前 ${out.columns.length} 列，从 ${out.nextCol} 列继续读取）` : ""}\n${toMarkdownTable(cols, rows)}` +
         (out.formulas.length ? `\n公式：\n${out.formulas.join("\n")}` : "") +
         (out.styles.length ? `\n草稿中设置的格式：\n${out.styles.join("\n")}` : "") +
         (out.conditional.length ? `\n草稿中添加的条件格式：\n${out.conditional.join("\n")}` : "") +
