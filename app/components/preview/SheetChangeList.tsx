@@ -30,7 +30,9 @@ export default function SheetChangeList({
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!focus) return;
-    const el = [...(box.current?.querySelectorAll<HTMLElement>("[data-y]") ?? [])].find((e) => Number(e.dataset.y) >= focus[0]);
+    const all = [...(box.current?.querySelectorAll<HTMLElement>("[data-y]") ?? [])];
+    // The entry inside the change's rows, else the first one after them.
+    const el = all.find((e) => Number(e.dataset.y) >= focus[0] && Number(e.dataset.y) <= focus[1]) ?? all.find((e) => Number(e.dataset.y) >= focus[0]);
     el?.scrollIntoView({ block: "start", behavior: "smooth" });
   }, [focus]);
 

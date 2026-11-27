@@ -22,6 +22,7 @@ export function CompareSheetTabs({ sheets, active, onSelect }: { sheets: ExcelCo
           {t.name}
           {t.left === null && <span className="rounded bg-green-500/15 px-1 text-[10px] text-green-700 dark:text-green-400">新增</span>}
           {t.right === null && <span className="rounded bg-red-500/15 px-1 text-[10px] text-red-700 dark:text-red-400">删除</span>}
+          {t.hidden && <span className="rounded bg-muted px-1 text-[10px]">已隐藏</span>}
           {t.left && t.right && t.left !== t.right && <span className="rounded bg-sky-500/15 px-1 text-[10px] text-sky-700 dark:text-sky-400">改名</span>}
         </button>
       ))}

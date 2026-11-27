@@ -1,5 +1,5 @@
 import { AlertCircle, Loader2 } from "lucide-react";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { bridge, type CompareSpec, type DocCompare, type ExcelCompare, type WordCompare } from "@/lib/bridge";
 import { CompareSheetTabs } from "./CompareSheetTabs";
@@ -129,6 +129,16 @@ export default function CompareView({
     return () => window.removeEventListener("keydown", onKey);
   }, [next, prev]);
 
+  // A stable tuple: the list scrolls to it whenever it changes, so it must change only on a jump.
+  const focusedHunk = focus && data?.kind === "excel" ? data.align.hunks[focus[0]] : undefined;
+  const f0 = focusedHunk?.[0];
+  const f1 = focusedHunk?.[1];
+  const fseq = focus?.[1];
+  const listFocus = useMemo<[number, number, number] | null>(
+    () => (f0 !== undefined && f1 !== undefined && fseq !== undefined ? [f0, f1, fseq] : null),
+    [f0, f1, fseq],
+  );
+
   if (error)
     return (
       <div className="m-4 flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
@@ -143,12 +153,19 @@ export default function CompareView({
     );
 
   const list = data.kind === "excel" && view === "list";
-  const hunk = focus && data.kind === "excel" ? data.align.hunks[focus[0]] : undefined;
   const body = (
     <div className={cn("flex min-h-0 flex-1 flex-col", maximized && "fixed inset-x-0 top-11 bottom-0 z-40 bg-background shadow-2xl")}>
       <DiffToolbar
         stats={data.kind === "word" ? wordStats(data) : sheetStats(data)}
-        note={data.kind === "excel" && data.align.approximate ? "数据量大，按行号对齐" : loading ? "更新中…" : undefined}
+        note={
+          data.kind === "excel" && data.align.approximate
+            ? "数据量大，按行号对齐"
+            : data.kind === "word" && data.approximate
+              ? "文档较长，按近似方式对齐"
+              : loading
+                ? "更新中…"
+                : undefined
+        }
         index={index}
         total={hunks.length}
         onPrev={prev}
@@ -186,7 +203,7 @@ export default function CompareView({
           <>
             <SheetChangeList
               changes={data.changes}
-              focus={hunk && focus ? [hunk[0], hunk[1], focus[1]] : null}
+              focus={listFocus}
               onPick={(y, x) => {
                 setView("split");
                 setJump((j) => ({ y, x, n: (j?.n ?? 0) + 1 }));

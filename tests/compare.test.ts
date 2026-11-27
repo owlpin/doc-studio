@@ -273,3 +273,83 @@ describe("review fixes", async () => {
     expect(opened.left?.rows[0]?.[0]).toBe("这是说明页");
   });
 });
+
+describe("review fixes, round 2", async () => {
+  const path = await import("node:path");
+  const { makeSalesXlsx, tmpDir } = await import("./helpers");
+  const { DocumentStore } = await import("../agent/lib/document-store");
+  const { DraftService } = await import("../agent/lib/drafts/service");
+  const { WordDraftService } = await import("../agent/lib/drafts/word-service");
+  const { CompareService, listChanges } = await import("../agent/lib/compare/service");
+  const { readWorkbook } = await import("../agent/lib/formats/excel/read");
+  const { visibleKey } = await import("../agent/lib/compare/word-align");
+  const ExcelJS = (await import("exceljs")).default;
+  const dir = await tmpDir();
+  const store = new DocumentStore(path.join(dir, "ws"));
+  const sheets = new DraftService(store, (p) => readWorkbook(p));
+  const compare = new CompareService(sheets, new WordDraftService(store));
+
+  it("long versions with insertions still align (anchored on unique paragraphs)", () => {
+    const n = 3_000;
+    const before = Array.from({ length: n }, (_, i) => para(`b${i}`, `第 ${i} 段的内容`));
+    const after = [
+      before[0]!,
+      para("x", "第 1 段的内容（改）"),
+      ...Array.from({ length: 5 }, (_, k) => para(`n${k}`, `新增段落 ${k}`)),
+      ...before.slice(2, n - 2),
+      para("y", `第 ${n - 2} 段的内容（改）`),
+      before[n - 1]!,
+    ];
+    const a = alignBlocks(before, after);
+    expect(a.approximate).toBe(true);
+    expect(a.stats).toMatchObject({ rewritten: 2, inserted: 5, deleted: 0 });
+  });
+
+  it("ignores raw XML noise between versions (run splits, proofing marks, rPr)", () => {
+    const p1 = cellPara("本季度收入增长", "b1") as import("../agent/lib/formats/word/model").Para;
+    const p2 = { ...p1, id: "b9", pPr: "<w:pPr><w:rPr/></w:pPr>", runs: [{ t: "本季度", m: {}, rPr: "<w:rPr><w:lang/></w:rPr>" }, { marker: "<w:proofErr/>" }, { t: "收入增长", m: {} }] };
+    expect(visibleKey(p2)).toBe(visibleKey(p1));
+    const bold = { ...p1, runs: [{ t: "本季度收入增长", m: { bold: true } }] };
+    expect(visibleKey(bold)).not.toBe(visibleKey(p1));
+  });
+
+  it("change list: in row order, and a one-sided sheet listed by rows only", () => {
+    const before = sheet([[1, 2], [3, 4], [5, 6]]);
+    const after = sheet([[1, 2, null], [9, 4, null], [5, 6, "新"]]);
+    const c = listChanges(alignSheets(before, after), before, after);
+    expect(c.entries.map((e) => [e.kind, e.y])).toEqual([["cells", 1], ["addedCol", 2]]);
+    const s = sheet([["a", "b"], ["c", "d"]]);
+    const one = listChanges(alignOneSided(s, "right"), undefined, s);
+    expect(one.entries.map((e) => e.kind)).toEqual(["added", "added"]);
+  });
+
+  it("a renamed sheet keeps its tab id in a draft comparison", async () => {
+    const src = path.join(dir, "改名.xlsx");
+    await makeSalesXlsx(src);
+    const doc = await store.importFile(src);
+    await sheets.addEntry(doc.id, { author: "user", label: "改", ops: [{ kind: "setCells", sheet: "销售", cells: [{ r: 2, c: 1, v: "x" }] }] });
+    const before = await compare.excel({ kind: "draft", docId: doc.id }, "o:销售");
+    await sheets.addEntry(doc.id, { author: "user", label: "改名", ops: [{ kind: "renameSheet", sheet: "销售", name: "销售2024" }] });
+    const after = await compare.excel({ kind: "draft", docId: doc.id }, before.sheetId);
+    expect(after.sheetId).toBe(before.sheetId);
+    expect(after.sheet).toBe("销售2024");
+  });
+
+  it("a sheet only hidden in the newer version isn't shown as removed", async () => {
+    const make = async (file: string, hide: boolean) => {
+      const wb = new ExcelJS.Workbook();
+      wb.addWorksheet("数据").addRow(["a", 1]);
+      const backup = wb.addWorksheet("备份");
+      backup.addRow(["b", 2]);
+      if (hide) backup.state = "hidden";
+      await wb.xlsx.writeFile(file);
+      return (await store.importFile(file)).id;
+    };
+    const v1 = await make(path.join(dir, "v1.xlsx"), false);
+    const v2 = await make(path.join(dir, "v2.xlsx"), true);
+    const c = await compare.excel({ kind: "versions", leftId: v1, rightId: v2 });
+    const tab = c.sheets.find((t) => t.name === "备份")!;
+    expect(tab).toMatchObject({ left: "备份", right: "备份", hidden: true });
+    expect(c.sheets.filter((t) => t.right === null)).toHaveLength(0);
+  });
+});

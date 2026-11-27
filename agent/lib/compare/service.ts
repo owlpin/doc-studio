@@ -41,7 +41,14 @@ export type SheetChanges = {
 };
 
 /** `id` is unique even when a removed sheet and an added one share a name. */
-export type CompareSheetTab = { id: string; name: string; left: string | null; right: string | null };
+export type CompareSheetTab = {
+  id: string;
+  name: string;
+  left: string | null;
+  right: string | null;
+  /** Hidden on the right (it was visible on the left). */
+  hidden?: boolean;
+};
 
 export type ExcelCompare = {
   kind: "excel";
@@ -140,10 +147,13 @@ export class CompareService {
     const tabs: CompareSheetTab[] = [];
     const leftUsed = new Set<string>();
     for (const s of after.sheets) {
-      if (s.hidden) continue;
       const from = spec.kind === "draft" ? (s.sheetOrigin === null ? undefined : before.sheets.find((b) => b.name === s.sheetOrigin)) : before.sheets.find((b) => b.name === s.name);
       if (from) leftUsed.add(from.name);
-      tabs.push({ id: `r:${s.name}`, name: s.name, left: from?.name ?? null, right: s.name });
+      // A sheet hidden on both sides isn't shown; one just hidden is (it wasn't removed).
+      if (s.hidden && (!from || from.hidden)) continue;
+      // Draft tabs are keyed by where the sheet came from, so a rename keeps the user on it.
+      const id = spec.kind === "draft" ? (from ? `o:${from.name}` : `n:${s.name}`) : `r:${s.name}`;
+      tabs.push({ id, name: s.name, left: from?.name ?? null, right: s.name, ...(s.hidden ? { hidden: true } : {}) });
     }
     before.sheets.forEach((b, i) => {
       if (b.hidden || leftUsed.has(b.name)) return;
@@ -218,10 +228,11 @@ export function listChanges(
     else byRow.set(y, [[y, x]]);
   }
   const entries: SheetChangeEntry[] = [];
-  // Columns added or removed come first: they span every row.
+  // A sheet on one side only: every column is one-sided too, so its rows say it all.
+  const oneSided = align.leftCols.every((l) => l < 0) || align.rightCols.every((r) => r < 0);
   align.leftCols.forEach((l, x) => {
     const r = align.rightCols[x]!;
-    if (l >= 0 && r >= 0) return;
+    if (oneSided || (l >= 0 && r >= 0)) return;
     const added = l < 0;
     const s = added ? rs : ls;
     const col = added ? r : l;
@@ -291,5 +302,7 @@ export function listChanges(
     entries.push({ kind: added ? "added" : "removed", y, row, cells: listed });
     cells += listed.length;
   }
+  // In display-row order (a column at the row where its values start), as navigation expects.
+  entries.sort((p, q) => p.y - q.y);
   return { entries, colNames, truncated };
 }
