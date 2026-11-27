@@ -23,7 +23,25 @@ export type SheetWindow = {
   styles: [number, number, import("../drafts/ops").CellStyle][];
 };
 
-export type CompareSheetTab = { name: string; left: string | null; right: string | null };
+type CellValue = string | number | boolean | null;
+
+/** One display row in the change list: cells changed in place, or a whole row added / removed. */
+export type SheetChangeEntry =
+  | { kind: "cells"; y: number; leftRow: number; rightRow: number; cells: { x: number; leftCol: number; rightCol: number; old: CellValue; new: CellValue; oldF?: string; newF?: string }[] }
+  | { kind: "added" | "removed"; y: number; row: number; cells: { x: number; col: number; v: CellValue; f?: string }[] }
+  /** A column on one side only, with its non-empty values (y: first such row; capped, `more` = values left out). */
+  | { kind: "addedCol" | "removedCol"; y: number; x: number; col: number; cells: { y: number; row: number; v: CellValue; f?: string }[]; more: number };
+
+export type SheetChanges = {
+  entries: SheetChangeEntry[];
+  /** Header text per display column (from the first row), for labelling cells. */
+  colNames: (string | null)[];
+  /** More changes than listed. */
+  truncated: boolean;
+};
+
+/** `id` is unique even when a removed sheet and an added one share a name. */
+export type CompareSheetTab = { id: string; name: string; left: string | null; right: string | null };
 
 export type ExcelCompare = {
   kind: "excel";
@@ -31,7 +49,11 @@ export type ExcelCompare = {
   sheets: CompareSheetTab[];
   /** Display name of the compared sheet (its name on the right, or on the left if it was removed). */
   sheet: string;
+  /** Tab id of the compared sheet. */
+  sheetId: string;
   align: SheetAlign;
+  /** The same changes as a list (capped), with both values, for the narrow "清单" view. */
+  changes: SheetChanges;
   left: SheetWindow | null;
   right: SheetWindow | null;
   /** Content version of each side's sheet; rows fetched under another rev are stale. */
@@ -39,6 +61,10 @@ export type ExcelCompare = {
 };
 
 const WINDOW = 500;
+/** Change list caps: rows listed, and cells across them; values listed per added/removed column. */
+const MAX_ENTRIES = 1_000;
+const MAX_COL_VALUES = 200;
+const MAX_LISTED_CELLS = 5_000;
 const MAX_ROWS_PER_FETCH = 20_000;
 
 const stateIds = new WeakMap<object, number>();
@@ -117,18 +143,19 @@ export class CompareService {
       if (s.hidden) continue;
       const from = spec.kind === "draft" ? (s.sheetOrigin === null ? undefined : before.sheets.find((b) => b.name === s.sheetOrigin)) : before.sheets.find((b) => b.name === s.name);
       if (from) leftUsed.add(from.name);
-      tabs.push({ name: s.name, left: from?.name ?? null, right: s.name });
+      tabs.push({ id: `r:${s.name}`, name: s.name, left: from?.name ?? null, right: s.name });
     }
     before.sheets.forEach((b, i) => {
       if (b.hidden || leftUsed.has(b.name)) return;
       // Put a removed sheet after the sheet that preceded it on the left.
       const prev = before.sheets.slice(0, i).reverse().find((x) => leftUsed.has(x.name));
       const at = prev ? tabs.findIndex((t) => t.left === prev.name) + 1 : 0;
-      tabs.splice(at, 0, { name: b.name, left: b.name, right: null });
+      tabs.splice(at, 0, { id: `l:${b.name}`, name: b.name, left: b.name, right: null });
       leftUsed.add(b.name);
     });
     if (!tabs.length) throw new Error("工作簿中没有可比较的工作表。");
-    const chosen = tabs.find((t) => t.name === sheet) ?? tabs[0]!;
+    // `sheet` is a tab id (or, failing that, a display name).
+    const chosen = tabs.find((t) => t.id === sheet) ?? tabs.find((t) => t.name === sheet) ?? tabs[0]!;
     const ls = chosen.left === null ? undefined : before.sheets.find((s) => s.name === chosen.left);
     const rs = chosen.right === null ? undefined : after.sheets.find((s) => s.name === chosen.right);
 
@@ -138,7 +165,9 @@ export class CompareService {
       sides,
       sheets: tabs,
       sheet: chosen.name,
+      sheetId: chosen.id,
       align,
+      changes: listChanges(align, ls, rs),
       left: ls ? this.window(ls, 0, WINDOW) : null,
       right: rs ? this.window(rs, 0, WINDOW) : null,
       rev: { left: ls ? String(idOf(ls)) : "", right: rs ? String(idOf(rs)) : "" },
@@ -169,4 +198,98 @@ export class CompareService {
     const end = Math.min(s.rows.length, Math.max(start, Math.floor(to)), start + MAX_ROWS_PER_FETCH);
     return { sheet: s.name, from: start, rowCount: s.rows.length, rev: String(idOf(s)), ...this.sheets.slice(s, start, end) };
   }
+}
+
+/** The alignment's changes as a list ordered by display row, with values from both sides. */
+export function listChanges(
+  align: SheetAlign,
+  ls: Pick<SheetState, "rows" | "formulas"> | undefined,
+  rs: Pick<SheetState, "rows" | "formulas"> | undefined,
+): SheetChanges {
+  const colNames = align.leftCols.map((l, x) => {
+    const r = align.rightCols[x]!;
+    const v = (r >= 0 ? rs?.rows[0]?.[r] : undefined) ?? (l >= 0 ? ls?.rows[0]?.[l] : undefined);
+    return typeof v === "string" && v.trim() ? v.trim() : null;
+  });
+  const byRow = new Map<number, [number, number][]>();
+  for (const [y, x] of align.changed) {
+    const list = byRow.get(y);
+    if (list) list.push([y, x]);
+    else byRow.set(y, [[y, x]]);
+  }
+  const entries: SheetChangeEntry[] = [];
+  // Columns added or removed come first: they span every row.
+  align.leftCols.forEach((l, x) => {
+    const r = align.rightCols[x]!;
+    if (l >= 0 && r >= 0) return;
+    const added = l < 0;
+    const s = added ? rs : ls;
+    const col = added ? r : l;
+    const rows = added ? align.rightRows : align.leftRows;
+    const list: { y: number; row: number; v: CellValue; f?: string }[] = [];
+    let more = 0;
+    rows.forEach((row, y) => {
+      if (row < 0) return;
+      const v: CellValue = s?.rows[row]?.[col] ?? null;
+      const f = s?.formulas[row]?.[col];
+      if ((v === null || v === "") && !f) return;
+      if (list.length >= MAX_COL_VALUES) return void more++;
+      list.push(f ? { y, row, v, f } : { y, row, v });
+    });
+    if (list.length) entries.push({ kind: added ? "addedCol" : "removedCol", y: list[0]!.y, x, col, cells: list, more });
+  });
+  let cells = 0;
+  let truncated = align.changed.length < align.changedCount;
+  for (let y = 0; y < align.leftRows.length; y++) {
+    if (entries.length >= MAX_ENTRIES || cells >= MAX_LISTED_CELLS) {
+      truncated = true;
+      break;
+    }
+    const lr = align.leftRows[y]!;
+    const rr = align.rightRows[y]!;
+    if (lr >= 0 && rr >= 0) {
+      const changed = byRow.get(y);
+      if (!changed) continue;
+      entries.push({
+        kind: "cells",
+        y,
+        leftRow: lr,
+        rightRow: rr,
+        cells: changed.map(([, x]) => {
+          const lc = align.leftCols[x]!;
+          const rc = align.rightCols[x]!;
+          const oldF = ls!.formulas[lr]?.[lc];
+          const newF = rs!.formulas[rr]?.[rc];
+          return {
+            x,
+            leftCol: lc,
+            rightCol: rc,
+            old: ls!.rows[lr]![lc] ?? null,
+            new: rs!.rows[rr]![rc] ?? null,
+            ...(oldF ? { oldF } : {}),
+            ...(newF ? { newF } : {}),
+          };
+        }),
+      });
+      cells += changed.length;
+      continue;
+    }
+    const added = lr < 0;
+    const s = added ? rs : ls;
+    const row = added ? rr : lr;
+    const cols = added ? align.rightCols : align.leftCols;
+    const values = s?.rows[row] ?? [];
+    const listed: { x: number; col: number; v: CellValue; f?: string }[] = [];
+    cols.forEach((c, x) => {
+      if (c < 0) return;
+      const v: CellValue = values[c] ?? null;
+      const f = s?.formulas[row]?.[c];
+      if ((v !== null && v !== "") || f) listed.push(f ? { x, col: c, v, f } : { x, col: c, v });
+    });
+    // Blank rows coming or going aren't changes (as in the alignment's stats).
+    if (!listed.length) continue;
+    entries.push({ kind: added ? "added" : "removed", y, row, cells: listed });
+    cells += listed.length;
+  }
+  return { entries, colNames, truncated };
 }

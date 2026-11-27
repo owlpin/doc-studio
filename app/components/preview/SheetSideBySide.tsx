@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridge, type ExcelCompare } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
 import { cn } from "@/lib/utils";
+import { CompareSheetTabs } from "./CompareSheetTabs";
 import { colLetter } from "./rangeLabel";
 import { CHUNK, darkTheme, formatValue, lightTheme, showOld, useRowStore } from "./sheetShared";
 
@@ -30,13 +31,20 @@ export default function SheetSideBySide({
   data,
   labels,
   focus,
+  jump,
+  onJumped,
   onSheet,
 }: {
   data: ExcelCompare;
   labels: [string, string];
   /** The change to bring into view: [hunk index, request sequence]. */
   focus: [number, number] | null;
-  onSheet: (name: string) => void;
+  /** A cell to show and select (display coordinates; from the change list). */
+  jump?: { y: number; x?: number; n: number } | null;
+  /** The jump was applied (so it isn't replayed when the grid mounts again). */
+  onJumped?: () => void;
+  /** Switch sheet by tab id. */
+  onSheet: (id: string) => void;
 }) {
   const dark = useIsDark();
   const pal = colors(dark);
@@ -57,7 +65,7 @@ export default function SheetSideBySide({
   }, [displayCols, data.left?.rowCount, data.right?.rowCount, widths]);
 
   const [selection, setSelection] = useState<GridSelection>({ columns: CompactSelection.empty(), rows: CompactSelection.empty() });
-  useEffect(() => setSelection({ columns: CompactSelection.empty(), rows: CompactSelection.empty() }), [data.sheet]);
+  useEffect(() => setSelection({ columns: CompactSelection.empty(), rows: CompactSelection.empty() }), [data.sheetId]);
 
   const boxes = { left: useRef<HTMLDivElement>(null), right: useRef<HTMLDivElement>(null) };
   const scroller = (side: Side) => boxes[side].current?.querySelector<HTMLElement>(".dvn-scroller") ?? null;
@@ -111,7 +119,7 @@ export default function SheetSideBySide({
     };
     // re-attach when a grid is replaced (sheet switch, one side appearing)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [data.sheet, Boolean(data.left), Boolean(data.right)]);
+  }, [data.sheetId, Boolean(data.left), Boolean(data.right)]);
 
   const hunk = focus ? align.hunks[focus[0]] : undefined;
   useEffect(() => {
@@ -121,6 +129,32 @@ export default function SheetSideBySide({
     // focus[1] re-runs this for a repeated jump to the same change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hunk, focus?.[1]]);
+
+  useEffect(() => {
+    if (!jump) return;
+    let raf = 0;
+    const go = () => {
+      const el = scroller("right") ?? scroller("left");
+      if (!el) return void (raf = requestAnimationFrame(go));
+      el.scrollTo({ top: Math.max(0, jump.y * ROW_H - el.clientHeight / 3) });
+      if (jump.x !== undefined) {
+        const col = jump.x + 1;
+        const width = (i: number) => ("width" in columns[i]! ? (columns[i] as { width: number }).width : 120);
+        let left = 0;
+        for (let i = 1; i < col; i++) left += width(i);
+        el.scrollLeft = Math.max(0, left - el.clientWidth / 3);
+        setSelection({
+          columns: CompactSelection.empty(),
+          rows: CompactSelection.empty(),
+          current: { cell: [col, jump.y], range: { x: col, y: jump.y, width: 1, height: 1 }, rangeStack: [] },
+        });
+      }
+      onJumped?.();
+    };
+    go();
+    return () => cancelAnimationFrame(raf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump?.n]);
 
   const left = useSide(data, "left");
   const right = useSide(data, "right");
@@ -241,7 +275,7 @@ export default function SheetSideBySide({
         </div>
         <div ref={boxes[side]} className="relative min-h-0 flex-1">
           <DataEditor
-            key={`${data.sheet}:${side}`}
+            key={`${data.sheetId}:${side}`}
             columns={sideColumns[side]}
             rows={displayRows}
             getCellContent={side === "left" ? getLeft : getRight}
@@ -282,25 +316,7 @@ export default function SheetSideBySide({
           <span>只读对比 · 左为原始，右为修改后</span>
         )}
       </div>
-      <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-t bg-muted/30 px-2 py-1">
-        {data.sheets.map((t) => (
-          <button
-            key={t.name}
-            type="button"
-            onClick={() => onSheet(t.name)}
-            className={cn(
-              "flex shrink-0 items-center gap-1 rounded px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent",
-              t.name === data.sheet && "bg-background font-medium text-foreground shadow-xs",
-            )}
-            title={t.left && t.right && t.left !== t.right ? `原名「${t.left}」` : undefined}
-          >
-            {t.name}
-            {t.left === null && <span className="rounded bg-green-500/15 px-1 text-[10px] text-green-700 dark:text-green-400">新增</span>}
-            {t.right === null && <span className="rounded bg-red-500/15 px-1 text-[10px] text-red-700 dark:text-red-400">删除</span>}
-            {t.left && t.right && t.left !== t.right && <span className="rounded bg-sky-500/15 px-1 text-[10px] text-sky-700 dark:text-sky-400">改名</span>}
-          </button>
-        ))}
-      </div>
+      <CompareSheetTabs sheets={data.sheets} active={data.sheetId} onSelect={onSheet} />
     </div>
   );
 }

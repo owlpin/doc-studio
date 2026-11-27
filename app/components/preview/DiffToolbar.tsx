@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Rows3, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Maximize2, Minimize2, Rows3, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { bridge } from "@/lib/bridge";
@@ -16,6 +16,9 @@ export function DiffToolbar({
   onNext,
   onInline,
   onClose,
+  extra,
+  maximized,
+  onToggleMax,
 }: {
   stats: string[];
   /** Current change (0-based), -1 before the first jump. */
@@ -29,6 +32,10 @@ export function DiffToolbar({
   onInline?: () => void;
   /** Leave the comparison (versions). */
   onClose?: () => void;
+  /** Controls shown before the navigation (e.g. a view switch). */
+  extra?: React.ReactNode;
+  maximized?: boolean;
+  onToggleMax?: () => void;
 }) {
   return (
     <div className="flex h-9 shrink-0 items-center gap-2 border-b bg-muted/30 px-3 text-xs">
@@ -36,6 +43,7 @@ export function DiffToolbar({
         {stats.length ? stats.join("，") : "两边内容相同"}
         {note && <span className="ml-2 text-amber-700 dark:text-amber-400">{note}</span>}
       </span>
+      {extra}
       <span className="shrink-0 tabular-nums text-muted-foreground">{total ? `${index < 0 ? "–" : index + 1} / ${total}` : "0 处"}</span>
       <Tip label={`上一处改动（${ALT}↑）`}>
         <Button variant="ghost" size="icon-xs" disabled={!total} onClick={onPrev} aria-label="上一处改动">
@@ -47,6 +55,13 @@ export function DiffToolbar({
           <ChevronDown />
         </Button>
       </Tip>
+      {onToggleMax && (
+        <Tip label={maximized ? "还原（Esc）" : "放大对比，占满窗口"}>
+          <Button variant="ghost" size="icon-xs" onClick={onToggleMax} aria-label={maximized ? "还原" : "放大对比"}>
+            {maximized ? <Minimize2 /> : <Maximize2 />}
+          </Button>
+        </Tip>
+      )}
       {onInline && (
         <Tip label="切换为内联视图">
           <Button variant="ghost" size="xs" onClick={onInline}>

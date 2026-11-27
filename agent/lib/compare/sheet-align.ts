@@ -1,6 +1,6 @@
 /** Side-by-side alignment of two sheets: display rows/columns, each mapped to a row/column on either side (or none). */
 import type { Cell } from "../formats/excel/read";
-import { diffSeq } from "../formats/word/diff";
+import { diffSeq, diffTooLarge } from "../formats/word/diff";
 import type { SheetState } from "../drafts/engine";
 import { pairUp } from "./pair";
 
@@ -25,8 +25,6 @@ export type SheetAlign = {
 };
 
 const MAX_CHANGED = 50_000;
-/** Above this many row pairs the content alignment falls back to row numbers. */
-const MAX_CELLS = 4_000_000;
 const MIN_SIMILARITY = 0.5;
 
 /** A one-sided sheet (added or removed): every row and column on one side only. */
@@ -66,7 +64,8 @@ export function alignByContent(before: AlignInput, after: AlignInput): SheetAlig
 
   const leftRows: number[] = [];
   const rightRows: number[] = [];
-  const approximate = middleSize(keyL, keyR) > MAX_CELLS;
+  // Too large to align by content (diffSeq would replace the whole middle): match rows by number.
+  const approximate = diffTooLarge(keyL, keyR);
   if (approximate) {
     for (let i = 0; i < Math.max(keyL.length, keyR.length); i++) {
       leftRows.push(i < keyL.length ? i : -1);
@@ -100,15 +99,6 @@ export function alignByContent(before: AlignInput, after: AlignInput): SheetAlig
     flush();
   }
   return finish(leftRows, rightRows, leftCols, rightCols, before, after, approximate);
-}
-
-/** Rows left to align once the common prefix and suffix are set aside, as diffSeq sees them. */
-function middleSize(a: string[], b: string[]): number {
-  let pre = 0;
-  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
-  let suf = 0;
-  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
-  return (a.length - pre - suf) * (b.length - pre - suf);
 }
 
 const isText = (v: Cell) => typeof v === "string" && v.trim() !== "";
@@ -179,7 +169,10 @@ export function mergeByOrigin(origin: (number | null)[], beforeCount: number): [
     }
     // Right after the item holding the previous surviving origin (so a removal shows before an insertion there).
     const at = lo > 0 ? posOf.get(kept[lo - 1]!)! + 1 : 0;
-    before.set(at, [...(before.get(at) ?? []), k]);
+    // Append in place: a block of removed rows shares one position (copying would be quadratic).
+    let list = before.get(at);
+    if (!list) before.set(at, (list = []));
+    list.push(k);
   }
   const left: number[] = [];
   const right: number[] = [];
@@ -220,7 +213,8 @@ function finish(
     if (l < 0 || r < 0) {
       // Blank rows coming or going aren't worth counting or stopping at.
       const row = l < 0 ? after?.rows[r] : before?.rows[l];
-      if (blank(row)) continue;
+      const formulas = l < 0 ? after?.formulas[r] : before?.formulas[l];
+      if (blank(row) && !(formulas && Object.keys(formulas).length)) continue;
       stats[l < 0 ? "addedRows" : "removedRows"]++;
       rowChanged[y] = 1;
       continue;
@@ -232,7 +226,12 @@ function finish(
     for (let x = 0; x < leftCols.length; x++) {
       const cl = leftCols[x]!;
       const cr = rightCols[x]!;
-      if (cl < 0 || cr < 0) continue;
+      if (cl < 0 || cr < 0) {
+        // A column on one side only: rows with content there are changes to stop at (not counted as cells).
+        const v = cl < 0 ? b[cr] : a[cl];
+        if ((v !== null && v !== undefined && v !== "") || (cl < 0 ? fb?.[cr] : fa?.[cl])) rowChanged[y] = 1;
+        continue;
+      }
       // A formula whose text shifted but whose value is the same is not a change (as in diffSheet).
       if ((a[cl] ?? null) !== (b[cr] ?? null) || Boolean(fa?.[cl]) !== Boolean(fb?.[cr])) {
         if (changed.length < MAX_CHANGED) changed.push([y, x]);

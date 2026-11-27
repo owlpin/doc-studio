@@ -1,6 +1,6 @@
 /** Side-by-side alignment of two Word block lists: one row per displayed pair, VSCode-diff style. */
 import { blockText, type Block } from "../formats/word/model";
-import { diffSeq, diffText } from "../formats/word/diff";
+import { diffSeq, diffText, diffTooLarge, type DiffStep } from "../formats/word/diff";
 import { pairUp } from "./pair";
 
 export type WordRow =
@@ -69,10 +69,9 @@ export function alignById(before: Block[], after: Block[]): WordAlign {
   const inA = new Set(a.map((x) => x.id));
   const inB = new Set(b.map((x) => x.id));
   const rows: WordRow[] = [];
-  for (const s of diffSeq(
-    a.map((x) => x.id),
-    b.map((x) => x.id),
-  )) {
+  const ida = a.map((x) => x.id);
+  const idb = b.map((x) => x.id);
+  for (const s of diffTooLarge(ida, idb) ? walkIds(ida, idb) : diffSeq(ida, idb)) {
     if (s.op === "eq") {
       const l = a[s.a]!;
       const r = b[s.b]!;
@@ -86,6 +85,26 @@ export function alignById(before: Block[], after: Block[]): WordAlign {
     }
   }
   return finish(rows);
+}
+
+/**
+ * Id alignment without the LCS, for documents too long to diff: ids are unique, so walk the new
+ * order and match each id with its old position (an id found behind the old cursor was moved).
+ */
+function walkIds(a: string[], b: string[]): DiffStep[] {
+  const posA = new Map(a.map((id, i) => [id, i]));
+  const out: DiffStep[] = [];
+  let i = 0;
+  b.forEach((id, j) => {
+    const k = posA.get(id);
+    if (k === undefined || k < i) return void out.push({ op: "ins", b: j });
+    // Old blocks skipped over: removed, or moved further down (they come back as insertions).
+    for (; i < k; i++) out.push({ op: "del", a: i });
+    out.push({ op: "eq", a: k, b: j });
+    i = k + 1;
+  });
+  for (; i < a.length; i++) out.push({ op: "del", a: i });
+  return out;
 }
 
 /** Different files (two saved versions): ids mean nothing across them, so align on content. */

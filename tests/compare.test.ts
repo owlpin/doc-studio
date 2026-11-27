@@ -71,7 +71,8 @@ describe("sheet alignment", () => {
     expect(a.leftCols).toEqual([0, 1, -1]);
     expect(a.changed).toEqual([[1, 1]]);
     expect(a.stats).toMatchObject({ changed: 1, removedRows: 1, addedCols: 1 });
-    expect(a.hunks).toEqual([[1, 2]]);
+    // The added column's header (row 0) and value (row 1) are changes too.
+    expect(a.hunks).toEqual([[0, 2]]);
   });
 
   it("by content: columns matched by header, rows by content", () => {
@@ -152,5 +153,123 @@ describe("CompareService", async () => {
     const versions = await compare.excel({ kind: "versions", leftId: doc.id, rightId: meta.id }, "销售");
     expect(versions.align.stats).toMatchObject({ changed: 1, removedRows: 1, addedRows: 0 });
     expect(versions.sheets.map((t) => t.name)).toEqual(["销售", "说明"]);
+  });
+});
+
+describe("listChanges", async () => {
+  const { listChanges } = await import("../agent/lib/compare/service");
+  it("groups changed cells by row and lists removed rows with their values", () => {
+    const before = sheet([
+      ["名称", "数量"],
+      ["A", 1],
+      ["B", 2],
+      ["C", 3],
+    ]);
+    const after = sheet(
+      [
+        ["名称", "数量"],
+        ["A", 10],
+        ["C", 3],
+      ],
+      { rows: [0, 1, 3], cols: [0, 1] },
+    );
+    const a = alignByOrigin(before, after);
+    const c = listChanges(a, before, after);
+    expect(c.colNames).toEqual(["名称", "数量"]);
+    expect(c.entries).toEqual([
+      { kind: "cells", y: 1, leftRow: 1, rightRow: 1, cells: [{ x: 1, leftCol: 1, rightCol: 1, old: 1, new: 10 }] },
+      { kind: "removed", y: 2, row: 2, cells: [{ x: 0, col: 0, v: "B" }, { x: 1, col: 1, v: 2 }] },
+    ]);
+    expect(c.truncated).toBe(false);
+  });
+});
+
+describe("added columns", async () => {
+  const { listChanges } = await import("../agent/lib/compare/service");
+  it("are listed with their values and counted as a change to navigate to", () => {
+    const before = sheet([
+      ["名称", "备注"],
+      ["A", "x"],
+      [232323, null],
+    ]);
+    const after = sheet(
+      [
+        ["名称", "价格", "备注"],
+        ["A", 18, "x"],
+        [232323, null, null],
+      ],
+      { rows: [0, 1, 2], cols: [0, null, 1] },
+    );
+    const a = alignByOrigin(before, after);
+    expect(a.stats.addedCols).toBe(1);
+    expect(a.hunks).toEqual([[0, 1]]);
+    const c = listChanges(a, before, after);
+    expect(c.entries).toEqual([
+      { kind: "addedCol", y: 0, x: 1, col: 1, cells: [{ y: 0, row: 0, v: "价格" }, { y: 1, row: 1, v: 18 }], more: 0 },
+    ]);
+  });
+});
+
+describe("review fixes", async () => {
+  const path = await import("node:path");
+  const { makeSalesXlsx, tmpDir } = await import("./helpers");
+  const { DocumentStore } = await import("../agent/lib/document-store");
+  const { DraftService } = await import("../agent/lib/drafts/service");
+  const { WordDraftService } = await import("../agent/lib/drafts/word-service");
+  const { CompareService } = await import("../agent/lib/compare/service");
+  const { readWorkbook } = await import("../agent/lib/formats/excel/read");
+
+  it("a large block of removed rows aligns in linear time", () => {
+    const n = 100_000;
+    const t = performance.now();
+    const [left, right] = mergeByOrigin([0, n + 1], n + 2);
+    expect(left).toHaveLength(n + 2);
+    expect(right.filter((r) => r < 0)).toHaveLength(n);
+    expect(performance.now() - t).toBeLessThan(1_000);
+  });
+
+  it("a long Word draft with two edits isn't shown as moved everywhere", async () => {
+    const n = 2_500;
+    const before = Array.from({ length: n }, (_, i) => para(`b${i}`, `段落 ${i}`));
+    // A block inserted near the top and one deleted near the bottom leave a middle too large for the LCS.
+    const after = [before[0]!, para("n1", "新段落"), ...before.slice(1, n - 2), ...before.slice(n - 1)].map((b, i) =>
+      i === 5 ? para(b.id, "段落（已改写）") : b,
+    );
+    const { diffTooLarge } = await import("../agent/lib/formats/word/diff");
+    expect(diffTooLarge(before.map((b) => b.id), after.map((b) => b.id))).toBe(true);
+    const a = alignById(before, after);
+    expect(a.stats).toMatchObject({ rewritten: 1, moved: 0, inserted: 1, deleted: 1 });
+    // Moves are still found without the LCS.
+    const moved = alignById(before, [...after.slice(1), after[0]!]);
+    expect(moved.stats.moved).toBe(1);
+  });
+
+  it("a formula-only added row counts as a change", () => {
+    const before = sheet([["a"]]);
+    const after: AlignInput = { ...sheet([["a"], [null]], { rows: [0, null], cols: [0] }), formulas: [undefined, { 0: "SUM(A1)" }] };
+    const a = alignByOrigin(before, after);
+    expect(a.stats.addedRows).toBe(1);
+    expect(a.hunks).toEqual([[1, 1]]);
+  });
+
+  it("a removed sheet and a new one with its name get distinct tabs", async () => {
+    const dir = await tmpDir();
+    const store = new DocumentStore(path.join(dir, "ws"));
+    const sheets = new DraftService(store, (p) => readWorkbook(p));
+    const compare = new CompareService(sheets, new WordDraftService(store));
+    const src = path.join(dir, "销售.xlsx");
+    await makeSalesXlsx(src);
+    const doc = await store.importFile(src);
+    await sheets.addEntry(doc.id, { author: "user", label: "删", ops: [{ kind: "deleteSheet", sheet: "说明" }] });
+    await sheets.addEntry(doc.id, { author: "user", label: "加", ops: [{ kind: "addSheet", sheet: "说明" }] });
+    const first = await compare.excel({ kind: "draft", docId: doc.id });
+    const same = first.sheets.filter((t) => t.name === "说明");
+    expect(same).toHaveLength(2);
+    expect(new Set(same.map((t) => t.id)).size).toBe(2);
+    const removed = same.find((t) => t.right === null)!;
+    const opened = await compare.excel({ kind: "draft", docId: doc.id }, removed.id);
+    expect(opened.sheetId).toBe(removed.id);
+    expect(opened.right).toBeNull();
+    expect(opened.left?.rows[0]?.[0]).toBe("这是说明页");
   });
 });

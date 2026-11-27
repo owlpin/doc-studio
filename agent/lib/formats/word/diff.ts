@@ -5,6 +5,15 @@ export type DiffStep = { op: "eq"; a: number; b: number } | { op: "del"; a: numb
 /** Above this many cells the middle part is treated as replaced instead of aligned. */
 const MAX_CELLS = 4_000_000;
 
+/** Whether diffSeq would give up aligning the middle (left after the common prefix and suffix) as too large. */
+export function diffTooLarge(a: readonly string[], b: readonly string[]): boolean {
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  return (a.length - pre - suf) * (b.length - pre - suf) > MAX_CELLS;
+}
+
 export function diffSeq(a: readonly string[], b: readonly string[]): DiffStep[] {
   let pre = 0;
   while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
