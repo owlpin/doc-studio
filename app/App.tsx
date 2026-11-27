@@ -1,7 +1,7 @@
 import { activeTurn } from "eve/events";
 import { type EveMessage, useEveAgent } from "eve/react";
 import { useDefaultLayout } from "react-resizable-panels";
-import { AtSign, FileUp, Plus, Send, Square, X } from "lucide-react";
+import { AtSign, FileUp, MessageSquarePlus, Send, Square, X } from "lucide-react";
 import {
   memo,
   useCallback,
@@ -39,6 +39,7 @@ import { BLANK_PROMPTS, isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
+import { loadSession, saveSession, sessionGone } from "@/lib/saved-session";
 import { cn } from "@/lib/utils";
 
 const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
@@ -149,8 +150,15 @@ export function App() {
   /** Documents the message being sent refers to with `@文件名`. */
   const refsRef = useRef<MentionRef[]>([]);
 
+  // The conversation survives restarts: the session cursor is saved locally and, on launch,
+  // eve replays the session from the server.
+  const [savedSession] = useState(loadSession);
+
   // Same-origin in both modes: Vite proxies /eve/v1 in dev, the app:// protocol in production.
   const agent = useEveAgent({
+    initialSession: savedSession,
+    resume: Boolean(savedSession),
+    onSessionChange: saveSession,
     prepareSend: (input) => {
       const { activeDoc: a, docs: all, selectionRef: sel, activeBlank: blank } = ctxRef.current;
       return {
@@ -229,6 +237,21 @@ export function App() {
   }
   const bottomRef = useRef<HTMLDivElement>(null);
   const resuming = agent.status === "resuming";
+  // A saved session the server no longer has would stay "resuming": drop it and start afresh.
+  const newSessionRef = useRef(agent.newSession);
+  newSessionRef.current = agent.newSession;
+  useEffect(() => {
+    if (!savedSession) return;
+    let cancelled = false;
+    void sessionGone(savedSession.sessionId).then((gone) => {
+      if (!gone || cancelled) return;
+      saveSession(undefined);
+      newSessionRef.current();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [savedSession]);
   const turnOpen = activeTurn(agent.view) !== undefined;
 
   // Follow new output only while the user is at the bottom (so scrolling up to read isn't undone
@@ -241,7 +264,7 @@ export function App() {
     if (!stickRef.current && !sent) return;
     const frame = requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: "end" }));
     return () => cancelAnimationFrame(frame);
-  }, [agent.messages]);
+  }, [agent.messages, resuming]);
 
   // Auto-open documents produced by tools (new versions, workbooks, reports).
   const seenCalls = useRef(new Set<string>());
@@ -255,6 +278,8 @@ export function App() {
         )
           continue;
         seenCalls.current.add(p.callId);
+        // Replayed history (restoring after a restart) must not jump between documents.
+        if (resuming) continue;
         const out = p.output as Record<string, unknown> | undefined;
         // New documents, and documents whose draft the agent just edited (so the user sees the review).
         const produced = (out?.newDocId ??
