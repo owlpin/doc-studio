@@ -441,46 +441,8 @@ export function App() {
         onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
         onDrop={onDrop}
       >
-        {/* Title bar (draggable; leaves room for macOS traffic lights) */}
-        <header
-          className={cn(
-            "flex h-11 shrink-0 items-center gap-3 border-b pr-3",
-            // macOS draws the traffic lights over this bar; elsewhere the OS frame has its own title bar.
-            isMac ? "pl-20 [-webkit-app-region:drag]" : "pl-4",
-          )}
-        >
-          <span className="text-sm font-semibold">Doc Studio</span>
-          <Badge
-            variant={agent.status === "busy" ? "default" : "secondary"}
-            className="font-normal"
-          >
-            {STATUS_LABEL[agent.status]}
-          </Badge>
-          {!bridge && (
-            <span className="text-xs text-amber-600">
-              浏览器模式：文件功能仅在桌面应用中可用
-            </span>
-          )}
-          <div className="ml-auto [-webkit-app-region:no-drag]">
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  onClick={() => {
-                    seenCalls.current.clear();
-                    agent.newSession();
-                  }}
-                >
-                  <Plus />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>新会话</TooltipContent>
-            </Tooltip>
-          </div>
-        </header>
-
-        {/* Documents | chat | preview, split by draggable dividers (layout remembered across launches) */}
+        {/* Documents | chat | preview, each reaching the window top (its top row is the title bar);
+            split by draggable dividers (layout remembered across launches) */}
         <ResizablePanelGroup
           orientation="horizontal"
           id="doc-studio-main"
@@ -516,6 +478,46 @@ export function App() {
 
             <ResizablePanel id="chat" minSize={320} className="flex min-w-0">
               <section className="flex min-w-0 flex-1 flex-col">
+                {/* Chat title bar (drags the window on macOS, where the OS title bar is hidden) */}
+                <div
+                  className={cn(
+                    "flex h-11 shrink-0 items-center gap-2 px-3",
+                    isMac && "[-webkit-app-region:drag]",
+                  )}
+                >
+                  <span className="text-sm font-medium">对话</span>
+                  {agent.status !== "idle" && (
+                    <Badge
+                      variant={agent.status === "busy" ? "default" : "secondary"}
+                      className="font-normal"
+                    >
+                      {STATUS_LABEL[agent.status]}
+                    </Badge>
+                  )}
+                  {!bridge && (
+                    <span className="truncate text-xs text-amber-600">
+                      浏览器模式：文件功能仅在桌面应用中可用
+                    </span>
+                  )}
+                  <div className="ml-auto [-webkit-app-region:no-drag]">
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="新会话"
+                          onClick={() => {
+                            seenCalls.current.clear();
+                            agent.newSession();
+                          }}
+                        >
+                          <MessageSquarePlus />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent>新会话</TooltipContent>
+                    </Tooltip>
+                  </div>
+                </div>
                 <div
                   className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
                   onScroll={(e) => {
