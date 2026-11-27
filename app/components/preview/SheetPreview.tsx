@@ -132,7 +132,8 @@ export default function SheetPreview({
   onAskColumn,
 }: Props) {
   const dark = useIsDark();
-  const colors = palette(dark, mode);
+  // Memoized: colors feeds getCellContent, and a new object would make glide repaint every cell on each render.
+  const colors = useMemo(() => palette(dark, mode), [dark, mode]);
   const store = useRowStore({ docId, sheet, rev, initialRows, initialFormulas, initialStyles, rowCount });
   const { cell, tick } = store;
 
@@ -260,7 +261,14 @@ export default function SheetPreview({
       const reals = [];
       for (let y = rect.y; y < rect.y + rect.height; y++) reals.push(toReal(y));
       const known = reals.filter((r): r is number => r !== null);
-      if (known.length) await store.ensure(Math.min(...known), Math.max(...known));
+      // Loop, not Math.min(...known): selecting a whole column can exceed the argument limit.
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (const r of known) {
+        if (r < lo) lo = r;
+        if (r > hi) hi = r;
+      }
+      if (known.length) await store.ensure(lo, hi);
       return Array.from({ length: rect.height }, (_, i) =>
         Array.from({ length: rect.width }, (_, j) => getCellContent([rect.x + j, rect.y + i])),
       );
@@ -369,10 +377,23 @@ export default function SheetPreview({
   useEffect(() => {
     const el = gridBox.current?.querySelector<HTMLElement>(".dvn-scroller");
     if (!el || !frozenRows) return;
-    const on = () => setScroll({ left: el.scrollLeft, top: el.scrollTop });
-    on();
+    // At most one state update per frame, and none when vertical-only scrolling keeps the overlay as is.
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      const left = el.scrollLeft;
+      const top = el.scrollTop;
+      setScroll((s) => (s.left === left && (s.top > 0) === (top > 0) ? s : { left, top }));
+    };
+    const on = () => {
+      if (!frame) frame = requestAnimationFrame(read);
+    };
+    read();
     el.addEventListener("scroll", on, { passive: true });
-    return () => el.removeEventListener("scroll", on);
+    return () => {
+      el.removeEventListener("scroll", on);
+      cancelAnimationFrame(frame);
+    };
   }, [frozenRows, displayRows]);
 
   return (

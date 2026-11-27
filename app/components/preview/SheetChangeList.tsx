@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import type { Cell, ExcelCompare } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { diffText } from "../../../agent/lib/formats/word/diff";
@@ -16,7 +16,7 @@ const show = (v: Cell, f?: string) => (f ? `=${f}${v !== null && v !== "" ? `  �
  * Excel changes as a list (fits a narrow panel): each changed row with its cells' old and new
  * values, long text diffed word by word; added and removed rows listed whole. Click to locate.
  */
-export default function SheetChangeList({
+function SheetChangeList({
   changes,
   focus,
   onPick,
@@ -146,8 +146,12 @@ function CellChange({
 }) {
   const before = show(cell.old, cell.oldF);
   const after = show(cell.new, cell.newF);
-  // Text edits read best word by word; anything else as old value / new value.
-  const parts = typeof cell.old === "string" && typeof cell.new === "string" && !cell.oldF && !cell.newF ? diffText(before, after) : null;
+  // Text edits read best word by word; anything else as old value / new value. Memoized: the list
+  // can hold thousands of cells and re-renders whenever the focus moves.
+  const parts = useMemo(
+    () => (typeof cell.old === "string" && typeof cell.new === "string" && !cell.oldF && !cell.newF ? diffText(before, after) : null),
+    [cell, before, after],
+  );
   const empty = <span className="text-muted-foreground italic">（空）</span>;
   return (
     <Row label={label} title={title} onClick={onClick}>
@@ -180,3 +184,5 @@ function CellChange({
     </Row>
   );
 }
+
+export default memo(SheetChangeList);

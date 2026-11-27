@@ -45,6 +45,16 @@ export default function WordReview({
     return { changed, inserted, moved, deletedAfter };
   }, [diff]);
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
+  // Word-level diffs of rewritten paragraphs, computed once per draft rather than on every render.
+  const textDiffs = useMemo(() => {
+    const out = new Map<string, ReturnType<typeof diffText>>();
+    for (const b of blocks) {
+      const c = info.changed.get(b.id);
+      if (c?.textChanged && b.type === "p" && c.before.type === "p")
+        out.set(b.id, diffText(paraText(c.before, "text"), paraText(b, "text")));
+    }
+    return out;
+  }, [blocks, info]);
 
   const reject = (id: string, label: string, Icon = X) =>
     review ? (
@@ -81,8 +91,8 @@ export default function WordReview({
           return { className: cn("group pl-2", TONE.inserted), content: <>{reject(b.id, "拒绝")}{body}</>, after };
         if (c) {
           let content = body;
-          if (c.textChanged && b.type === "p" && c.before.type === "p") {
-            const parts = diffText(paraText(c.before, "text"), paraText(b, "text"));
+          const parts = textDiffs.get(b.id);
+          if (parts && b.type === "p") {
             content = (
               <ParaView para={b} images={images} marker={b.list ? (numbers.get(b.id) ?? "•") : undefined}>
                 {parts.map((part, i) =>

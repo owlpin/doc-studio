@@ -1,6 +1,6 @@
 import { AlertCircle, Check, Columns2, GitCompare, Save, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -44,7 +44,7 @@ const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.plat
 const MOD = isMac ? "⌘" : "Ctrl+";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
-export function PreviewPanel({
+function PreviewPanelImpl({
   doc,
   opening = false,
   onSave,
@@ -696,3 +696,6 @@ function BlankHint({
     </div>
   );
 }
+
+/** Memoized: App re-renders on every streamed token; this only needs to when its props change. */
+export const PreviewPanel = memo(PreviewPanelImpl);

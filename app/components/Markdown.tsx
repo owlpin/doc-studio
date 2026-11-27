@@ -1,6 +1,6 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import type { ChartData } from "../../agent/lib/chart-spec";
 import { LazyChart } from "@/components/chart/LazyChart";
 import { cn } from "@/lib/utils";
@@ -17,20 +17,38 @@ type Segment = { kind: "md"; html: string } | { kind: "chart"; chart: ChartData 
 
 /** Markdown with ```chart fenced blocks rendered as charts (used by reports). */
 export function Markdown({ text, className }: { text: string; className?: string }) {
+  // Segments by their source text, kept between renders: while a message streams, only its last
+  // segment changes, so earlier markdown isn't re-parsed and a chart keeps the same object (its
+  // echarts instance isn't torn down and rebuilt on every token).
+  const cache = useRef(new Map<string, Segment>());
   const segments = useMemo<Segment[]>(() => {
+    const prev = cache.current;
+    const next = new Map<string, Segment>();
+    const seg = (key: string, make: () => Segment) => {
+      const s = next.get(key) ?? prev.get(key) ?? make();
+      next.set(key, s);
+      return s;
+    };
+    const md = (src: string) => seg(`md:${src}`, () => ({ kind: "md", html: render(src) }));
     const out: Segment[] = [];
     const re = /```chart\s*\n([\s\S]*?)```/g;
     let last = 0;
     for (let m = re.exec(text); m; m = re.exec(text)) {
-      out.push({ kind: "md", html: render(text.slice(last, m.index)) });
-      try {
-        out.push({ kind: "chart", chart: JSON.parse(m[1]!) as ChartData });
-      } catch {
-        out.push({ kind: "code", text: m[1]! });
-      }
+      out.push(md(text.slice(last, m.index)));
+      const src = m[1]!;
+      out.push(
+        seg(`chart:${src}`, () => {
+          try {
+            return { kind: "chart", chart: JSON.parse(src) as ChartData };
+          } catch {
+            return { kind: "code", text: src };
+          }
+        }),
+      );
       last = m.index + m[0].length;
     }
-    out.push({ kind: "md", html: render(text.slice(last)) });
+    out.push(md(text.slice(last)));
+    cache.current = next;
     return out;
   }, [text]);
 

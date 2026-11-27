@@ -1,5 +1,5 @@
 import { FileInput, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Plus, Settings, Trash2 } from "lucide-react";
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { DraftSummary } from "@/hooks/useDocs";
@@ -26,7 +26,7 @@ type Props = {
 };
 
 /** Imported originals with their derived versions nested underneath (lineage via rootId). */
-export function DocumentPanel({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onOpenExternal, onSettings, onCompare }: Props) {
+function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onOpenExternal, onSettings, onCompare }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -239,3 +239,6 @@ function compareParent(doc: DocMeta, docs: DocMeta[]): string | undefined {
   if (doc.source.kind !== "derived" || (doc.format !== "word" && doc.format !== "excel")) return undefined;
   return doc.source.parentIds.find((id) => docs.some((d) => d.id === id && d.format === doc.format));
 }
+
+/** Memoized: App re-renders on every streamed token; this only needs to when its props change. */
+export const DocumentPanel = memo(DocumentPanelImpl);

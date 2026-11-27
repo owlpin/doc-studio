@@ -1,8 +1,9 @@
 import { activeTurn } from "eve/events";
-import { useEveAgent } from "eve/react";
+import { type EveMessage, useEveAgent } from "eve/react";
 import { useDefaultLayout } from "react-resizable-panels";
 import { AtSign, FileUp, Plus, Send, Square, X } from "lucide-react";
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -216,8 +217,16 @@ export function App() {
   const resuming = agent.status === "resuming";
   const turnOpen = activeTurn(agent.view) !== undefined;
 
+  // Follow new output only while the user is at the bottom (so scrolling up to read isn't undone
+  // on every token), and at most once per frame.
+  const stickRef = useRef(true);
+  const lastCount = useRef(0);
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
+    const sent = agent.messages.length > lastCount.current && agent.messages.at(-1)?.role === "user";
+    lastCount.current = agent.messages.length;
+    if (!stickRef.current && !sent) return;
+    const frame = requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: "end" }));
+    return () => cancelAnimationFrame(frame);
   }, [agent.messages]);
 
   // Auto-open documents produced by tools (new versions, workbooks, reports).
@@ -251,9 +260,11 @@ export function App() {
       }
   }, [agent.messages]);
 
+  const noticeTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const flash = useCallback((msg: string) => {
     setNotice(msg);
-    setTimeout(() => setNotice(null), 4000);
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(null), 4000);
   }, []);
 
   const actions = useMemo<DocActions>(
@@ -304,10 +315,17 @@ export function App() {
     focusChat();
   }
 
-  async function importDialog() {
+  // Stable callbacks: the document and preview panels are memoized and must not re-render per token.
+  const importDialog = useCallback(async () => {
     const imported = (await bridge?.importDialog()) ?? [];
     if (imported[0]) setActiveId(imported[imported.length - 1]!.id);
-  }
+  }, []);
+  const onImport = useCallback(() => void importDialog(), [importDialog]);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const onCompare = useCallback((doc: DocMeta, parentId: string) => {
+    setActiveId(doc.id);
+    setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
+  }, []);
 
   async function onDrop(e: DragEvent) {
     e.preventDefault();
@@ -320,7 +338,7 @@ export function App() {
     if (errors.length) flash(errors.join("；"));
   }
 
-  async function removeDoc(doc: DocMeta) {
+  const removeDoc = useCallback(async (doc: DocMeta) => {
     if (
       !bridge ||
       !window.confirm(
@@ -329,8 +347,9 @@ export function App() {
     )
       return;
     await bridge.removeDoc(doc.id);
-    if (activeId === doc.id) setActiveId(null);
-  }
+    setActiveId((cur) => (cur === doc.id ? null : cur));
+  }, []);
+  const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);
 
   function submit(text = input) {
     const t = text.trim();
@@ -443,15 +462,12 @@ export function App() {
                 drafts={drafts}
                 activeId={activeId}
                 onSelect={setActiveId}
-                onCompare={(doc, parentId) => {
-                  setActiveId(doc.id);
-                  setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
-                }}
-                onImport={() => void importDialog()}
+                onCompare={onCompare}
+                onImport={onImport}
                 onNew={setNewKind}
-                onRemove={(d) => void removeDoc(d)}
+                onRemove={onRemove}
                 onOpenExternal={actions.openExternal}
-                onSettings={() => setSettingsOpen(true)}
+                onSettings={openSettings}
               />
             </ResizablePanel>
 
@@ -461,7 +477,13 @@ export function App() {
 
             <ResizablePanel id="chat" minSize={320} className="flex min-w-0">
               <section className="flex min-w-0 flex-1 flex-col">
-                <div className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto">
+                <div
+                  className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+                  onScroll={(e) => {
+                    const el = e.currentTarget;
+                    stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+                  }}
+                >
                   <div className="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-6 py-6 [overflow-wrap:anywhere]">
                     {agent.messages.length === 0 && (
                       <div className="mt-[18vh] flex flex-col items-center gap-4 text-center">
@@ -502,29 +524,7 @@ export function App() {
                       </div>
                     )}
                     {agent.messages.map((message) => (
-                      <article
-                        key={message.id}
-                        className={cn(
-                          "flex flex-col gap-2 text-sm",
-                          message.role === "user"
-                            ? "max-w-[85%] self-end rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-primary-foreground"
-                            : "w-full self-start",
-                        )}
-                      >
-                        {message.parts.map((part, index) => (
-                          <MessagePart
-                            key={
-                              "id" in part && part.id
-                                ? part.id
-                                : "callId" in part
-                                  ? part.callId
-                                  : index
-                            }
-                            part={part}
-                            role={message.role}
-                          />
-                        ))}
-                      </article>
+                      <ChatMessage key={message.id} message={message} />
                     ))}
                     {agent.error && (
                       <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
@@ -692,7 +692,7 @@ export function App() {
                 <PreviewPanel
                   doc={activeDoc}
                   opening={opening}
-                  onSave={(id, sheet) => actions.saveDoc(id, sheet)}
+                  onSave={actions.saveDoc}
                   onOpenExternal={actions.openExternal}
                   onOpenDoc={setActiveId}
                   onSelectionChange={setSelection}
@@ -725,6 +725,31 @@ export function App() {
     </DocActionsContext.Provider>
   );
 }
+
+/**
+ * One message. eve keeps the message objects of turns that didn't change, so memo skips every
+ * message but the streaming one.
+ */
+const ChatMessage = memo(function ChatMessage({ message }: { message: EveMessage }) {
+  return (
+    <article
+      className={cn(
+        "flex flex-col gap-2 text-sm",
+        message.role === "user"
+          ? "max-w-[85%] self-end rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-primary-foreground"
+          : "w-full self-start",
+      )}
+    >
+      {message.parts.map((part, index) => (
+        <MessagePart
+          key={"id" in part && part.id ? part.id : "callId" in part ? part.callId : index}
+          part={part}
+          role={message.role}
+        />
+      ))}
+    </article>
+  );
+});
 
 function clip(text: string, max: number): string {
   const t = text.replace(/\s+/g, " ");

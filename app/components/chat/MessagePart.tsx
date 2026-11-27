@@ -1,5 +1,6 @@
 import type { EveMessagePart } from "eve/react";
 import { ChevronRight } from "lucide-react";
+import { useMemo } from "react";
 import { Markdown } from "@/components/Markdown";
 import { useDocActions } from "@/hooks/useDocActions";
 import { splitMentions } from "@/lib/mentions";
@@ -35,7 +36,7 @@ export function MessagePart({ part, role }: { part: EveMessagePart; role: string
 /** A user message, with `@文件名` references shown as links to the documents. */
 function UserText({ text }: { text: string }) {
   const { docs, openDoc } = useDocActions();
-  const parts = text.includes("@") ? splitMentions(text, docs) : [{ text }];
+  const parts = useMemo(() => (text.includes("@") ? splitMentions(text, docs) : [{ text }]), [text, docs]);
   return (
     <p className="whitespace-pre-wrap leading-relaxed">
       {parts.map((p, i) => {

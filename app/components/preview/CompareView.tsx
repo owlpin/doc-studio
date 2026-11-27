@@ -50,6 +50,14 @@ export default function CompareView({
     }
   }, []);
   const [jump, setJump] = useState<{ y: number; x?: number; n: number } | null>(null);
+  // Stable so the (memoized, possibly long) change list doesn't re-render with this view.
+  const pickChange = useCallback(
+    (y: number, x?: number) => {
+      setView("split");
+      setJump((j) => ({ y, x, n: (j?.n ?? 0) + 1 }));
+    },
+    [setView],
+  );
 
   useEffect(() => {
     if (!maximized) return;
@@ -204,10 +212,7 @@ export default function CompareView({
             <SheetChangeList
               changes={data.changes}
               focus={listFocus}
-              onPick={(y, x) => {
-                setView("split");
-                setJump((j) => ({ y, x, n: (j?.n ?? 0) + 1 }));
-              }}
+              onPick={pickChange}
             />
             <CompareSheetTabs sheets={data.sheets} active={data.sheetId} onSelect={pickSheet} />
           </>
