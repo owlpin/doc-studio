@@ -150,6 +150,12 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
     case "excel_sheets":
     case "excel_lookup":
     case "excel_pivot":
+      return (
+        <div className="space-y-2">
+          <p>{out.label}</p>
+          <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
+        </div>
+      );
     case "excel_save_version":
     case "word_save_version":
       return (
