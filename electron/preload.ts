@@ -1,6 +1,6 @@
 // Sandboxed preload (bundled to CJS): the renderer's only door to the filesystem.
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { DocStudioBridge, ExternalImport, MenuCommand } from "./bridge-types";
+import type { DocStudioBridge, ExternalImport, MenuCommand, UpdateState } from "./bridge-types";
 
 const bridge: DocStudioBridge = {
   platform: process.platform,
@@ -58,9 +58,19 @@ const bridge: DocStudioBridge = {
     return () => ipcRenderer.removeListener("docs:changed", listener);
   },
   onOpenSettings: (cb) => {
-    const listener = () => cb();
+    const listener = (_e: unknown, page?: "about") => cb(page);
     ipcRenderer.on("settings:open", listener);
     return () => ipcRenderer.removeListener("settings:open", listener);
+  },
+  updates: {
+    getState: () => ipcRenderer.invoke("update:getState"),
+    check: () => ipcRenderer.invoke("update:check"),
+    install: () => ipcRenderer.invoke("update:install"),
+    onState: (cb) => {
+      const listener = (_e: unknown, state: UpdateState) => cb(state);
+      ipcRenderer.on("update:state", listener);
+      return () => ipcRenderer.removeListener("update:state", listener);
+    },
   },
   getSettings: () => ipcRenderer.invoke("settings:get"),
   signIn: (id) => ipcRenderer.invoke("settings:signIn", id),

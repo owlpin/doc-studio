@@ -7,6 +7,7 @@ import { startEve, type EveServer } from "./eve-process";
 import { registerIpc, watchDocs } from "./ipc";
 import { installMenu } from "./menu";
 import { exportPdf } from "./pdf-export";
+import { initUpdater, updatesEnabled } from "./updater";
 
 app.setName(APP_NAME);
 
@@ -179,6 +180,8 @@ app.whenReady().then(async () => {
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(path.join(projectRoot, "resources", "icon.png"));
   registerIpc({ store, isDev: Boolean(devUrl), appUrl: devUrl ?? "app://doc-studio/" });
   installMenu({ isDev: Boolean(devUrl) });
+  // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
+  initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(process.env.DOC_STUDIO_UPDATE_URL)) && !process.env.DOC_STUDIO_EXPORT_PDF });
   await watchDocs(store);
   if (!devUrl) {
     registerAppProtocol();

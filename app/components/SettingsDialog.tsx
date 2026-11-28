@@ -60,7 +60,7 @@ export function SettingsDialog({
     ),
     credits: "付费模型按用量扣除 Doc Studio 积分，可用兑换码充值。",
     subscriptions: "使用已有的第三方订阅作为模型来源。",
-    about: "版本与本机数据位置。",
+    about: "版本、更新与本机数据位置。",
   };
 
   return (

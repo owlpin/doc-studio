@@ -1,13 +1,20 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from "electron";
 import type { MenuCommand } from "./bridge-types";
+import { checkNow } from "./updater";
 
-/** Ask the focused window's renderer to open Settings. */
-function openSettings() {
+/** Ask the focused window's renderer to open Settings (optionally on a page). */
+function openSettings(page?: "about") {
   const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
   if (!win) return;
   if (win.isMinimized()) win.restore();
   win.focus();
-  win.webContents.send("settings:open");
+  win.webContents.send("settings:open", page);
+}
+
+/** 检查更新…: check now and show the outcome on the About page. */
+function checkForUpdates() {
+  checkNow();
+  openSettings("about");
 }
 
 function sendEdit(cmd: "undo" | "redo") {
@@ -21,7 +28,8 @@ function sendCommand(cmd: MenuCommand) {
 /** Native menu: Settings on ⌘, (Ctrl+, elsewhere) plus the standard Edit/View/Window roles. */
 export function installMenu({ isDev }: { isDev: boolean }) {
   const isMac = process.platform === "darwin";
-  const settingsItem: MenuItemConstructorOptions = { id: "settings", label: "设置…", accelerator: "CmdOrCtrl+,", click: openSettings };
+  const settingsItem: MenuItemConstructorOptions = { id: "settings", label: "设置…", accelerator: "CmdOrCtrl+,", click: () => openSettings() };
+  const updateItem: MenuItemConstructorOptions = { id: "checkUpdates", label: "检查更新…", click: checkForUpdates };
   // The renderer decides what each does for the document shown (and says so when it can't).
   const fileItems: MenuItemConstructorOptions[] = [
     { label: "新建文档…", accelerator: "Shift+CmdOrCtrl+N", click: () => sendCommand("newDoc") },
@@ -41,6 +49,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
             label: app.name,
             submenu: [
               { role: "about", label: `关于 ${app.name}` },
+              updateItem,
               { type: "separator" },
               settingsItem,
               { type: "separator" },
@@ -58,7 +67,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
       : [
           {
             label: "文件",
-            submenu: [...fileItems, { type: "separator" }, settingsItem, { type: "separator" }, { role: "quit", label: "退出" }],
+            submenu: [...fileItems, { type: "separator" }, settingsItem, updateItem, { type: "separator" }, { role: "quit", label: "退出" }],
           } satisfies MenuItemConstructorOptions,
         ]),
     {

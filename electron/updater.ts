@@ -1,0 +1,116 @@
+// Auto-update via electron-updater, fed from the generic (object storage / CDN) source set as `publish` in
+// electron-builder.yml (written into the package as resources/app-update.yml).
+// Windows: downloads in the background, installs on "重启更新" or the next quit.
+// macOS: the app is ad-hoc signed, which Squirrel.Mac refuses to update: only check, then link to the dmg.
+import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import type { UpdateState } from "./bridge-types";
+
+type AutoUpdater = (typeof import("electron-updater"))["autoUpdater"];
+
+const FIRST_CHECK_MS = 10_000;
+const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
+const isMac = process.platform === "darwin";
+
+let state: UpdateState = { status: "idle" };
+let updater: Promise<AutoUpdater | null> | null = null;
+/** Base URL of the update source (ends with "/"); the dmg link on macOS is relative to it. */
+let feedUrl = "";
+
+function setState(next: UpdateState) {
+  state = next;
+  for (const w of BrowserWindow.getAllWindows()) w.webContents.send("update:state", state);
+}
+
+/** `url:` from the packaged app-update.yml (electron-builder writes it from `publish`). */
+function packagedFeedUrl(): string {
+  try {
+    const yml = readFileSync(path.join(process.resourcesPath, "app-update.yml"), "utf8");
+    return /^url:\s*['"]?([^'"\s]+)/m.exec(yml)?.[1] ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function load(): Promise<AutoUpdater | null> {
+  updater ??= import("electron-updater")
+    .then((mod) => {
+      const autoUpdater = (mod.autoUpdater ?? (mod as unknown as { default: typeof mod }).default.autoUpdater) as AutoUpdater;
+      // DOC_STUDIO_UPDATE_URL=<url>: another source (testing against a local server, also unpackaged).
+      const override = process.env.DOC_STUDIO_UPDATE_URL;
+      // The 32-bit Windows build is packaged separately (another Electron) and published as ia32.yml.
+      const channel = process.platform === "win32" && process.arch === "ia32" ? "ia32" : undefined;
+      if (override) {
+        autoUpdater.setFeedURL({ provider: "generic", url: override, ...(channel ? { channel } : {}) });
+        autoUpdater.forceDevUpdateConfig = !app.isPackaged;
+      } else if (channel) {
+        autoUpdater.channel = channel;
+      }
+      autoUpdater.allowDowngrade = false; // setting a channel turns it on
+      feedUrl = (override ?? packagedFeedUrl()).replace(/\/?$/, "/");
+      autoUpdater.autoDownload = !isMac;
+      autoUpdater.autoInstallOnAppQuit = !isMac;
+      autoUpdater.logger = null;
+
+      autoUpdater.on("checking-for-update", () => setState({ status: "checking" }));
+      autoUpdater.on("update-not-available", () => setState({ status: "not-available" }));
+      autoUpdater.on("update-available", (info) => {
+        if (!isMac) return setState({ status: "downloading", version: info.version, percent: 0 });
+        const dmg = info.files.find((f) => f.url.endsWith(".dmg")) ?? info.files[0];
+        const url = dmg ? new URL(dmg.url, feedUrl).toString() : feedUrl;
+        setState({ status: "manual", version: info.version, url });
+      });
+      autoUpdater.on("download-progress", (p) => {
+        const version = state.status === "downloading" ? state.version : "";
+        setState({ status: "downloading", version, percent: Math.floor(p.percent) });
+      });
+      autoUpdater.on("update-downloaded", (info) => setState({ status: "downloaded", version: info.version }));
+      autoUpdater.on("error", (error) => {
+        console.error("[doc-studio] auto-update:", error);
+        // A failed download keeps nothing to install; a failed check after a download keeps the download.
+        if (state.status !== "downloaded" && state.status !== "manual") setState({ status: "error", message: error.message });
+      });
+      return autoUpdater;
+    })
+    .catch((error: unknown) => {
+      console.error("[doc-studio] loading electron-updater:", error);
+      return null;
+    });
+  return updater;
+}
+
+async function check() {
+  // Already found: checking again would only download it again.
+  if (state.status === "downloaded" || state.status === "downloading" || state.status === "checking") return state;
+  const u = await load();
+  if (!u) return state;
+  await u.checkForUpdates().catch(() => {}); // reported through the "error" event
+  return state;
+}
+
+/** Only packaged builds update themselves (or any build given DOC_STUDIO_UPDATE_URL). */
+export function updatesEnabled(): boolean {
+  return app.isPackaged || Boolean(process.env.DOC_STUDIO_UPDATE_URL);
+}
+
+export function initUpdater({ enabled }: { enabled: boolean }) {
+  if (!enabled) state = { status: "disabled" };
+  ipcMain.handle("update:getState", () => state);
+  ipcMain.handle("update:check", () => (enabled ? check() : state));
+  ipcMain.handle("update:install", async () => {
+    if (state.status === "manual") return void shell.openExternal(state.url);
+    if (state.status !== "downloaded") return;
+    const u = await load();
+    // Silent: the installer reuses the previous install location; relaunch once installed.
+    u?.quitAndInstall(true, true);
+  });
+  if (!enabled) return;
+  setTimeout(() => void check(), FIRST_CHECK_MS).unref();
+  setInterval(() => void check(), CHECK_EVERY_MS).unref();
+}
+
+/** Menu → 检查更新…: check now (the About page shows the outcome). */
+export function checkNow() {
+  if (state.status !== "disabled") void check();
+}

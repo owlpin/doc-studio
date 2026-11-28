@@ -20,10 +20,11 @@
     "dist:dir": "npm run build && node scripts/stage-app.mjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --dir",
     "icon": "node scripts/make-icon.mjs",
     "dist:mac": "npm run build && node scripts/stage-app.mjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --universal -c.mac.identity=- -c.mac.hardenedRuntime=false",
-    "dist:win:public": "npm run build && node scripts/stage-app.mjs && electron-builder --win && electron-builder --win --ia32 -c.win.target=nsis -c.electronVersion=43.8.13",
+    "dist:win:public": "npm run build && node scripts/stage-app.mjs && electron-builder --win && electron-builder --win --ia32 -c.win.target=nsis -c.electronVersion=43.8.13 -c.publish.channel=ia32",
     "dist:win": "npm run build && node scripts/stage-app.mjs && electron-builder --win",
-    "dist:win32": "npm run build && node scripts/stage-app.mjs && electron-builder --win --ia32 -c.win.target=nsis -c.electronVersion=43.8.13",
-    "demo": "bash scripts/demo/make-demo.sh"
+    "dist:win32": "npm run build && node scripts/stage-app.mjs && electron-builder --win --ia32 -c.win.target=nsis -c.electronVersion=43.8.13 -c.publish.channel=ia32",
+    "demo": "bash scripts/demo/make-demo.sh",
+    "release:upload": "node --env-file-if-exists=.env.release scripts/publish-update.mjs"
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.94",
@@ -34,6 +35,7 @@
     "@xmldom/xmldom": "^0.8.15",
     "ai": "^7.0.172",
     "echarts": "^6.1.0",
+    "electron-updater": "^6.8.11",
     "eve": "^1.5.0",
     "exceljs": "^4.4.0",
     "jszip": "^3.10.2",
@@ -53,6 +55,7 @@
     "clsx": "^2.1.1",
     "cn": "^0.5.2",
     "concurrently": "^10.0.7",
+    "cos-nodejs-sdk-v5": "^3.0.0",
     "cross-env": "^10.1.0",
     "dompurify": "^3.5.0",
     "electron": "^45.5.0",

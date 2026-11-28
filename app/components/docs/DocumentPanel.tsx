@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { DropdownMenu } from "radix-ui";
 import type { Activity } from "@/lib/background-sessions";
 import { DOC_DRAG_TYPE } from "@/lib/mentions";
+import { UpdateButton } from "@/components/update/UpdateButton";
 import { docIcon } from "./docIcon";
 import type { BlankKind } from "./NewDocDialog";
 
@@ -204,6 +205,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
         })}
       </div>
 
+      <UpdateButton />
       <div className="flex items-center gap-1 border-t p-2">
         <Button variant="ghost" size="sm" className="flex-1 justify-start text-muted-foreground" onClick={onSettings}>
           <Settings /> 设置

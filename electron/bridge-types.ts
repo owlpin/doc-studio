@@ -153,6 +153,17 @@ export type UsageView = {
   error?: string;
 };
 
+/** Auto-update. `manual` (macOS): the app can't replace itself, the dmg is downloaded from `url`. */
+export type UpdateState =
+  | { status: "disabled" }
+  | { status: "idle" }
+  | { status: "checking" }
+  | { status: "not-available" }
+  | { status: "downloading"; version: string; percent: number }
+  | { status: "downloaded"; version: string }
+  | { status: "manual"; version: string; url: string }
+  | { status: "error"; message: string };
+
 export type DocStudioBridge = {
   platform: string;
   listDocs(): Promise<DocMeta[]>;
@@ -195,8 +206,16 @@ export type DocStudioBridge = {
   onMenuCommand(cb: (cmd: MenuCommand) => void): () => void;
   revealWorkspace(): Promise<void>;
   onDocsChanged(cb: () => void): () => void;
-  /** Fired by the app menu (⌘, / Ctrl+,). */
-  onOpenSettings(cb: () => void): () => void;
+  /** Fired by the app menu (⌘, / Ctrl+,; 检查更新… opens the "about" page). */
+  onOpenSettings(cb: (page?: "about") => void): () => void;
+  updates: {
+    getState(): Promise<UpdateState>;
+    /** Check now; resolves with the state once the check is done. */
+    check(): Promise<UpdateState>;
+    /** Restart and install the downloaded update (macOS: open the download link). */
+    install(): Promise<void>;
+    onState(cb: (state: UpdateState) => void): () => void;
+  };
   getSettings(): Promise<SettingsView>;
   /** Opens the sign-in page of a subscription or the Owlpin account (`id` "owlpin") in the browser; poll signInStatus for the outcome. */
   signIn(id: string): Promise<void>;

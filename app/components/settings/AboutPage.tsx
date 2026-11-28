@@ -1,5 +1,6 @@
-import { FolderOpen } from "lucide-react";
+import { ArrowDownToLine, FolderOpen, Loader2, RefreshCw, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { installUpdate, useUpdate } from "@/hooks/useUpdate";
 import { bridge, type SettingsView } from "@/lib/bridge";
 
 export function AboutPage({ view }: { view: SettingsView }) {
@@ -9,6 +10,9 @@ export function AboutPage({ view }: { view: SettingsView }) {
         <Row label="版本">
           <span className="tabular-nums">{view.appVersion}</span>
           {view.isDev && <span className="ml-2 text-xs text-muted-foreground">（开发模式）</span>}
+        </Row>
+        <Row label="更新">
+          <UpdateRow />
         </Row>
         <Row label="文档目录">
           <div className="flex items-start gap-2">
@@ -26,6 +30,59 @@ export function AboutPage({ view }: { view: SettingsView }) {
         登录信息仅保存在本机（仅当前用户可读）。切换模型后下一条消息即生效，无需重启。
       </p>
     </>
+  );
+}
+
+function UpdateRow() {
+  const state = useUpdate();
+  const check = () => void bridge?.updates.check();
+  const text =
+    state.status === "disabled"
+      ? "开发模式下不检查更新"
+      : state.status === "checking"
+        ? "正在检查…"
+        : state.status === "not-available"
+          ? "已是最新版本"
+          : state.status === "downloading"
+            ? `正在下载 ${state.version} · ${state.percent}%`
+            : state.status === "downloaded"
+              ? `新版本 ${state.version} 已下载，重启后完成更新`
+              : state.status === "manual"
+                ? `发现新版本 ${state.version}，请下载安装包覆盖安装`
+                : state.status === "error"
+                  ? `检查更新失败：${state.message}`
+                  : "自动检查新版本";
+  return (
+    <div className="flex items-start gap-2">
+      <span className={state.status === "error" ? "min-w-0 flex-1 break-words text-destructive" : "min-w-0 flex-1 text-muted-foreground"}>
+        {text}
+      </span>
+      {state.status === "downloaded" || state.status === "manual" ? (
+        <Button size="sm" className="-my-1 h-7 shrink-0" onClick={() => installUpdate(state)}>
+          {state.status === "manual" ? (
+            <>
+              <ArrowDownToLine /> 前往下载
+            </>
+          ) : (
+            <>
+              <RotateCw /> 重启更新
+            </>
+          )}
+        </Button>
+      ) : (
+        state.status !== "disabled" && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="-my-1 h-7 shrink-0"
+            disabled={state.status === "checking" || state.status === "downloading"}
+            onClick={check}
+          >
+            {state.status === "checking" || state.status === "downloading" ? <Loader2 className="animate-spin" /> : <RefreshCw />} 检查更新
+          </Button>
+        )
+      )}
+    </div>
   );
 }
 

@@ -5,7 +5,7 @@ import { ChatPanel, type ChatPanelHandle, type ChatSelection } from "@/component
 import { DocumentPanel } from "@/components/docs/DocumentPanel";
 import { type CompareRequest, PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
 import { rangeLabel } from "@/components/preview/rangeLabel";
-import { SettingsDialog } from "@/components/SettingsDialog";
+import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import {
   ResizableHandle,
   ResizablePanel,
@@ -103,7 +103,16 @@ export function App() {
   const layout = { defaultLayout, onLayoutChanged };
 
   // App menu → 设置… (⌘, / Ctrl+,)
-  useEffect(() => bridge?.onOpenSettings(() => setSettingsOpen(true)), []);
+  // App menu → 检查更新… opens it on the About page.
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("model");
+  useEffect(
+    () =>
+      bridge?.onOpenSettings((page) => {
+        setSettingsTab(page ?? "model");
+        setSettingsOpen(true);
+      }),
+    [],
+  );
 
   // Conversations belong to document groups (an original and its derived versions share a rootId);
   // the chat panel is remounted per group. While the active document is still loading, the previous
@@ -318,7 +327,10 @@ export function App() {
     }
   }, [flash]);
   const onImport = useCallback(() => void importDialog(), [importDialog]);
-  const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const openSettings = useCallback(() => {
+    setSettingsTab("model");
+    setSettingsOpen(true);
+  }, []);
   const onCompare = useCallback((doc: DocMeta, parentId: string) => {
     setActiveId(doc.id);
     setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
@@ -474,7 +486,7 @@ export function App() {
             {notice}
           </div>
         )}
-        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
+        <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab={settingsTab} />
         <NewDocDialog kind={newKind} onClose={() => setNewKind(null)} onCreate={createBlank} />
       </div>
     </DocActionsContext.Provider>
