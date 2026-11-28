@@ -235,7 +235,7 @@ export function ChatPanel({
     else setCaret(inputRef.current?.selectionStart ?? input.length);
   }
 
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
   const resuming = agent.status === "resuming";
   // A saved session the server no longer has would stay "resuming": drop it and start afresh.
   const newSessionRef = useRef(agent.newSession);
@@ -283,7 +283,12 @@ export function ChatPanel({
     const sent = agent.messages.length > lastCount.current && agent.messages.at(-1)?.role === "user";
     lastCount.current = agent.messages.length;
     if (!stickRef.current && !sent) return;
-    const frame = requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: "end" }));
+    // To the scroller's real end (scrollIntoView on a marker stops short of the bottom padding, so a
+    // user scrolling to the very bottom was pulled back on every token).
+    const frame = requestAnimationFrame(() => {
+      const el = scrollerRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
     return () => cancelAnimationFrame(frame);
   }, [agent.messages, resuming]);
 
@@ -408,9 +413,14 @@ export function ChatPanel({
       </div>
       <div
         className="min-w-0 flex-1 overflow-x-hidden overflow-y-auto"
+        ref={scrollerRef}
         onScroll={(e) => {
           const el = e.currentTarget;
-          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+          stickRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+        }}
+        // Scrolling up stops following at once, before the next token could pull the view back down.
+        onWheel={(e) => {
+          if (e.deltaY < 0) stickRef.current = false;
         }}
       >
         <div className="mx-auto flex max-w-3xl min-w-0 flex-col gap-4 px-6 py-6 [overflow-wrap:anywhere]">
@@ -485,7 +495,6 @@ export function ChatPanel({
               {switchNotice}
             </div>
           )}
-          <div ref={bottomRef} />
         </div>
       </div>
 
