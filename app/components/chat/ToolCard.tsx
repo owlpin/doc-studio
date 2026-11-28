@@ -150,15 +150,6 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
     case "excel_sheets":
     case "excel_lookup":
     case "excel_pivot":
-    case "recipe_apply":
-      return (
-        <div className="space-y-2">
-          <p>{out.label}</p>
-          <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
-        </div>
-      );
-    case "recipe_apply_many":
-      return <BatchResults results={out.results as BatchRow[]} />;
     case "excel_save_version":
     case "word_save_version":
       return (
@@ -295,34 +286,6 @@ function DraftResult({ docId, name, status, changes }: { docId: string; name: st
         <ExternalLink /> 查看
       </Button>
     </div>
-  );
-}
-
-type BatchRow = { docId: string; name: string; ok: boolean; status?: "applied" | "pending"; saved?: { docId: string; name: string }; notes: string[]; error?: string };
-
-/** One line per document of a batch recipe run: open it to review, or why it was skipped. */
-export function BatchResults({ results }: { results: BatchRow[] }) {
-  const { openDoc } = useDocActions();
-  return (
-    <ul className="space-y-1">
-      {results.map((r) => (
-        <li key={r.docId} className="flex items-center gap-2 rounded-md border bg-background px-2 py-1">
-          <span className={cn("size-1.5 shrink-0 rounded-full", !r.ok ? "bg-muted-foreground/40" : r.status === "pending" && !r.saved ? "bg-amber-500" : "bg-emerald-500")} />
-          <span className="min-w-0 flex-1 truncate" title={[r.error, ...r.notes].filter(Boolean).join("；")}>
-            <span className="font-medium">{r.saved?.name ?? r.name}</span>
-            <span className="text-muted-foreground">
-              {" · "}
-              {!r.ok ? r.error : r.saved ? "已保存" : r.status === "pending" ? "待确认" : "已应用到草稿"}
-            </span>
-          </span>
-          {r.ok && (
-            <Button variant="ghost" size="xs" onClick={() => openDoc(r.saved?.docId ?? r.docId)}>
-              <ExternalLink /> 打开
-            </Button>
-          )}
-        </li>
-      ))}
-    </ul>
   );
 }
 

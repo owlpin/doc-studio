@@ -27,16 +27,6 @@ const bridge: DocStudioBridge = {
     ipcRenderer.on("docs:externalError", listener);
     return () => ipcRenderer.removeListener("docs:externalError", listener);
   },
-  recipes: {
-    save: (docId, name) => ipcRenderer.invoke("recipes:save", docId, name),
-    list: () => ipcRenderer.invoke("recipes:list"),
-    matches: (docId) => ipcRenderer.invoke("recipes:matches", docId),
-    targets: (id) => ipcRenderer.invoke("recipes:targets", id),
-    applyMany: (id, docIds, save) => ipcRenderer.invoke("recipes:applyMany", id, docIds, save),
-    rename: (id, name) => ipcRenderer.invoke("recipes:rename", id, name),
-    remove: (id) => ipcRenderer.invoke("recipes:remove", id),
-    apply: (docId, id, sheet) => ipcRenderer.invoke("recipes:apply", docId, id, sheet),
-  },
   drafts: {
     undo: (docId) => ipcRenderer.invoke("drafts:undo", docId),
     redo: (docId) => ipcRenderer.invoke("drafts:redo", docId),

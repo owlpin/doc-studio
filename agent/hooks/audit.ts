@@ -2,7 +2,7 @@ import { call } from "eve/events";
 import { defineHook } from "eve/hooks";
 import { store } from "../lib/context";
 
-const WRITING_TOOLS = new Set(["excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup", "excel_pivot", "recipe_save", "recipe_apply", "recipe_delete", "excel_save_version", "excel_write", "report_generate", "word_edit", "word_format", "word_save_version", "word_create"]);
+const WRITING_TOOLS = new Set(["excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup", "excel_pivot", "excel_save_version", "excel_write", "report_generate", "word_edit", "word_format", "word_save_version", "word_create"]);
 
 /** Append every document-producing tool call to <workspace>/audit.jsonl. */
 export default defineHook({

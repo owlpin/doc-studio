@@ -1,7 +1,6 @@
 import type { DocMeta } from "../agent/lib/document-store";
 import type { SheetDiff } from "../agent/lib/drafts/engine";
 import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../agent/lib/drafts/ops";
-import type { BatchResult, RecipeInfo } from "../agent/lib/drafts/recipes";
 import type { Cell } from "../agent/lib/formats/excel/read";
 import type { WordDiff } from "../agent/lib/drafts/word-engine";
 import type { ExternalImport } from "./external-edit";
@@ -13,7 +12,7 @@ import type { Block as WordBlock } from "../agent/lib/formats/word/model";
 export type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetAlign, SheetWindow, WordCompare, WordRow };
 export type DocCompare = WordCompare | ExcelCompare;
 
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, RecipeInfo, SheetDiff, WordBlock, WordDiff, ExternalImport };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, SheetDiff, WordBlock, WordDiff, ExternalImport };
 
 export type DraftInfo = {
   /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
@@ -179,22 +178,6 @@ export type DocStudioBridge = {
   clientApp(docId: string): Promise<{ name: string | null; icon: string | null } | null>;
   onExternalImported(cb: (info: ExternalImport) => void): () => void;
   onExternalError(cb: (message: string) => void): () => void;
-  /** Reusable step lists captured from drafts (applied from the recipe menu or through the AI). */
-  recipes: {
-    /** Capture the document's accepted draft steps under `name` (same name replaces). */
-    save(docId: string, name: string): Promise<{ name: string; steps: number; skipped: number }>;
-    list(): Promise<RecipeInfo[]>;
-    /** Recipes whose columns all appear in one of the workbook's sheets (and the sheet to apply them to). */
-    matches(docId: string): Promise<{ id: string; name: string; sheet: string }[]>;
-    rename(id: string, name: string): Promise<RecipeInfo>;
-    remove(id: string): Promise<void>;
-    /** Spreadsheets the recipe fits; `blocked` says why one can't take part in a batch run. */
-    targets(id: string): Promise<{ docId: string; name: string; sheet: string; createdAt: string; blocked?: string }[]>;
-    /** Apply to several documents; with `save`, each result is saved as a new version without review. */
-    applyMany(id: string, docIds: string[], save: boolean): Promise<{ recipe: string; results: BatchResult[] }>;
-    /** Apply to the document's draft (big changes wait for review); `notes` are steps that didn't fit. */
-    apply(docId: string, id: string, sheet?: string): Promise<{ name: string; status: "applied" | "pending"; notes: string[] }>;
-  };
   drafts: {
     undo(docId: string): Promise<void>;
     redo(docId: string): Promise<void>;

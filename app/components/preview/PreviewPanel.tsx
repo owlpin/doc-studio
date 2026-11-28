@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Columns2, GitCompare, Save, FileSpreadsheet, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Columns2, GitCompare, Save, FileSpreadsheet, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
@@ -10,7 +10,6 @@ import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientAp
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { docIcon } from "../docs/docIcon";
 import { colLetter } from "./rangeLabel";
-import { RecipeMenu, RecipeSuggestion } from "./RecipeMenu";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -257,15 +256,6 @@ function PreviewPanelImpl({
               <Columns2 className={cn(split && "text-primary")} />
             </IconButton>
           )}
-          {excel && !versus && (
-            <RecipeMenu
-              docId={doc.id}
-              sheet={excel.sheet}
-              disabled={busy || pending.length > 0}
-              onApplied={() => void load()}
-              flash={flash}
-            />
-          )}
           {(doc.format === "word" || doc.format === "excel") && versions.length > 0 && (
             <CompareMenu
               versions={versions}
@@ -291,13 +281,6 @@ function PreviewPanelImpl({
         </div>
       </div>
 
-      {excel && mode === "clean" && !versus && (
-        <RecipeSuggestion
-          docId={doc.id}
-          flash={flash}
-          onApplied={(s) => (s === excel.sheet ? void load() : setSheet(s))}
-        />
-      )}
       {mode === "draft" && drafted && (
         <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5">
           <span className="size-1.5 shrink-0 rounded-full bg-sky-500" />
@@ -318,21 +301,6 @@ function PreviewPanelImpl({
               "保存为新版本"
             )}
           </Button>
-          {excel && (
-          <DraftMore
-            disabled={busy}
-            onSaveRecipe={async (name) => {
-              try {
-                const r = await bridge!.recipes.save(doc.id, name);
-                flash(`已存为配方「${r.name}」（${r.steps} 步${r.skipped ? `，${r.skipped} 步与具体数据有关未存入` : ""}）`);
-                return true;
-              } catch (e) {
-                flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-                return false;
-              }
-            }}
-          />
-          )}
         </div>
       )}
 
@@ -423,64 +391,6 @@ function PreviewPanelImpl({
           <SheetTabs sheets={excel.sheets} active={excel.sheet} onSelect={setSheet} />
         </>
       ) : null}
-    </div>
-  );
-}
-
-/** Draft bar "⋯" menu. Its one item, 存为配方, keeps the current steps for reuse (applied from the toolbar's 配方 menu or via the AI). */
-function DraftMore({ disabled, onSaveRecipe }: { disabled: boolean; onSaveRecipe: (name: string) => Promise<boolean> }) {
-  const [open, setOpen] = useState<null | "menu" | "recipe">(null);
-  const [name, setName] = useState("");
-  const [saving, setSaving] = useState(false);
-  useEffect(() => {
-    if (!open) return;
-    const close = () => setOpen(null);
-    window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
-  }, [open]);
-  const submit = async () => {
-    if (!name.trim() || saving) return;
-    setSaving(true);
-    const ok = await onSaveRecipe(name.trim());
-    setSaving(false);
-    if (ok) {
-      setOpen(null);
-      setName("");
-    }
-  };
-  return (
-    <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
-      <Button variant="ghost" size="icon-xs" aria-label="更多" title="更多" disabled={disabled} onClick={() => setOpen((o) => (o ? null : "menu"))}>
-        <MoreHorizontal />
-      </Button>
-      {open === "menu" && (
-        <div className="absolute top-8 right-0 z-50 min-w-36 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
-          <button type="button" className="flex w-full rounded-sm px-2 py-1.5 text-left hover:bg-accent" onClick={() => setOpen("recipe")}>
-            存为配方…
-          </button>
-        </div>
-      )}
-      {open === "recipe" && (
-        <div className="absolute top-8 right-0 z-50 flex w-64 flex-col gap-2 rounded-md border bg-popover p-2.5 text-xs text-popover-foreground shadow-md">
-          <div className="font-medium">把这次的处理步骤存成配方</div>
-          <div className="text-muted-foreground">下次拿到同样结构的表，在工具栏的「配方」里一键套用，或对 AI 说「用这个配方处理」。</div>
-          <input
-            autoFocus
-            value={name}
-            maxLength={40}
-            placeholder="配方名称，如：月度销售清洗"
-            className="h-7 rounded border bg-background px-2 outline-none focus:ring-1 focus:ring-ring"
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit();
-              else if (e.key === "Escape") setOpen(null);
-            }}
-          />
-          <Button size="xs" className="self-end" disabled={!name.trim() || saving} onClick={() => void submit()}>
-            {saving ? "保存中…" : "保存"}
-          </Button>
-        </div>
-      )}
     </div>
   );
 }

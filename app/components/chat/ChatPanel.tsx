@@ -57,7 +57,6 @@ const EDITING_TOOLS = new Set([
   "excel_sheets",
   "excel_lookup",
   "excel_pivot",
-  "recipe_apply",
   "word_edit",
   "word_format",
 ]);
