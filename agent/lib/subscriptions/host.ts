@@ -2,6 +2,7 @@ import type { LanguageModelV4, LanguageModelV4Content, LanguageModelV4GenerateRe
 import type { AuthorizeResult, ModelEntry, PluginAuth, PluginHooks, UsageResult } from "./plugins.mjs";
 import { createOwlpinModel, FREE_MODEL, isFreeOwlpinModel, OWLPIN_LABEL, owlpinExpired } from "../owlpin";
 import { readSubscriptions, updateSubscriptions, type AuthRecord, type ModelSource, type SubscriptionId } from "./store";
+import { timedFetch } from "../timed-fetch";
 
 /**
  * A minimal host for the magpie community's OpenCode provider plugins (see plugins.mjs).
@@ -190,7 +191,7 @@ export async function createSubscriptionModel(id: SubscriptionId, model: string)
   const { baseURL, fetch } = await loaderFor(id);
   const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
   // The provider name is the subscription's, so eve never attaches a vendor's native tools to it.
-  const m = createOpenAICompatible({ name: id, baseURL, apiKey: "subscription", fetch, includeUsage: true })(model);
+  const m = createOpenAICompatible({ name: id, baseURL, apiKey: "subscription", fetch: timedFetch(fetch), includeUsage: true })(model);
   return streamOnly(m as LanguageModelV4);
 }
 

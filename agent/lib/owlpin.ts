@@ -1,5 +1,6 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { OwlpinAuth } from "./subscriptions/store";
+import { timedFetch } from "./timed-fetch";
 
 /**
  * The Owlpin account (cn-owlpin-payload). Signed-in users chat through the backend's OpenAI-compatible
@@ -53,5 +54,6 @@ export async function createOwlpinModel(auth: OwlpinAuth, modelId: string = FREE
     baseURL: `${owlpinApiBase()}/api/llm/v1`,
     headers: { Authorization: `JWT ${auth.token}`, "X-Owlpin-Client": OWLPIN_CLIENT, "Accept-Language": "zh-CN" },
     includeUsage: true,
+    fetch: timedFetch(),
   })(modelId) as LanguageModelV4;
 }
