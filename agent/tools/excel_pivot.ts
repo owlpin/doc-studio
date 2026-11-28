@@ -6,6 +6,7 @@ import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
 import { quoteSheet } from "../lib/drafts/engine";
 import type { DraftOp } from "../lib/drafts/ops";
 import { colLetter } from "../lib/formats/excel/a1";
+import { toNumber } from "../lib/formats/excel/expr";
 import type { Cell } from "../lib/formats/excel/read";
 import { compileFilters, resolveColumn, valueType } from "../lib/formats/excel/table";
 import { docIdSchema, filterSchema, sheetSchema } from "../lib/formats/excel/schemas";
@@ -99,7 +100,9 @@ export default defineTool({
     const criteriaFor = (f: NonNullable<typeof filters>[number]): string | null => {
       const v = f.value;
       if (Array.isArray(v) || v === undefined || v === null) return null;
-      const s = String(v).replace(/"/g, '""');
+      // Comparisons don't take wildcards; <> and contains do, so escape * ? ~ there.
+      const raw = String(v).replace(/"/g, '""');
+      const s = f.op === "ne" || f.op === "contains" ? raw.replace(/[~*?]/g, "~$&") : raw;
       switch (f.op) {
         case "eq": return typeof v === "number" ? String(v) : literal(String(v));
         case "ne": return `"<>${s}"`;
@@ -116,6 +119,9 @@ export default defineTool({
     if ([...rcs, ...(cc === undefined ? [] : [cc])].some(isDate)) why.push("按日期分组");
     if (filterCrit.some((f) => f.crit === null)) why.push("筛选条件无法写成公式");
     if (filterCrit.some((f) => isDate(f.col))) why.push("按日期筛选");
+    // Filters trim text and read "1,200" as a number; criteria match the cell as written.
+    const loose = (c: number) => t.rows.some((r) => typeof r[c] === "string" && ((r[c] as string) !== (r[c] as string).trim() || toNumber(r[c]) !== null));
+    if (filterCrit.some((f) => loose(f.col))) why.push("筛选列含首尾空格或文本型数字");
     // Excel criteria ignore case and treat 1 and "1" alike: keys that only differ that way would
     // be summed together by the formulas while the groups keep them apart.
     const collides = (keys: Cell[]) => {

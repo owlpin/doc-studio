@@ -29,7 +29,7 @@ export default defineTool({
     const scan = (p: Para, id: string, cell?: string) => {
       const text = paraText(p);
       for (const m of text.matchAll(re)) {
-        if (!m[0]) break;
+        if (!m[0]) continue; // empty match (e.g. \d*): matchAll moves on by itself
         total++;
         if (matches.length >= limit) continue;
         const s = Math.max(0, m.index - CONTEXT);

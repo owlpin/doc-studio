@@ -26,18 +26,35 @@ export function inlineMarkup(p: Para): string {
     bold = b;
     italic = i;
   };
+  // Whitespace at the edges of a run is written outside its markers ("*斜体* 正文", not
+  // "*斜体 * 正文"): a lone `*` between spaces reads back as a literal asterisk.
+  let pending = "";
   for (const r of p.runs) {
     if (isText(r)) {
       // Markup around whitespace-only text is noise: keep the current state.
-      if (r.t.trim()) set(!!r.m.bold, !!r.m.italic);
-      out += escapeText(r.t);
+      if (!r.t.trim()) {
+        pending += escapeText(r.t);
+        continue;
+      }
+      const [, lead, core, trail] = /^(\s*)([\s\S]*?)(\s*)$/.exec(r.t)!;
+      if (!out) {
+        out = pending + escapeText(lead!);
+        pending = "";
+        set(!!r.m.bold, !!r.m.italic);
+        out += escapeText(core!);
+      } else {
+        set(!!r.m.bold, !!r.m.italic);
+        out += pending + escapeText(lead! + core!);
+      }
+      pending = escapeText(trail!);
     } else if (isInline(r)) {
       set(false, false);
-      out += r.inline;
+      out += pending + r.inline;
+      pending = "";
     }
   }
   set(false, false);
-  return out;
+  return out + pending;
 }
 
 /** Numbers of numbered list items, per block id (restarting per list and level like Word does by default). */

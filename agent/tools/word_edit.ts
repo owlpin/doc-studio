@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { describeWordChanges, summarizeWordDiff } from "../lib/drafts/word-engine";
+import { describeWordChanges, makeRegex, summarizeWordDiff } from "../lib/drafts/word-engine";
 import type { WordOp } from "../lib/drafts/word-ops";
 import { type Block, paraText } from "../lib/formats/word/model";
 import { indexOfBlock } from "../lib/formats/word/text";
@@ -74,7 +74,7 @@ function toOps(blocks: Block[], edits: Edit[]): WordOp[] {
       case "replace": {
         let ids = e.ids;
         if (!ids) {
-          const re = new RegExp(e.regex ? e.find : e.find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), e.caseSensitive ? "g" : "gi");
+          const re = makeRegex(e.find, e.regex, e.caseSensitive);
           ids = blocks.filter((b) => blockMatches(b, re)).map((b) => b.id);
           if (!ids.length) throw new Error(`全文没有找到「${e.find}」。`);
         }

@@ -197,12 +197,35 @@ function mapParas(b: Block, fn: (p: Para) => Para): Block {
   return b;
 }
 
-function makeRegex(find: string, regex = false, caseSensitive = false): RegExp {
+export function makeRegex(find: string, regex = false, caseSensitive = false): RegExp {
+  let re: RegExp;
   try {
-    return new RegExp(regex ? find : find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "g" : "gi");
+    re = new RegExp(regex ? find : find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "g" : "gi");
   } catch (e) {
     throw new Error(`正则表达式无效：${(e as Error).message}`);
   }
+  // A pattern that matches nothing (x*, \d?…) would insert the replacement between every character.
+  if (new RegExp(re.source, re.flags.replace("g", "")).test("")) throw new Error(`正则表达式「${find}」能匹配空字符串，请改成至少匹配一个字符的写法`);
+  return re;
+}
+
+/**
+ * Replace in paragraph text, leaving ⟦…⟧ object placeholders alone (a hit inside one would break
+ * the object). A literal replacement is inserted as is ($& / $$ only mean something with regex).
+ */
+function replaceOutsidePlaceholders(text: string, re: RegExp, replacement: string, regex: boolean): { text: string; hits: number } {
+  let hits = 0;
+  const out = text
+    .split(/(⟦[^⟧]*⟧)/)
+    .map((part) => {
+      if (part.startsWith("⟦") && part.endsWith("⟧")) return part;
+      const n = part.match(re)?.length ?? 0;
+      if (!n) return part;
+      hits += n;
+      return regex ? part.replace(re, replacement) : part.replace(re, () => replacement);
+    })
+    .join("");
+  return { text: out, hits };
 }
 
 const isLocked = (b: Block | undefined) => b?.type === "p" && !!b.locked;
@@ -290,10 +313,8 @@ function applyOp(state: WordState, op: WordOp): string {
         const i = indexOfBlock(state, id);
         state[i] = mapParas(state[i]!, (p) => {
           const text = paraText(p);
-          const hits = text.match(re)?.length ?? 0;
-          if (!hits) return p;
-          const next = text.replace(re, op.replace);
-          if (next === text) return p;
+          const { text: next, hits } = replaceOutsidePlaceholders(text, re, op.replace, Boolean(op.regex));
+          if (!hits || next === text) return p;
           count += hits;
           return rewritePara(p, parseInlineMarkup(next, false));
         });

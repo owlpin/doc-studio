@@ -603,3 +603,54 @@ describe("review fixes", async () => {
     expect(state.map((b) => b.id)).toEqual(["b1", "b0"]);
   });
 });
+
+describe("word fixes", async () => {
+  const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+  const { inlineMarkup, parseInlineMarkup } = await import("../agent/lib/formats/word/text");
+  const { markdownToBlocks } = await import("../agent/lib/formats/word/markdown");
+  const search = (await import("../agent/tools/word_search")).default as any;
+  const { DocumentStore } = await import("../agent/lib/document-store");
+  const ctx = { abortSignal: new AbortController().signal } as any;
+  const fresh = async () => structuredClone((await readDocx(sample)).blocks);
+  const textOf = (blocks: Block[], id: string) => paraText(blocks.find((b) => b.id === id) as Para);
+
+  it("rejects patterns that match nothing, and inserts literal replacements as written", async () => {
+    const state = await fresh();
+    expect(() => applyWordOps(state, [{ kind: "replace", ids: ["b5"], find: "x*", replace: "Q", regex: true }])).toThrow(/空字符串/);
+    applyWordOps(state, [{ kind: "replace", ids: ["b5"], find: "华东", replace: "$$5 $&" }]);
+    expect(textOf(state, "b5")).toBe("$$5 $&增长最快");
+    applyWordOps(state, [{ kind: "replace", ids: ["b5"], find: "(增长)", replace: "[$1]", regex: true }]);
+    expect(textOf(state, "b5")).toBe("$$5 $&[增长]最快");
+  });
+
+  it("leaves object placeholders alone when replacing", async () => {
+    const state = await fresh();
+    const before = textOf(state, "b2");
+    const ph = /⟦[^⟧]*⟧/.exec(before)![0];
+    const inner = ph.slice(1, 2);
+    expect(() => applyWordOps(state, [{ kind: "replace", ids: ["b2"], find: inner, replace: "Z" }])).not.toThrow(/占位符/);
+    expect(textOf(state, "b2")).toContain(ph);
+  });
+
+  it("word_search keeps scanning past empty matches", async () => {
+    const docId = (await new DocumentStore().importFile(sample)).id;
+    const out = await search.execute(search.inputSchema.parse({ docId, query: "\\d+|\\d*", regex: true }), ctx);
+    expect(out.matches.some((m: { id: string }) => m.id === "b2")).toBe(true);
+  });
+
+  it("round-trips italic text that ends in a space", () => {
+    const para: Para = { type: "p", id: "x", role: "p", runs: [{ t: "斜体 ", m: { italic: true } }, { t: " 正文", m: {} }] };
+    const text = inlineMarkup(para);
+    expect(text).toBe("*斜体*  正文");
+    const units = parseInlineMarkup(text);
+    expect(units.map((u) => u.s).join("")).toBe("斜体  正文");
+    expect(units.find((u) => u.s === "正")!.italic).toBe(false);
+  });
+
+  it("reads single-dash table separators and skips separator-only tables", () => {
+    const [t] = markdownToBlocks("| a | b |\n|-|:-:|\n| 1 | - |", "t") as TableBlock[];
+    expect(t!.rows).toHaveLength(2);
+    expect(paraText(t!.rows[1]!.cells[1]!.paras[0]!)).toBe("-");
+    expect(markdownToBlocks("|---|---|", "t")).toEqual([]);
+  });
+});

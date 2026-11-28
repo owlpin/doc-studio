@@ -18,7 +18,8 @@ export function markdownToBlocks(markdown: string, prefix: string): Block[] {
       const rows: string[] = [];
       while (i < lines.length && lines[i]!.trim().startsWith("|")) rows.push(lines[i++]!.trim());
       i--;
-      blocks.push(tableBlock(rows, nextId()));
+      const table = tableBlock(rows, nextId());
+      if (table) blocks.push(table);
       continue;
     }
     blocks.push(paragraph(line, nextId()));
@@ -89,12 +90,15 @@ function splitRow(row: string): string[] {
   return cells;
 }
 
-function tableBlock(rows: string[], id: string): TableBlock {
+/** A Markdown table; undefined when it has no rows besides a separator (Word needs at least one row). */
+function tableBlock(rows: string[], id: string): TableBlock | undefined {
   const parsed = rows.map(splitRow);
-  const isSep = (r: string[]) => r.every((c) => /^:?-{2,}:?$/.test(c));
+  // GFM: the delimiter row is the second line, and one dash per cell is enough (|-|:-:|).
+  const isSep = (r: string[]) => r.every((c) => /^:?-+:?$/.test(c));
   const hasHeader = parsed.length > 1 && isSep(parsed[1]!);
-  const data = parsed.filter((r) => !isSep(r));
-  const cols = Math.max(...data.map((r) => r.length));
+  const data = hasHeader ? parsed.filter((_, i) => i !== 1) : parsed.length === 1 && isSep(parsed[0]!) ? [] : parsed;
+  if (!data.length) return undefined;
+  const cols = Math.max(1, ...data.map((r) => r.length));
   return {
     type: "table",
     id,

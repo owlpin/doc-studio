@@ -995,3 +995,12 @@ describe("excel_edit matrices", () => {
     await expect(run(edit, { docId, sheet: "销售", actions: [{ type: "set", range: "H1:H2", values: [[1, 2], [3, 4]] }] })).rejects.toThrow(/放不下/);
   });
 });
+
+describe("excel_pivot filters", () => {
+  it("writes values, not formulas, when a filter column has padded text", async () => {
+    const docId = await importSales("透视筛选.xlsx");
+    const out = await run(pivotTool, { docId, sheet: "销售", rows: ["产品"], value: { fn: "sum", column: "单价" }, filters: [{ column: "区域", op: "eq", value: "华北" }] });
+    expect(out.formulas).toBe(false);
+    expect(pivotTool.toModelOutput(out).value).toMatch(/首尾空格/);
+  });
+});
