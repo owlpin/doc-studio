@@ -861,6 +861,15 @@ describe("charts survive saving a draft", () => {
       "<c:f>'C''s'!$A$1:$A$3</c:f><c:f>'数据'!$B$1</c:f><c:f>('数据'!$A$1,Sheet10!$A$1)</c:f>",
     );
   });
+
+  it("renameInFormulas swaps and chains in one pass, and escapes XML", () => {
+    const xml = "<c:f>A!$A$1</c:f><c:f>B!$A$1</c:f><c:f>'R&amp;D'!$A$1</c:f>";
+    expect(renameInFormulas(xml, new Map([["A", "B"], ["B", "A"]]))).toBe("<c:f>'B'!$A$1</c:f><c:f>'A'!$A$1</c:f><c:f>'R&amp;D'!$A$1</c:f>");
+    expect(renameInFormulas(xml, new Map([["A", "B"], ["B", "C"]]))).toBe("<c:f>'B'!$A$1</c:f><c:f>'C'!$A$1</c:f><c:f>'R&amp;D'!$A$1</c:f>");
+    expect(renameInFormulas(xml, new Map([["R&D", "研<发>"], ["A", "X&Y"]]))).toBe(
+      "<c:f>'X&amp;Y'!$A$1</c:f><c:f>B!$A$1</c:f><c:f>'研&lt;发&gt;'!$A$1</c:f>",
+    );
+  });
 });
 
 describe("draft regressions", () => {
@@ -974,5 +983,15 @@ describe("draft store locking", () => {
     await st.update("d_aaaaaa02", (d) => void d.entries.push({ id: "e1" } as any));
     expect(await stat(lock).catch(() => null)).toBeNull();
     expect((await st.read("d_aaaaaa02"))!.entries).toHaveLength(1);
+  });
+});
+
+describe("excel_edit matrices", () => {
+  it("a single cell is the corner of the matrix; a too-small range is an error", async () => {
+    const docId = await importSales("矩阵.xlsx");
+    await run(edit, { docId, sheet: "销售", actions: [{ type: "set", range: "H1", values: [[1, 2], [3, 4]] }] });
+    const rows = (await drafts().load(docId)).current.sheets[0]!.rows;
+    expect([rows[0]![7], rows[0]![8], rows[1]![7], rows[1]![8]]).toEqual([1, 2, 3, 4]);
+    await expect(run(edit, { docId, sheet: "销售", actions: [{ type: "set", range: "H1:H2", values: [[1, 2], [3, 4]] }] })).rejects.toThrow(/放不下/);
   });
 });

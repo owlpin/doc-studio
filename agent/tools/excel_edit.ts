@@ -48,6 +48,16 @@ function toOps(sheet: string, actions: Action[], dims: { rows: number; cols: num
       case "formula":
       case "clear": {
         const r = parseRange(a.range, Math.max(dims.rows, 1), Math.max(dims.cols, 1));
+        if (a.type === "set" && Array.isArray(a.values)) {
+          const height = a.values.length;
+          const width = Math.max(0, ...a.values.map((line) => line.length));
+          // One cell given: it's the top-left corner of the matrix.
+          if (r.r0 === r.r1 && r.c0 === r.c1) {
+            r.r1 = r.r0 + Math.max(height, 1) - 1;
+            r.c1 = r.c0 + Math.max(width, 1) - 1;
+          } else if (height > r.r1 - r.r0 + 1 || width > r.c1 - r.c0 + 1)
+            throw new Error(`范围 ${a.range} 是 ${r.r1 - r.r0 + 1} 行 × ${r.c1 - r.c0 + 1} 列，放不下 ${height} 行 × ${width} 列的数据；请扩大范围或只写左上角单元格`);
+        }
         const n = (r.r1 - r.r0 + 1) * (r.c1 - r.c0 + 1);
         cellsTotal += n;
         if (n <= 0 || cellsTotal > MAX_CELLS) throw new Error(`范围 ${a.range} 过大或无效（单次最多 ${MAX_CELLS} 个单元格）`);

@@ -64,9 +64,7 @@ export async function writeAppendingSheets(basePath: string, outPath: string, sh
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(basePath);
   for (const s of sheets) {
-    let name = safeSheetName(s.name);
-    for (let i = 2; wb.getWorksheet(name); i++) name = safeSheetName(`${s.name} ${i}`);
-    const ws = wb.addWorksheet(name);
+    const ws = wb.addWorksheet(uniqueSheetName(s.name, wb.worksheets.map((w) => w.name)));
     if ("table" in s) fillTable(ws, s.table);
     else fillGrid(ws, s.grid);
   }
@@ -160,8 +158,23 @@ export function toDate(s: string): Date | undefined {
 }
 
 export function safeSheetName(name: string): string {
-  const cleaned = name.replace(/[\\/*?:[\]]/g, "_").trim() || "Sheet";
-  return cleaned.slice(0, 31);
+  // Excel rejects \ / * ? : [ ], a leading or trailing apostrophe, and the reserved name "History".
+  let cleaned = name.replace(/[\\/*?:[\]]/g, "_").trim().slice(0, 31).replace(/^'+|'+$/g, "").trim();
+  if (!cleaned) cleaned = "Sheet";
+  if (cleaned.toLowerCase() === "history") cleaned = `${cleaned}_`;
+  return cleaned;
+}
+
+/** `safeSheetName(name)`, numbered ("名称 2") until it differs from `taken` ignoring case, as Excel requires. */
+export function uniqueSheetName(name: string, taken: Iterable<string>): string {
+  const used = new Set([...taken].map((t) => t.toLowerCase()));
+  const base = safeSheetName(name);
+  if (!used.has(base.toLowerCase())) return base;
+  for (let i = 2; ; i++) {
+    const suffix = ` ${i}`;
+    const candidate = safeSheetName(`${base.slice(0, 31 - suffix.length)}${suffix}`);
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
 }
 
 /** Grid -> CSV text (UTF-8 with BOM so Excel opens Chinese correctly). */

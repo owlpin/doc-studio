@@ -4,7 +4,7 @@ import { loadSheet, store } from "../lib/excel-context";
 import type { Cell } from "../lib/formats/excel/read";
 import { docIdSchema, querySchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { queryTable, resolveColumn, valueKey, type Table } from "../lib/formats/excel/table";
-import { safeSheetName, writeNewWorkbook } from "../lib/formats/excel/write";
+import { safeSheetName, uniqueSheetName, writeNewWorkbook } from "../lib/formats/excel/write";
 
 const sourceSchema = z.object({
   docId: docIdSchema,
@@ -109,12 +109,10 @@ export default defineTool({
     }
 
     // Unique, Excel-safe sheet names.
-    const used = new Set<string>();
+    const used: string[] = [];
     for (const s of outSheets) {
-      let n = safeSheetName(s.name);
-      for (let i = 2; used.has(n.toLowerCase()); i++) n = safeSheetName(`${s.name.slice(0, 27)} ${i}`);
-      used.add(n.toLowerCase());
-      s.name = n;
+      s.name = uniqueSheetName(s.name, used);
+      used.push(s.name);
     }
 
     const meta = await store().create({

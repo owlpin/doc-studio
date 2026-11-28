@@ -18,18 +18,28 @@ export type SheetFate = {
   restructured: boolean;
 };
 
-/** `'Sheet'!` / `Sheet!` references to `from` inside chart formulas, renamed to `to`. */
+const ENTITIES: Record<string, string> = { apos: "'", quot: '"', lt: "<", gt: ">", amp: "&" };
+const decodeXml = (s: string) => s.replace(/&(apos|quot|lt|gt|amp);/g, (_, e: string) => ENTITIES[e]!);
+const encodeXml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+/** `'Quoted Name'!` or a bare `Name!` (after a start/separator, so `Sheet10!` isn't `Sheet1!`). */
+const SHEET_REF = /'((?:[^']|'')+)'!|(^|[(,\s])([A-Za-z_一-鿿][\w.一-鿿]*)!/g;
+
+/**
+ * `'Sheet'!` / `Sheet!` references inside chart formulas, renamed through `renames` in one pass
+ * (so swaps and chains like A→B, B→C don't compound), XML-decoded before and encoded after.
+ */
 export function renameInFormulas(xml: string, renames: Map<string, string>): string {
   if (!renames.size) return xml;
   const quote = (s: string) => `'${s.replace(/'/g, "''")}'`;
-  const bare = (s: string) => /^[A-Za-z_一-鿿][\w.一-鿿]*$/.test(s);
-  return xml.replace(/(<c:f>)([^<]*)(<\/c:f>)/g, (_, open: string, f: string, close: string) => {
-    let out = f.replace(/&apos;/g, "'");
-    for (const [from, to] of renames) {
-      out = out.split(`${quote(from)}!`).join(`${quote(to)}!`);
-      if (bare(from)) out = out.replace(new RegExp(`(^|[(,\\s])${from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}!`, "g"), `$1${quote(to)}!`);
-    }
-    return open + out + close;
+  return xml.replace(/(<c:f>)([^<]*)(<\/c:f>)/g, (whole, open: string, f: string, close: string) => {
+    let changed = false;
+    const out = decodeXml(f).replace(SHEET_REF, (m, quoted: string | undefined, pre: string | undefined, bare: string | undefined) => {
+      const to = renames.get(quoted !== undefined ? quoted.replace(/''/g, "'") : bare!);
+      if (to === undefined) return m;
+      changed = true;
+      return `${quoted !== undefined ? "" : pre}${quote(to)}!`;
+    });
+    return changed ? open + encodeXml(out) + close : whole;
   });
 }
 
@@ -37,7 +47,7 @@ export function renameInFormulas(xml: string, renames: Map<string, string>): str
 function referencedSheets(xml: string): Set<string> {
   const names = new Set<string>();
   for (const [, f] of xml.matchAll(/<c:f>([^<]*)<\/c:f>/g)) {
-    const s = f!.replace(/&apos;/g, "'");
+    const s = decodeXml(f!);
     for (const m of s.matchAll(/'((?:[^']|'')+)'!|([^'!(),\s]+)!/g)) names.add(m[1] ? m[1].replace(/''/g, "'") : m[2]!);
   }
   return names;

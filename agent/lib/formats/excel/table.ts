@@ -50,13 +50,20 @@ export function tableFromGrid(grid: SheetGrid, headerRow = detectHeaderRow(grid)
   // Drop trailing columns that have no header and no data.
   while (width > 0 && header[width - 1] == null && grid.rows.every((r) => r[width - 1] == null)) width--;
 
-  const seen = new Map<string, number>();
-  const columns = Array.from({ length: width }, (_, c) => {
-    let name = header[c] == null || String(header[c]).trim() === "" ? `列${colLetter(c)}` : String(header[c]).trim();
-    const n = seen.get(name) ?? 0;
-    seen.set(name, n + 1);
-    if (n > 0) name = `${name}_${n + 1}`;
-    return name;
+  const raw = Array.from({ length: width }, (_, c) =>
+    header[c] == null || String(header[c]).trim() === "" ? `列${colLetter(c)}` : String(header[c]).trim(),
+  );
+  // Repeated headers get _2, _3…, skipping names another column already has (A, A, A_2 -> A, A_3, A_2).
+  const reserved = new Set(raw);
+  const used = new Set<string>();
+  const columns = raw.map((name) => {
+    let out = name;
+    for (let n = 2; used.has(out); n++) {
+      out = `${name}_${n}`;
+      if (reserved.has(out)) out = name; // keep looking
+    }
+    used.add(out);
+    return out;
   });
   const rows = grid.rows
     .slice(headerRow + 1)
@@ -155,6 +162,9 @@ function compare(a: Cell, b: Cell): number {
   const na = toNumber(a);
   const nb = toNumber(b);
   if (na !== null && nb !== null) return na - nb;
+  // Numbers before text: a consistent order even when a column mixes both.
+  if (na !== null) return -1;
+  if (nb !== null) return 1;
   return compareText(String(a), String(b));
 }
 
@@ -225,7 +235,8 @@ function sortRows(table: Table, by: { column: string; dir?: "asc" | "desc" }[]):
       // keep nulls last regardless of direction
       if (x.blank !== y.blank) return x.blank ? 1 : -1;
       if (x.blank || x.v === y.v) continue;
-      const d = x.n !== null && y.n !== null ? x.n - y.n : compareText(x.s, y.s);
+      // Numbers before text, so a column mixing both still sorts consistently.
+      const d = x.n !== null && y.n !== null ? x.n - y.n : x.n !== null ? -1 : y.n !== null ? 1 : compareText(x.s, y.s);
       if (d !== 0) return d * keys[i]!.sign;
     }
     return 0;
@@ -248,10 +259,10 @@ export function queryTable(table: Table, spec: QuerySpec, defaultLimit = 100): Q
     const aggCols = aggs.map((a) => (a.column ? resolveColumn(table, a.column) : -1));
     const groups = new Map<string, { key: Cell[]; rows: Cell[][] }>();
     for (const r of result.rows) {
-      const key = groupCols.map((c) => r[c] ?? null);
-      const k = JSON.stringify(key);
+      // Group by valueKey so "北京" and "北京 ", 1 and "1" are one group, as filters treat them.
+      const k = JSON.stringify(groupCols.map((c) => valueKey(r[c] ?? null)));
       let g = groups.get(k);
-      if (!g) groups.set(k, (g = { key, rows: [] }));
+      if (!g) groups.set(k, (g = { key: groupCols.map((c) => r[c] ?? null), rows: [] }));
       g.rows.push(r);
     }
     if (groups.size === 0 && groupCols.length === 0) groups.set("[]", { key: [], rows: [] });

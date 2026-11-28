@@ -6,7 +6,7 @@ import { loadExcelDoc, loadSheet, store, toMarkdownTable } from "../lib/excel-co
 import { buildChart, chartToTable, chartToolInputSchema } from "../lib/formats/excel/chart";
 import { addNativeCharts, chartOnSheet } from "../lib/formats/excel/native-chart";
 import type { SheetGrid } from "../lib/formats/excel/read";
-import { safeSheetName, writeAppendingSheets, writeNewWorkbook } from "../lib/formats/excel/write";
+import { uniqueSheetName, writeAppendingSheets, writeNewWorkbook } from "../lib/formats/excel/write";
 
 export default defineTool({
   label: { start: ({ title }) => `生成图表：${title}` },
@@ -25,10 +25,7 @@ export default defineTool({
     const doc = await loadExcelDoc(docId);
     if (doc.draft.draft?.entries.length)
       throw new Error(`「${doc.meta.name}」有未保存的修改，请先保存为新版本，再把图表放进工作簿。`);
-    const taken = new Set(doc.wb.sheets.map((s) => s.name));
-    const stem = safeSheetName(`图表-${chart.title}`);
-    let chartSheet = stem;
-    for (let i = 2; taken.has(chartSheet); i++) chartSheet = safeSheetName(`${stem.slice(0, 27)} ${i}`);
+    const chartSheet = uniqueSheetName(`图表-${chart.title}`, doc.wb.sheets.map((s) => s.name));
     const laid = chartOnSheet(chart, chartSheet);
     const sheetGrid: SheetGrid = {
       name: chartSheet,

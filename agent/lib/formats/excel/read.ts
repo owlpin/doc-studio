@@ -107,6 +107,8 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
     : XLSX.read(buf, { ...opts, type: "buffer" });
 
   const hiddenFlags = wb.Workbook?.Sheets ?? [];
+  // Older Mac workbooks count days from 1904: serial 0 is 1904-01-01, not 1900-01-00.
+  const date1904 = Boolean((wb.Workbook?.WBProps as { date1904?: boolean } | undefined)?.date1904);
   return {
     sheets: wb.SheetNames.map((name, i) => {
       const ws = wb.Sheets[name]!;
@@ -131,7 +133,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
               (formulas[r] ??= {})[c] = cell.f;
               for (const ref of sheetRefs(cell.f)) refs.add(ref);
             }
-            row[c] = csv ? csvCellValue(cell, XLSX.SSF) : cellValue(cell, XLSX.SSF);
+            row[c] = csv ? csvCellValue(cell, XLSX.SSF, date1904) : cellValue(cell, XLSX.SSF, date1904);
           }
         }
         rows.push(row);
@@ -171,12 +173,12 @@ export function sheetRefs(formula: string): string[] {
 type XlsxCell = { t: string; v?: unknown; w?: string; z?: string | number; f?: string };
 type Ssf = typeof import("xlsx").SSF;
 
-function cellValue(cell: XlsxCell, SSF: Ssf): Cell {
+function cellValue(cell: XlsxCell, SSF: Ssf, date1904 = false): Cell {
   switch (cell.t) {
     case "n": {
       const v = cell.v as number;
       if (!Number.isFinite(v)) return null;
-      if (cell.z !== undefined && SSF.is_date(cell.z)) return excelDateToString(v, SSF);
+      if (cell.z !== undefined && SSF.is_date(cell.z)) return excelDateToString(v, SSF, String(cell.z), date1904);
       return v;
     }
     case "b":
@@ -199,13 +201,13 @@ function cellValue(cell: XlsxCell, SSF: Ssf): Cell {
  * "true"). Keep a guessed number only when it is a plain decimal that survives the round trip;
  * everything else stays as the text that was in the file.
  */
-function csvCellValue(cell: XlsxCell, SSF: Ssf): Cell {
+function csvCellValue(cell: XlsxCell, SSF: Ssf, date1904 = false): Cell {
   if ((cell.t === "n" || cell.t === "b" || cell.t === "d") && !cell.f && typeof cell.w === "string") {
     const w = cell.w.trim();
     if (cell.t === "n" && isPlainNumber(w)) return Number(w);
     return cell.w === "" ? null : cell.w;
   }
-  return cellValue(cell, SSF);
+  return cellValue(cell, SSF, date1904);
 }
 
 /** "12", "-3.5", "0.25", "1.50" — but not "00123", "1e5", "45%" or digits past double precision. */
@@ -215,9 +217,25 @@ function isPlainNumber(s: string): boolean {
   return digits.length <= 15;
 }
 
-/** Serial date -> "YYYY-MM-DD" or "YYYY-MM-DD HH:mm:ss" (no timezone shifting). */
-function excelDateToString(serial: number, SSF: Ssf): string {
-  const d = SSF.parse_date_code(serial);
+/**
+ * Serial date -> "YYYY-MM-DD" or "YYYY-MM-DD HH:mm:ss" (no timezone shifting). A time-only format
+ * (hh:mm, [h]:mm:ss…) gives "HH:mm[:ss]" instead of a date on 1900-01-00; elapsed formats ([h])
+ * keep hours past 24.
+ */
+function excelDateToString(serial: number, SSF: Ssf, format = "", date1904 = false): string {
+  const fmt = format
+    .toLowerCase()
+    .replace(/"[^"]*"/g, "")
+    .replace(/\\./g, "")
+    .replace(/\[(?![hms]+\])[^\]]*\]/g, "");
+  if (!/[yd]/.test(fmt) && /[hs]/.test(fmt)) {
+    const elapsed = /\[h+\]/.test(fmt);
+    const secs = Math.round((elapsed ? serial : serial - Math.floor(serial)) * 86_400);
+    const h = Math.floor(secs / 3600);
+    const time = `${elapsed ? String(h) : pad(h % 24)}:${pad(Math.floor(secs / 60) % 60)}`;
+    return /s/.test(fmt) ? `${time}:${pad(secs % 60)}` : time;
+  }
+  const d = SSF.parse_date_code(serial, { date1904 });
   const date = `${d.y}-${pad(d.m)}-${pad(d.d)}`;
   return d.H || d.M || d.S ? `${date} ${pad(d.H)}:${pad(d.M)}:${pad(Math.floor(d.S))}` : date;
 }
