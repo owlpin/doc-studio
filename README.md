@@ -8,7 +8,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/cedcn/doc-studio/releases) 下载 macOS 通用版（Apple Silicon / Intel）`Doc Studio-<版本>-universal.dmg`。安装包不带任何 API Key，首次打开后按 `⌘,` 在设置里选择模型提供商，并填写 Key 和端点。
+到 [Releases](https://github.com/cedcn/doc-studio/releases) 下载 macOS 通用版（Apple Silicon / Intel）`Doc Studio-<版本>-universal.dmg`。安装包不带任何 API Key，也不需要自己填写。首次打开后按 `⌘,` 打开设置，点「在浏览器中登录」登录或注册 Owlpin 账号，登录后即可免费使用 GLM-4.7-Flash；也可以在设置里换成付费模型（按积分计费），或登录 WorkBuddy / 千问办公订阅。
 
 安装包没有经过 Apple 公证，第一次打开时系统会提示"无法验证开发者"。可以在 Finder 里右键 → 打开，或者执行：
 
@@ -16,7 +16,7 @@
 xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
 ```
 
-Windows（10 及以上）：下载 `Doc.Studio-Setup-<版本>-x64.exe`（32 位系统用 `-ia32.exe`）。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 配置模型。
+Windows（10 及以上）：下载 `Doc.Studio-Setup-<版本>-x64.exe`（32 位系统用 `-ia32.exe`）。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 打开设置，登录 Owlpin 账号即可使用。
 
 ## 架构
 
@@ -39,7 +39,7 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
 | `electron/` | 主进程、eve 进程管理、IPC、设置、preload；`build.mjs` 用 esbuild 打包 |
 | `app/` | 渲染层：文档面板、聊天（工具卡片、审批）、按格式分发的预览（Glide Data Grid / Word 版式与修改审阅 / Markdown + ECharts） |
 | `tests/` | vitest：库与工具的单元/集成测试（不需要模型） |
-| `evals/` | eve evals：真实模型端到端行为测试（需要 API Key） |
+| `evals/` | eve evals：真实模型端到端行为测试（需要在设置中登录账号或订阅） |
 
 ### 关键设计
 - **文件不进模型上下文**：用户导入的文件复制到工作区，按 `docId` 引用；界面通过 `clientContext` 告诉 agent 当前打开的文档。
