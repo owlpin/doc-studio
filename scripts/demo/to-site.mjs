@@ -47,7 +47,8 @@ for (const [i, m] of raw.messages.entries()) {
 const cut = (rows) => rows.slice(0, ROWS).map((r) => r.map((c) => (c === null ? "" : c)));
 const script = {
   recordedAt: raw.recordedAt,
-  doc: { name: doc.name, sheets: before.sheets, sheet: before.sheet },
+  // 网站演示在对话之后「保存为新版本」：名字和应用的 derivedName(name, "编辑") 一样
+  doc: { name: doc.name, sheets: before.sheets, sheet: before.sheet, versionName: doc.name.replace(/\.[^.]+$/, "").replace(/（[^）]*）$/, "") + "（编辑）.xlsx" },
   sheet: {
     before: cut(before.rows),
     after: cut(after.rows),
