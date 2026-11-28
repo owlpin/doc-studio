@@ -24,12 +24,30 @@ function sheetRef(name: string) {
   return /^[\p{L}\p{N}_]+$/u.test(name) ? name : `'${name.replace(/'/g, "''")}'`;
 }
 
+const LAST_DOC_KEY = "doc-studio.lastDoc";
+function readLastDoc(): string | null {
+  try {
+    return localStorage.getItem(LAST_DOC_KEY);
+  } catch {
+    return null;
+  }
+}
+function writeLastDoc(id: string | null) {
+  try {
+    if (id) localStorage.setItem(LAST_DOC_KEY, id);
+    else localStorage.removeItem(LAST_DOC_KEY);
+  } catch {
+    // a convenience only
+  }
+}
+
 export function App() {
   const { docs, drafts, refresh: refreshDocs } = useDocs();
-  // `#doc=<id>` deep link (also used by the smoke test) selects a document on launch.
-  const [activeId, setActiveId] = useState<string | null>(
-    () => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? null,
-  );
+  // `#doc=<id>` deep link (also used by the smoke test) selects a document on launch; otherwise
+  // the document open when the app was last closed.
+  const [restoredId] = useState(() => (/doc=d_/.test(location.hash) ? null : readLastDoc()));
+  const [activeId, setActiveId] = useState<string | null>(() => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? restoredId);
+  useEffect(() => writeLastDoc(activeId), [activeId]);
   const [notice, setNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() =>
@@ -93,6 +111,10 @@ export function App() {
     };
   }, [activeId, activeDoc, missingChecked, refreshDocs]);
   const opening = Boolean(activeId && !activeDoc && missingChecked !== activeId);
+  // The remembered document was removed since: start with none selected.
+  useEffect(() => {
+    if (activeId && !activeDoc && missingChecked === activeId && activeId === restoredId) setActiveId(null);
+  }, [activeId, activeDoc, missingChecked, restoredId]);
 
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: "doc-studio-main",
@@ -406,7 +428,6 @@ export function App() {
                 onImport={onImport}
                 onNew={setNewKind}
                 onRemove={onRemove}
-                onOpenExternal={actions.openExternal}
                 onSettings={openSettings}
                 activity={activity}
               />

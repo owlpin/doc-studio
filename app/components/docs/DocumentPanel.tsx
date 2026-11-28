@@ -13,7 +13,6 @@ import { UpdateButton } from "@/components/update/UpdateButton";
 import { docIcon } from "./docIcon";
 import type { BlankKind } from "./NewDocDialog";
 
-const NEW_DOC_KEY = isMac ? "⇧⌘N" : "Ctrl+Shift+N";
 
 /** Root ids whose derived versions the user folded away (survives restarts). */
 const COLLAPSED_KEY = "doc-studio.collapsedGroups";
@@ -50,7 +49,6 @@ type Props = {
   /** Start creating a blank document (asks for its name). */
   onNew: (kind: BlankKind) => void;
   onRemove: (doc: DocMeta) => void;
-  onOpenExternal: (docId: string) => void;
   onSettings: () => void;
   /** Compare a version with the one it was derived from (side by side). */
   onCompare?: (doc: DocMeta, parentId: string) => void;
@@ -59,14 +57,14 @@ type Props = {
 };
 
 /** Imported originals with their derived versions nested underneath (lineage via rootId). */
-function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onOpenExternal, onSettings, onCompare, activity }: Props) {
+function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, onCompare, activity }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
     return roots.map((root) => ({ root, children: docs.filter((d) => d.rootId === root.id && d.id !== root.id) })).reverse(); // newest imports first
   }, [docs]);
 
-  // Menu ⌘O / ⇧⌘N. "New" opens the format menu below rather than guessing a format.
+  // Menu ⌘O and 新建文档…: "new" opens the format menu below rather than guessing a format.
   const [newOpen, setNewOpen] = useState(false);
   const importRef = useRef(onImport);
   importRef.current = onImport;
@@ -127,7 +125,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                   </Button>
                 </DropdownMenu.Trigger>
               </TooltipTrigger>
-              <TooltipContent>新建文档（{NEW_DOC_KEY}）</TooltipContent>
+              <TooltipContent>新建文档</TooltipContent>
             </Tooltip>
             <DropdownMenu.Portal>
               <DropdownMenu.Content
@@ -180,7 +178,6 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                 activity={activity?.[root.rootId]}
                 onSelect={onSelect}
                 onRemove={onRemove}
-                onOpenExternal={onOpenExternal}
                 fold={children.length > 0 ? { open, count: children.length, toggle: () => setGroupOpen(root.id, !open) } : null}
               />
               {open && (
@@ -193,7 +190,6 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                       active={d.id === activeId}
                       onSelect={onSelect}
                       onRemove={onRemove}
-                      onOpenExternal={onOpenExternal}
                       onCompare={onCompare && compareParent(d, docs) ? () => onCompare(d, compareParent(d, docs)!) : undefined}
                       child
                     />
@@ -230,7 +226,6 @@ function DocRow({
   child,
   onSelect,
   onRemove,
-  onOpenExternal,
   onCompare,
   draft,
   activity,
@@ -244,7 +239,6 @@ function DocRow({
   child?: boolean;
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
-  onOpenExternal: (docId: string) => void;
   onCompare?: () => void;
   /** Root rows only: null when it has no versions to fold, so the icon still lines up. */
   fold?: { open: boolean; count: number; toggle: () => void } | null;
@@ -257,7 +251,8 @@ function DocRow({
       tabIndex={0}
       onClick={() => onSelect(doc.id)}
       onKeyDown={(e) => e.key === "Enter" && onSelect(doc.id)}
-      onDoubleClick={() => onOpenExternal(doc.id)}
+      // A document with versions folds / unfolds them.
+      onDoubleClick={() => fold?.toggle()}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData(DOC_DRAG_TYPE, doc.id);

@@ -32,7 +32,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
   const updateItem: MenuItemConstructorOptions = { id: "checkUpdates", label: "检查更新…", click: checkForUpdates };
   // The renderer decides what each does for the document shown (and says so when it can't).
   const fileItems: MenuItemConstructorOptions[] = [
-    { label: "新建文档…", accelerator: "Shift+CmdOrCtrl+N", click: () => sendCommand("newDoc") },
+    { label: "新建文档…", click: () => sendCommand("newDoc") },
     { label: "导入文件…", accelerator: "CmdOrCtrl+O", click: () => sendCommand("import") },
     { type: "separator" },
     { label: "保存为新版本", accelerator: "CmdOrCtrl+S", click: () => sendCommand("save") },
@@ -90,7 +90,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
       submenu: [
         { label: "新会话", accelerator: "CmdOrCtrl+N", click: () => sendCommand("newSession") },
         { label: "输入消息", accelerator: "CmdOrCtrl+L", click: () => sendCommand("focusChat") },
-        { label: "历史对话…", accelerator: "Shift+CmdOrCtrl+H", click: () => sendCommand("history") },
+        { label: "历史对话…", click: () => sendCommand("history") },
       ],
     },
     {

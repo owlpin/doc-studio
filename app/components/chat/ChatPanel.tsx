@@ -71,8 +71,6 @@ export type ChatSelection = {
   word: boolean;
 };
 
-const HISTORY_KEY = isMac ? "⇧⌘H" : "Ctrl+Shift+H";
-
 export type ChatPanelHandle = {
   /** Put the caret in the chat box (optionally with `text`). */
   focus: (text?: string) => void;
@@ -741,7 +739,7 @@ function HistoryMenu({
     if (next) setList(listGroupSessions(groupKey).list);
     setOpen(next);
   };
-  // Menu ⇧⌘H; the latest groupKey through a ref, so the listener subscribes once.
+  // The 对话 menu's 历史对话…; the latest groupKey through a ref, so the listener subscribes once.
   const toggleRef = useRef(toggle);
   toggleRef.current = toggle;
   useEffect(() => bridge?.onMenuCommand((cmd) => cmd === "history" && toggleRef.current(true)), []);
@@ -755,7 +753,7 @@ function HistoryMenu({
             </Button>
           </DropdownMenu.Trigger>
         </TooltipTrigger>
-        <TooltipContent>历史对话（{HISTORY_KEY}）</TooltipContent>
+        <TooltipContent>历史对话</TooltipContent>
       </Tooltip>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
