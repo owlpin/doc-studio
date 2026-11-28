@@ -15,7 +15,6 @@ files:
 # Auto-update source (electron/updater.ts): the Tencent Cloud COS folder `npm run release:upload` fills, served by its CDN
 # (or COS's own domain: https://<bucket>-<appid>.cos.<region>.myqcloud.com/doc-studio/). The bucket is private; a bucket policy lets anyone GetObject/HeadObject under doc-studio/*.
 # Written into the package as resources/app-update.yml. Switch to the CDN domain once one is set up.
-# The 32-bit Windows build is published on the "ia32" channel (ia32.yml) so it doesn't overwrite x64's latest.yml.
 publish:
   provider: generic
   url: https://doc-studio-updates-1255756026.cos.ap-shanghai.myqcloud.com/doc-studio/
@@ -27,7 +26,7 @@ win:
   icon: icon.png
   target:
     - target: nsis
-      arch: [x64] # 32-bit: `npm run dist:win32` (Electron 45 has no ia32 build; uses Electron 43, same Node 24.22)
+      arch: [x64]
 nsis:
   oneClick: false # wizard: choose per-user/all users and install directory
   allowToChangeInstallationDirectory: true

@@ -39,15 +39,10 @@ function load(): Promise<AutoUpdater | null> {
       const autoUpdater = (mod.autoUpdater ?? (mod as unknown as { default: typeof mod }).default.autoUpdater) as AutoUpdater;
       // DOC_STUDIO_UPDATE_URL=<url>: another source (testing against a local server, also unpackaged).
       const override = process.env.DOC_STUDIO_UPDATE_URL;
-      // The 32-bit Windows build is packaged separately (another Electron) and published as ia32.yml.
-      const channel = process.platform === "win32" && process.arch === "ia32" ? "ia32" : undefined;
       if (override) {
-        autoUpdater.setFeedURL({ provider: "generic", url: override, ...(channel ? { channel } : {}) });
+        autoUpdater.setFeedURL({ provider: "generic", url: override });
         autoUpdater.forceDevUpdateConfig = !app.isPackaged;
-      } else if (channel) {
-        autoUpdater.channel = channel;
       }
-      autoUpdater.allowDowngrade = false; // setting a channel turns it on
       feedUrl = (override ?? packagedFeedUrl()).replace(/\/?$/, "/");
       autoUpdater.autoDownload = !isMac;
       autoUpdater.autoInstallOnAppQuit = !isMac;
