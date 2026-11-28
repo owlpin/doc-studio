@@ -137,6 +137,7 @@ export type SettingsView = {
   isDev: boolean;
   workspace: string;
   settingsPath: string;
+  appVersion: string;
 };
 
 export type SignInState = { state: "idle" | "waiting" | "done" | "error"; url?: string; error?: string };

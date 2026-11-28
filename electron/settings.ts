@@ -20,7 +20,7 @@ function known(id: string): SubscriptionId {
   return id as SubscriptionId;
 }
 
-export async function settingsView(opts: { isDev: boolean; workspace: string }): Promise<SettingsView> {
+export async function settingsView(opts: { isDev: boolean; workspace: string; appVersion: string }): Promise<SettingsView> {
   const s = readSubscriptions();
   let activeSummary: string | undefined;
   let activeError: string | undefined;
@@ -63,6 +63,7 @@ export async function settingsView(opts: { isDev: boolean; workspace: string }):
     isDev: opts.isDev,
     workspace: opts.workspace,
     settingsPath: subscriptionsFile(),
+    appVersion: opts.appVersion,
   };
 }
 

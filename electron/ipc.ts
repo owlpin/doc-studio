@@ -137,7 +137,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     await shell.openPath(store.root);
   });
 
-  const view = () => settings.settingsView({ isDev: opts.isDev, workspace: store.root });
+  const view = () => settings.settingsView({ isDev: opts.isDev, workspace: store.root, appVersion: app.getVersion() });
   const openUrl = (url: string) => {
     if (/^https:\/\//.test(url)) void shell.openExternal(url);
   };
