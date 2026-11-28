@@ -1,6 +1,9 @@
-import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from "electron";
+import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, shell } from "electron";
 import type { MenuCommand } from "./bridge-types";
 import { checkNow } from "./updater";
+
+/** 意见反馈表单（金数据），在系统浏览器打开。 */
+const FEEDBACK_URL = "https://mjparfoz.jsjform.com/f/TYYjvn";
 
 /** Ask the focused window's renderer to open Settings (optionally on a page). */
 function openSettings(page?: "about") {
@@ -116,6 +119,11 @@ export function installMenu({ isDev }: { isDev: boolean }) {
         { role: "zoom", label: "缩放" },
         ...(isMac ? ([{ type: "separator" }, { role: "front", label: "前置全部窗口" }] as MenuItemConstructorOptions[]) : [{ role: "close", label: "关闭" } as MenuItemConstructorOptions]),
       ],
+    },
+    {
+      role: "help",
+      label: "帮助",
+      submenu: [{ label: "意见反馈…", click: () => void shell.openExternal(FEEDBACK_URL) }],
     },
   ];
 
