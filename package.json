@@ -1,6 +1,6 @@
 {
   "name": "doc-studio",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "imports": {
     "#*": "./agent/*",
@@ -19,7 +19,7 @@
     "dist": "npm run build && node scripts/stage-app.mjs && electron-builder",
     "dist:dir": "npm run build && node scripts/stage-app.mjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --dir",
     "icon": "node scripts/make-icon.mjs",
-    "dist:mac": "npm run build && node scripts/stage-app.mjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --universal -c.mac.identity=- -c.mac.hardenedRuntime=false",
+    "dist:mac": "npm run build && node scripts/stage-app.mjs && cross-env CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --x64 -c.mac.identity=- -c.mac.hardenedRuntime=false",
     "dist:win": "npm run build && node scripts/stage-app.mjs && electron-builder --win",
     "demo": "bash scripts/demo/make-demo.sh",
     "release:upload": "node --env-file-if-exists=.env.release scripts/publish-update.mjs"

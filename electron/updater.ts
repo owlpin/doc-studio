@@ -6,6 +6,7 @@ import { app, BrowserWindow, ipcMain, shell } from "electron";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { UpdateState } from "./bridge-types";
+import { pickDmg } from "./update-files";
 
 type AutoUpdater = (typeof import("electron-updater"))["autoUpdater"];
 
@@ -52,7 +53,9 @@ function load(): Promise<AutoUpdater | null> {
       autoUpdater.on("update-not-available", () => setState({ status: "not-available" }));
       autoUpdater.on("update-available", (info) => {
         if (!isMac) return setState({ status: "downloading", version: info.version, percent: 0 });
-        const dmg = info.files.find((f) => f.url.endsWith(".dmg")) ?? info.files[0];
+        // An x64 build running under Rosetta is pointed at the arm64 dmg.
+        const arch = process.arch === "arm64" || app.runningUnderARM64Translation ? "arm64" : "x64";
+        const dmg = pickDmg(info.files, arch);
         const url = dmg ? new URL(dmg.url, feedUrl).toString() : feedUrl;
         setState({ status: "manual", version: info.version, url });
       });

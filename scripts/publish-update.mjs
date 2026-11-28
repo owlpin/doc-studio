@@ -45,7 +45,10 @@ if (!feedUploads.length) throw new Error(`no update feed for ${version} in relea
 /** Fixed download links for the website: download/<name> is a copy of this release's installer. */
 const DOWNLOAD_LINKS = [
   { match: /-x64\.exe$/, name: "download/Doc-Studio-Setup-x64.exe" },
-  { match: /\.dmg$/, name: "download/Doc-Studio-mac.dmg" },
+  { match: /-mac-arm64\.dmg$/, name: "download/Doc-Studio-mac-arm64.dmg" },
+  { match: /-mac-x64\.dmg$/, name: "download/Doc-Studio-mac-x64.dmg" },
+  // The link used before the per-chip builds (old pages, bookmarks): Apple silicon.
+  { match: /-mac-arm64\.dmg$/, name: "download/Doc-Studio-mac.dmg" },
 ];
 const links = DOWNLOAD_LINKS.flatMap((l) => {
   const u = uploads.find((u) => l.match.test(u.name));

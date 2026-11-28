@@ -22,6 +22,8 @@ mac:
   icon: icon.icns
   category: public.app-category.productivity
   target: [dmg, zip]
+  # One build per chip (no universal); named explicitly, since dmg's default name drops the arch for x64.
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
 win:
   icon: icon.png
   target:

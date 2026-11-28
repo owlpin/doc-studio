@@ -8,7 +8,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/cedcn/doc-studio/releases) 下载 macOS 通用版（Apple Silicon / Intel）`Doc Studio-<版本>-universal.dmg`。安装包不带任何 API Key，也不需要自己填写。首次打开后按 `⌘,` 打开设置，点「在浏览器中登录」登录或注册 Owlpin 账号，登录后即可免费使用 GLM-4.7-Flash；也可以在设置里换成付费模型（按积分计费），或登录 WorkBuddy / 千问办公订阅。
+到 [Releases](https://github.com/cedcn/doc-studio/releases) 下载 macOS 版：Apple 芯片用 `Doc Studio-<版本>-mac-arm64.dmg`，Intel 芯片用 `Doc Studio-<版本>-mac-x64.dmg`。安装包不带任何 API Key，也不需要自己填写。首次打开后按 `⌘,` 打开设置，点「在浏览器中登录」登录或注册 Owlpin 账号，登录后即可免费使用 GLM-4.7-Flash；也可以在设置里换成付费模型（按积分计费），或登录 WorkBuddy / 千问办公订阅。
 
 安装包没有经过 Apple 公证，第一次打开时系统会提示"无法验证开发者"。可以在 Finder 里右键 → 打开，或者执行：
 
@@ -68,7 +68,7 @@ npm start          # 生产模式启动
 npm run smoke      # 无界面端到端检查：app:// 代理 + token 鉴权 + 流式事件
 npm run eval       # eve evals（使用设置中登录的订阅）
 npm run dist:dir   # 打包未签名的 .app 到 release/（npm run dist 生成 dmg/zip，需配置签名）
-npm run dist:mac   # 公开发布用：macOS 通用版 dmg/zip，ad-hoc 签名
+npm run dist:mac   # 公开发布用：macOS arm64 + x64 两个 dmg/zip，ad-hoc 签名
 npm run dist:win   # 公开发布用：Windows x64 安装包
 ```
 
