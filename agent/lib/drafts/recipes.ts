@@ -342,16 +342,77 @@ export function recipeColumns(recipe: Recipe): Set<string> {
  * a document of the same name are left out.
  */
 export function matchRecipes(recipes: Recipe[], state: DraftState, docName: string): { id: string; name: string; sheet: string }[] {
-  const sheets = state.sheets.filter((s) => !s.hidden).map((s) => ({ name: s.name, columns: new Set(tableFromGrid(s).columns) }));
   const out: { id: string; name: string; sheet: string }[] = [];
   for (const r of recipes) {
-    if (r.source === docName) continue;
-    const need = recipeColumns(r);
-    if (need.size < 2) continue;
-    const own = new Set(r.steps.map((s) => s.sheet));
-    const fits = sheets.filter((s) => [...need].every((c) => s.columns.has(c)));
-    const sheet = fits.find((s) => own.has(s.name)) ?? fits[0];
-    if (sheet) out.push({ id: r.id, name: r.name, sheet: sheet.name });
+    if (r.source === docName || recipeColumns(r).size < 2) continue;
+    const sheet = recipeFits(r, state);
+    if (sheet) out.push({ id: r.id, name: r.name, sheet });
   }
   return out;
+}
+
+/**
+ * The sheet a recipe fits (has every column it reads; a sheet of the recipe's own name first), or
+ * null. A recipe that reads no named columns fits the first visible sheet.
+ */
+export function recipeFits(recipe: Recipe, state: DraftState): string | null {
+  const need = [...recipeColumns(recipe)];
+  const own = new Set(recipe.steps.map((s) => s.sheet));
+  const fits = state.sheets.filter((s) => !s.hidden).filter((s) => {
+    if (!need.length) return true;
+    const cols = new Set(tableFromGrid(s).columns);
+    return need.every((c) => cols.has(c));
+  });
+  return (fits.find((s) => own.has(s.name)) ?? fits[0])?.name ?? null;
+}
+
+export type BatchResult = {
+  docId: string;
+  name: string;
+  ok: boolean;
+  /** Draft status after applying (pending = waits for review). */
+  status?: "applied" | "pending";
+  /** The saved version when `save` was asked for. */
+  saved?: { docId: string; name: string };
+  notes: string[];
+  error?: string;
+};
+
+/**
+ * Apply a recipe to several documents, each on the sheet it fits. With `save`, each result is
+ * accepted and saved as a new version right away (the originals stay). One document failing doesn't
+ * stop the others.
+ */
+export async function applyRecipeToMany(
+  service: DraftService,
+  store: RecipeStore,
+  recipe: string,
+  docIds: string[],
+  opts: { save?: boolean } = {},
+): Promise<{ recipe: string; results: BatchResult[] }> {
+  const r = await store.get(recipe);
+  const results: BatchResult[] = [];
+  for (const docId of [...new Set(docIds)]) {
+    let name = docId;
+    try {
+      const m = await service.load(docId);
+      name = m.meta.name;
+      if (m.pending.length) throw new Error("有待确认的 AI 修改，已跳过");
+      if (opts.save && m.draft?.entries.length) throw new Error("有未保存的修改，已跳过（请先保存或放弃）");
+      const sheet = recipeFits(r, m.current);
+      if (!sheet) throw new Error("表头和配方不一致，已跳过");
+      const out = await applyRecipe(service, store, docId, r.id, sheet);
+      const result: BatchResult = { docId, name, ok: true, status: out.entry.status, notes: out.notes };
+      if (opts.save) {
+        if (out.entry.status === "pending") await service.accept(docId);
+        const { meta, warnings } = await service.commit(docId);
+        result.saved = { docId: meta.id, name: meta.name };
+        result.notes.push(...warnings);
+      }
+      results.push(result);
+    } catch (e) {
+      results.push({ docId, name, ok: false, notes: [], error: (e as Error).message });
+    }
+  }
+  return { recipe: r.name, results };
 }

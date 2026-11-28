@@ -1,8 +1,9 @@
-import { BookMarked, Loader2, Pencil, Trash2 } from "lucide-react";
+import { ArrowLeft, BookMarked, Files, Loader2, Pencil, Trash2 } from "lucide-react";
 import { Popover } from "radix-ui";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { BatchResults } from "@/components/chat/ToolCard";
 import { bridge, type RecipeInfo } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
@@ -31,6 +32,7 @@ export function RecipeMenu({
   const [busy, setBusy] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const [batch, setBatch] = useState<RecipeInfo | null>(null);
 
   const load = useCallback(() => {
     bridge?.recipes.list().then(setRecipes, (e) => flash(ipcMessage(e)));
@@ -40,6 +42,7 @@ export function RecipeMenu({
     else {
       setRenaming(null);
       setConfirmDelete(null);
+      setBatch(null);
     }
   }, [open, load]);
 
@@ -95,8 +98,12 @@ export function RecipeMenu({
         <Popover.Content
           align="end"
           sideOffset={4}
-          className="z-50 flex max-h-[420px] w-80 flex-col rounded-md border bg-popover text-sm text-popover-foreground shadow-md"
+          className="z-50 flex max-h-[460px] w-80 flex-col rounded-md border bg-popover text-sm text-popover-foreground shadow-md"
         >
+          {batch ? (
+            <RecipeBatch recipe={batch} onBack={() => setBatch(null)} onDone={onApplied} flash={flash} />
+          ) : (
+          <>
           <div className="border-b px-3 py-2">
             <div className="font-medium">配方</div>
             <div className="text-xs text-muted-foreground">把保存过的处理步骤套用到{sheet ? `「${sheet}」` : "当前工作表"}，结果进入草稿。</div>
@@ -159,6 +166,16 @@ export function RecipeMenu({
                           <Button
                             variant="ghost"
                             size="icon-xs"
+                            aria-label="套用到多个表格"
+                            title="套用到多个表格…"
+                            className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                            onClick={() => setBatch(r)}
+                          >
+                            <Files />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon-xs"
                             aria-label="删除"
                             title="删除"
                             className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
@@ -188,9 +205,115 @@ export function RecipeMenu({
               ))
             )}
           </div>
+          </>
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+type Target = Awaited<ReturnType<NonNullable<typeof bridge>["recipes"]["targets"]>>[number];
+type BatchOut = Awaited<ReturnType<NonNullable<typeof bridge>["recipes"]["applyMany"]>>;
+
+/** "套用到多个表格": pick the spreadsheets the recipe fits, optionally save each result without review. */
+function RecipeBatch({ recipe, onBack, onDone, flash }: { recipe: RecipeInfo; onBack: () => void; onDone: () => void; flash: (m: string) => void }) {
+  const [targets, setTargets] = useState<Target[] | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [save, setSave] = useState(false);
+  const [running, setRunning] = useState(false);
+  const [result, setResult] = useState<BatchOut | null>(null);
+
+  useEffect(() => {
+    bridge?.recipes.targets(recipe.id).then(
+      (t) => {
+        setTargets(t);
+        setPicked(new Set(t.filter((x) => !x.blocked).map((x) => x.docId)));
+      },
+      (e) => flash(ipcMessage(e)),
+    );
+  }, [recipe.id, flash]);
+
+  const run = async () => {
+    setRunning(true);
+    try {
+      const out = await bridge!.recipes.applyMany(recipe.id, [...picked], save);
+      setResult(out);
+      onDone();
+    } catch (e) {
+      flash(ipcMessage(e));
+    } finally {
+      setRunning(false);
+    }
+  };
+
+  const toggle = (id: string) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const ok = result?.results.filter((r) => r.ok).length ?? 0;
+
+  return (
+    <>
+      <div className="flex items-center gap-1 border-b px-2 py-2">
+        <Button variant="ghost" size="icon-xs" aria-label="返回" onClick={onBack}>
+          <ArrowLeft />
+        </Button>
+        <div className="min-w-0">
+          <div className="truncate font-medium">把「{recipe.name}」套用到多个表格</div>
+          <div className="text-xs text-muted-foreground">
+            {result ? `${ok}/${result.results.length} 个已套用，原文件都不变` : "只列出表头和配方吻合的表格"}
+          </div>
+        </div>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        {result ? (
+          <BatchResults results={result.results} />
+        ) : targets === null ? (
+          <div className="flex justify-center py-6 text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" />
+          </div>
+        ) : targets.length === 0 ? (
+          <p className="px-2 py-4 text-xs text-muted-foreground">没有表头和这个配方吻合的表格。先导入要处理的文件。</p>
+        ) : (
+          targets.map((t) => (
+            <label
+              key={t.docId}
+              className={cn("flex items-start gap-2 rounded-sm px-2 py-1.5 hover:bg-accent/60", t.blocked && "opacity-60")}
+              title={t.blocked}
+            >
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                disabled={Boolean(t.blocked)}
+                checked={picked.has(t.docId)}
+                onChange={() => toggle(t.docId)}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{t.name}</span>
+                <span className="block text-xs text-muted-foreground">
+                  {t.blocked ?? `工作表「${t.sheet}」`} · {new Date(t.createdAt).toLocaleDateString("zh-CN")}
+                </span>
+              </span>
+            </label>
+          ))
+        )}
+      </div>
+      {!result && targets && targets.length > 0 && (
+        <div className="space-y-2 border-t px-3 py-2">
+          <label className="flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={save} onChange={(e) => setSave(e.target.checked)} />
+            套用后直接保存为新版本（不逐个审阅）
+          </label>
+          <Button size="sm" className="w-full" disabled={running || picked.size === 0} onClick={() => void run()}>
+            {running ? <Loader2 className="animate-spin" /> : `套用到 ${picked.size} 个表格`}
+          </Button>
+        </div>
+      )}
+    </>
   );
 }
 

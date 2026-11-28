@@ -103,6 +103,10 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   ipcMain.handle("recipes:save", (_e, docId: string, name: string) => drafts.call("recipeSave", docId, String(name).slice(0, 40)));
   ipcMain.handle("recipes:list", () => drafts.call("recipeList"));
   ipcMain.handle("recipes:matches", (_e, docId: string) => drafts.call("recipeMatches", String(docId)));
+  ipcMain.handle("recipes:targets", (_e, id: string) => drafts.call("recipeTargets", String(id)));
+  ipcMain.handle("recipes:applyMany", (_e, id: string, docIds: string[], save: boolean) =>
+    drafts.call("recipeApplyMany", String(id), (Array.isArray(docIds) ? docIds : []).map(String).slice(0, 100), Boolean(save)),
+  );
   ipcMain.handle("recipes:rename", (_e, id: string, name: string) => drafts.call("recipeRename", String(id), String(name)));
   ipcMain.handle("recipes:remove", (_e, id: string) => drafts.call("recipeDelete", String(id)));
   ipcMain.handle("recipes:apply", (_e, docId: string, id: string, sheet?: string) =>

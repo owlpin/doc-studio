@@ -987,3 +987,62 @@ describe("recipe suggestions", () => {
     expect(out).toEqual([{ id: "r_fits00000000", name: "fits", sheet: "销售" }]);
   });
 });
+
+describe("recipes on many documents", () => {
+  async function importOther(name: string) {
+    const src = path.join(dir, name);
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("客户").addRows([["客户", "城市"], ["甲", "上海"]]);
+    await wb.xlsx.writeFile(src);
+    return (await new DocumentStore().importFile(src)).id;
+  }
+
+  it("applies to every fitting document, skips the rest, and can save each as a version", async () => {
+    const { applyRecipeToMany, RecipeStore } = await import("../agent/lib/drafts/recipes");
+    const store = new RecipeStore(process.env.DOC_STUDIO_WORKSPACE!);
+    await store.save({
+      name: "批量清洗",
+      source: "模板.xlsx",
+      steps: [{ kind: "transform", sheet: "销售", ops: [{ op: "trim", columns: ["区域"] }, { op: "dedupe", keep: "first" }] } as any],
+    });
+    const a = await importSales("批量-一月.xlsx");
+    const b = await importSales("批量-二月.xlsx");
+    const other = await importOther("批量-客户.xlsx");
+    const busy = await importSales("批量-忙.xlsx");
+    await run(transform, { docId: busy, sheet: "销售", ops: [{ op: "dedupe" }] }); // pending review
+
+    const service = drafts();
+    const first = await applyRecipeToMany(service, store, "批量清洗", [a, b, other, busy, a]);
+    expect(first.results.map((r) => [r.name, r.ok, r.status ?? r.error])).toEqual([
+      ["批量-一月.xlsx", true, "pending"], // dedupe removes a row: waits for review
+      ["批量-二月.xlsx", true, "pending"],
+      ["批量-客户.xlsx", false, "表头和配方不一致，已跳过"],
+      ["批量-忙.xlsx", false, "有待确认的 AI 修改，已跳过"],
+    ]);
+    await service.discard(a);
+    await service.discard(b);
+
+    const saved = await applyRecipeToMany(service, store, "批量清洗", [a, b], { save: true });
+    expect(saved.results.every((r) => r.ok && r.saved)).toBe(true);
+    for (const r of saved.results) {
+      expect(r.saved!.name).toMatch(/（编辑）\.xlsx$/);
+      expect(await service.drafts.read(r.docId)).toBeNull(); // the draft went into the version
+      const ws = (await openSaved(r.saved!.docId)).getWorksheet("销售")!;
+      expect(ws.getCell("B5").value).toBe("华北"); // trimmed, moved up after the duplicate was removed
+    }
+    await service.discard(busy);
+  });
+
+  it("recipe_apply_many reports each document to the model", async () => {
+    const many = (await import("../agent/tools/recipe_apply_many")).default as any;
+    const a = await importSales("工具-一月.xlsx");
+    const other = await importOther("工具-客户.xlsx");
+    const out = await run(many, { recipe: "批量清洗", docIds: [a, other] });
+    const text = many.toModelOutput(out).value as string;
+    expect(text).toContain("1/2 个文档已套用");
+    expect(text).toContain("「工具-客户.xlsx」");
+    expect(text).toContain("表头和配方不一致");
+    expect(text).toContain("不要替用户保存");
+    await drafts().discard(a);
+  });
+});
