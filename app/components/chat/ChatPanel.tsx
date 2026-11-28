@@ -1,6 +1,7 @@
 import { activeTurn } from "eve/events";
 import { type EveMessage, useEveAgent } from "eve/react";
-import { AtSign, MessageSquarePlus, Send, Square, X } from "lucide-react";
+import { AtSign, Check, History, MessageSquarePlus, Send, Square, X } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { memo, useEffect, useImperativeHandle, useRef, useState, type FormEvent, type KeyboardEvent, type Ref, useMemo } from "react";
 import { MentionPicker } from "@/components/chat/MentionPicker";
 import { MessagePart } from "@/components/chat/MessagePart";
@@ -12,7 +13,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
-import { loadGroupSession, saveGroupSession, sessionGone } from "@/lib/saved-session";
+import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
+import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
 import { cn } from "@/lib/utils";
 
 const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
@@ -89,6 +91,10 @@ type Props = {
   onOpenDoc: (docId: string, sessionId: string | undefined) => void;
   /** Text to put in the chat box when it mounts (asked for while switching groups). */
   takePendingFocus: () => string | undefined | null;
+  /** Reopen one of the group's earlier conversations. */
+  onSwitchSession: (sessionId: string) => void;
+  /** The panel is going away (another group or conversation): what its conversation was doing. */
+  onLeave: (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => void;
   ref?: Ref<ChatPanelHandle>;
 };
 
@@ -109,6 +115,8 @@ export function ChatPanel({
   onOpenSettings,
   onOpenDoc,
   takePendingFocus,
+  onSwitchSession,
+  onLeave,
   ref,
 }: Props) {
   // The agent learns which document the user is looking at through clientContext on every turn.
@@ -120,10 +128,21 @@ export function ChatPanel({
   const [savedSession] = useState(() => loadGroupSession(groupKey));
 
   // Same-origin in both modes: Vite proxies /eve/v1 in dev, the app:// protocol in production.
+  // Shown at once from the events of the last time this conversation was on screen; eve catches up after them.
+  const [initialEvents] = useState(() => (savedSession ? cachedEvents(savedSession.sessionId) : undefined) ?? []);
+  /** The first message, naming the conversation in the history list once its session exists. */
+  const titleRef = useRef<string | null>(null);
   const agent = useEveAgent({
+    initialEvents,
     initialSession: savedSession,
     resume: Boolean(savedSession),
-    onSessionChange: (s) => saveGroupSession(groupKey, s),
+    onSessionChange: (s) => {
+      saveGroupSession(groupKey, s);
+      if (s && titleRef.current) {
+        titleGroupSession(groupKey, s.sessionId, titleRef.current);
+        titleRef.current = null;
+      }
+    },
     prepareSend: (input) => {
       const { activeDoc: a, docs: all, selection: sel, activeBlank: blank, groupDoc: g } = ctxRef.current;
       return {
@@ -235,6 +254,27 @@ export function ChatPanel({
   }, [savedSession, groupKey]);
   const turnOpen = activeTurn(agent.view) !== undefined;
 
+  // Leaving: keep the events for switching back, and say whether the conversation is still working.
+  const latest = useRef(agent);
+  latest.current = agent;
+  const onLeaveRef = useRef(onLeave);
+  onLeaveRef.current = onLeave;
+  useEffect(
+    () => () => {
+      const a = latest.current;
+      const sessionId = a.session?.sessionId;
+      if (!sessionId) return;
+      cacheEvents(sessionId, a.events);
+      onLeaveRef.current({
+        sessionId,
+        ...(a.session?.inbox ? { inbox: a.session.inbox } : {}),
+        // still catching up: unknown, so follow it in the background to find out
+        activity: a.status === "resuming" ? "busy" : activityOf(a),
+      });
+    },
+    [],
+  );
+
   // Follow new output only while the user is at the bottom (so scrolling up to read isn't undone
   // on every token), and at most once per frame.
   const stickRef = useRef(true);
@@ -296,6 +336,7 @@ export function ChatPanel({
     setSwitchNotice(null);
     const t = text.trim();
     if (!t || resuming) return;
+    if (agent.messages.length === 0) titleRef.current = t;
     refsRef.current = resolveMentions(t, docs, picked.current);
     picked.current = new Map();
     setMention(null);
@@ -345,7 +386,8 @@ export function ChatPanel({
           </Badge>
         )}
         {!bridge && <span className="truncate text-xs text-amber-600">浏览器模式：文件功能仅在桌面应用中可用</span>}
-        <div className="ml-auto flex shrink-0 items-center [-webkit-app-region:no-drag]">
+        <div className="ml-auto flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+          <HistoryMenu groupKey={groupKey} current={agent.session?.sessionId} onSelect={onSwitchSession} />
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -560,6 +602,58 @@ export function ChatPanel({
       </form>
     </section>
   );
+}
+
+/** The group's earlier conversations, to reopen one. */
+function HistoryMenu({ groupKey, current, onSelect }: { groupKey: string; current?: string; onSelect: (sessionId: string) => void }) {
+  const [list, setList] = useState<SessionEntry[]>([]);
+  return (
+    <DropdownMenu.Root onOpenChange={(open) => open && setList(listGroupSessions(groupKey).list)}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenu.Trigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="历史对话">
+              <History />
+            </Button>
+          </DropdownMenu.Trigger>
+        </TooltipTrigger>
+        <TooltipContent>历史对话</TooltipContent>
+      </Tooltip>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={4}
+          className="z-50 max-h-[60vh] w-72 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+        >
+          {list.length === 0 ? (
+            <div className="px-2 py-1.5 text-muted-foreground">还没有历史对话</div>
+          ) : (
+            list.map((e) => (
+              <DropdownMenu.Item
+                key={e.sessionId}
+                onSelect={() => e.sessionId !== current && onSelect(e.sessionId)}
+                className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="truncate">{e.title ?? "未命名对话"}</div>
+                  <div className="text-[11px] text-muted-foreground">{formatTime(e.updatedAt)}</div>
+                </div>
+                {e.sessionId === current && <Check className="size-4 shrink-0 text-muted-foreground" />}
+              </DropdownMenu.Item>
+            ))
+          )}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  );
+}
+
+function formatTime(ms: number): string {
+  const d = new Date(ms);
+  const now = new Date();
+  const hm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  if (d.toDateString() === now.toDateString()) return `今天 ${hm}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 }
 
 /**

@@ -16,7 +16,8 @@ import { useDocs } from "@/hooks/useDocs";
 import { isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
-import { bindGroup, dropGroup, GENERAL_GROUP, migrateLegacySession } from "@/lib/saved-session";
+import { type Activity, watchSession } from "@/lib/background-sessions";
+import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, selectGroupSession } from "@/lib/saved-session";
 
 /** Sheet name as written in a reference: quoted when it has spaces or punctuation. */
 function sheetRef(name: string) {
@@ -114,6 +115,71 @@ export function App() {
     setGroupKey(next);
   }, [activeDoc, opening, groupKey]);
   const groupDoc = groupKey && groupKey !== GENERAL_GROUP ? (docs.find((d) => d.id === groupKey) ?? activeDoc) : undefined;
+
+  /** Bumped to remount the panel on another conversation of the same group. */
+  const [sessionNonce, setSessionNonce] = useState(0);
+  const switchSession = useCallback(
+    (sessionId: string) => {
+      if (!groupKey) return;
+      selectGroupSession(groupKey, sessionId);
+      setSessionNonce((n) => n + 1);
+    },
+    [groupKey],
+  );
+
+  // Conversations left while still working are followed in the background; the document list shows
+  // their state on their group.
+  const [activity, setActivity] = useState<Record<string, Activity>>({});
+  const watchers = useRef(new Map<string, { sessionId: string; stop: () => void }>());
+  const setGroupActivity = useCallback((key: string, a: Activity | undefined) => {
+    setActivity((cur) => {
+      if (cur[key] === a) return cur;
+      const next = { ...cur };
+      if (a) next[key] = a;
+      else delete next[key];
+      return next;
+    });
+  }, []);
+  const stopWatching = useCallback(
+    (key: string) => {
+      watchers.current.get(key)?.stop();
+      watchers.current.delete(key);
+      setGroupActivity(key, undefined);
+    },
+    [setGroupActivity],
+  );
+  /** Which group the panel being unmounted showed (set at render, read in its cleanup). */
+  const shownGroup = useRef(groupKey);
+  const onLeave = useCallback(
+    (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => {
+      const key = shownGroup.current;
+      if (!key || !left.activity) return;
+      watchers.current.get(key)?.stop();
+      setGroupActivity(key, left.activity);
+      if (left.activity !== "busy") return; // waiting on the user: nothing changes until they answer
+      const stop = watchSession({
+        sessionId: left.sessionId,
+        ...(left.inbox ? { inbox: left.inbox } : {}),
+        onChange: (a) => {
+          if (watchers.current.get(key)?.stop !== stop) return;
+          setGroupActivity(key, a);
+          if (a !== "busy") watchers.current.delete(key);
+        },
+      });
+      watchers.current.set(key, { sessionId: left.sessionId, stop });
+    },
+    [setGroupActivity],
+  );
+  // The group (and conversation) on screen is followed by its panel: stop following it here, and
+  // any other group's watcher on the same session (the agent carried the conversation over).
+  useEffect(() => {
+    shownGroup.current = groupKey;
+    if (!groupKey) return;
+    const sessionId = loadGroupSession(groupKey)?.sessionId;
+    for (const [key, w] of watchers.current) if (key === groupKey || w.sessionId === sessionId) stopWatching(key);
+    setGroupActivity(groupKey, undefined);
+  }, [groupKey, sessionNonce, stopWatching, setGroupActivity]);
+  useEffect(() => () => watchers.current.forEach((w) => w.stop()), []);
 
   const openFromChat = useCallback((docId: string, sessionId: string | undefined) => {
     carryRef.current = sessionId ? { docId, sessionId } : null;
@@ -218,9 +284,12 @@ export function App() {
       return;
     await bridge.removeDoc(doc.id);
     // The group's last document: forget its conversations (they stay on the server).
-    if (!docs.some((d) => d.id !== doc.id && d.rootId === doc.rootId)) dropGroup(doc.rootId);
+    if (!docs.some((d) => d.id !== doc.id && d.rootId === doc.rootId)) {
+      dropGroup(doc.rootId);
+      stopWatching(doc.rootId);
+    }
     setActiveId((cur) => (cur === doc.id ? null : cur));
-  }, [docs]);
+  }, [docs, stopWatching]);
   const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);
 
   return (
@@ -264,6 +333,7 @@ export function App() {
                 onRemove={onRemove}
                 onOpenExternal={actions.openExternal}
                 onSettings={openSettings}
+                activity={activity}
               />
             </ResizablePanel>
 
@@ -274,7 +344,7 @@ export function App() {
             <ResizablePanel id="chat" minSize={320} className="flex min-w-0">
               {groupKey !== null && (
                 <ChatPanel
-                  key={groupKey}
+                  key={`${groupKey}:${sessionNonce}`}
                   ref={chatRef}
                   groupKey={groupKey}
                   groupDoc={groupDoc}
@@ -287,6 +357,8 @@ export function App() {
                   onOpenSettings={openSettings}
                   onOpenDoc={openFromChat}
                   takePendingFocus={takePendingFocus}
+                  onSwitchSession={switchSession}
+                  onLeave={onLeave}
                 />
               )}
             </ResizablePanel>

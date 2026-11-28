@@ -3,10 +3,13 @@ import {
   bindGroup,
   dropGroup,
   GENERAL_GROUP,
+  listGroupSessions,
   loadGroupSession,
   migrateLegacySession,
   saveGroupSession,
+  selectGroupSession,
   sessionGone,
+  titleGroupSession,
 } from "../app/lib/saved-session";
 
 function memoryStorage(init: Record<string, string> = {}) {
@@ -50,6 +53,30 @@ describe("per-group sessions", () => {
     saveGroupSession("d_b", { sessionId: "s2", streamIndex: 1 }, s);
     bindGroup("d_b", "s1", s);
     expect(loadGroupSession("d_b", s)?.sessionId).toBe("s2");
+  });
+
+  it("lists a group's conversations, most recent first, and reopens an earlier one", () => {
+    const s = memoryStorage();
+    saveGroupSession("d_a", { sessionId: "s1", streamIndex: 1 }, s, 100);
+    titleGroupSession("d_a", "s1", "  把全文\n翻译成英文 ", s);
+    saveGroupSession("d_a", undefined, s, 150);
+    saveGroupSession("d_a", { sessionId: "s2", streamIndex: 1 }, s, 200);
+    titleGroupSession("d_a", "s2", "润色", s);
+    titleGroupSession("d_a", "s2", "later messages don't rename it", s);
+    expect(listGroupSessions("d_a", s)).toEqual({
+      current: "s2",
+      list: [
+        { sessionId: "s2", title: "润色", createdAt: 200, updatedAt: 200 },
+        { sessionId: "s1", title: "把全文 翻译成英文", createdAt: 100, updatedAt: 100 },
+      ],
+    });
+    selectGroupSession("d_a", "s1", s, 300);
+    expect(loadGroupSession("d_a", s)?.sessionId).toBe("s1");
+    expect(listGroupSessions("d_a", s).list[0]?.sessionId).toBe("s1");
+    // an unknown session changes nothing
+    selectGroupSession("d_a", "nope", s);
+    expect(loadGroupSession("d_a", s)?.sessionId).toBe("s1");
+    expect(listGroupSessions("d_missing", s)).toEqual({ list: [] });
   });
 
   it("forgets a removed group", () => {

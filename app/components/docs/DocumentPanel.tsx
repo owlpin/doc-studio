@@ -1,4 +1,4 @@
-import { FileInput, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Plus, Settings, Trash2 } from "lucide-react";
+import { FileInput, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
 import { memo, useMemo } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -6,6 +6,7 @@ import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { DropdownMenu } from "radix-ui";
+import type { Activity } from "@/lib/background-sessions";
 import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { docIcon } from "./docIcon";
 import type { BlankKind } from "./NewDocDialog";
@@ -25,10 +26,12 @@ type Props = {
   onSettings: () => void;
   /** Compare a version with the one it was derived from (side by side). */
   onCompare?: (doc: DocMeta, parentId: string) => void;
+  /** Document groups (by rootId) whose conversation works, or waits on the user, off screen. */
+  activity?: Record<string, Activity>;
 };
 
 /** Imported originals with their derived versions nested underneath (lineage via rootId). */
-function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onOpenExternal, onSettings, onCompare }: Props) {
+function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onOpenExternal, onSettings, onCompare, activity }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -105,6 +108,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
               doc={root}
               draft={drafts[root.id]}
               active={root.id === activeId}
+              activity={activity?.[root.rootId]}
               onSelect={onSelect}
               onRemove={onRemove}
               onOpenExternal={onOpenExternal}
@@ -157,9 +161,12 @@ function DocRow({
   onOpenExternal,
   onCompare,
   draft,
+  activity,
 }: {
   doc: DocMeta;
   draft?: { changes: number; pending: number };
+  /** Its group's conversation, when working or waiting off screen. */
+  activity?: Activity;
   active: boolean;
   child?: boolean;
   onSelect: (id: string) => void;
@@ -194,6 +201,16 @@ function DocRow({
               className={cn("size-1.5 shrink-0 rounded-full", draft.pending ? "bg-amber-500" : "bg-sky-500")}
               title={draft.pending ? `${draft.pending} 处 AI 修改待确认` : `${draft.changes} 处未保存的修改`}
             />
+          )}
+          {activity === "busy" && (
+            <span className="ml-auto flex shrink-0 items-center" title="这个文档的对话正在后台处理">
+              <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+            </span>
+          )}
+          {activity === "waiting" && (
+            <span className="ml-auto flex shrink-0 items-center" title="这个文档的对话在等你确认或回答">
+              <MessageCircleQuestion className="size-3.5 text-amber-500" />
+            </span>
           )}
         </div>
         {summary && <div className="line-clamp-1 text-[11px] text-muted-foreground">{summary}</div>}

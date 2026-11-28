@@ -149,6 +149,34 @@ export function bindGroup(key: string, sessionId: string, storage: KV | undefine
   });
 }
 
+/** The group's conversations, most recently used first. */
+export function listGroupSessions(key: string, storage: KV | undefined = defaultStorage()): { current?: string; list: SessionEntry[] } {
+  const g = readStore(storage)[key];
+  const list = Array.isArray(g?.list) ? [...g.list].sort((a, b) => b.updatedAt - a.updatedAt) : [];
+  return { ...(g?.current ? { current: g.current } : {}), list };
+}
+
+/** Make one of the group's earlier conversations its current one again. */
+export function selectGroupSession(key: string, sessionId: string, storage: KV | undefined = defaultStorage(), now = Date.now()) {
+  update(storage, (store) => {
+    const g = group(store, key);
+    const entry = g.list.find((e) => e.sessionId === sessionId);
+    if (!entry) return;
+    entry.updatedAt = now;
+    g.current = sessionId;
+  });
+}
+
+/** Name a conversation after the first message sent in it (kept once set). */
+export function titleGroupSession(key: string, sessionId: string, title: string, storage: KV | undefined = defaultStorage()) {
+  const t = title.replace(/\s+/g, " ").trim();
+  if (!t) return;
+  update(storage, (store) => {
+    const entry = store[key]?.list?.find((e) => e.sessionId === sessionId);
+    if (entry && !entry.title) entry.title = t.length > 40 ? `${t.slice(0, 40)}…` : t;
+  });
+}
+
 /** Forget a group's conversations (its documents were removed). They stay on the server. */
 export function dropGroup(key: string, storage: KV | undefined = defaultStorage()) {
   update(storage, (store) => {
