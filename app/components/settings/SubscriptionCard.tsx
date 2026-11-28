@@ -28,6 +28,10 @@ export function SubscriptionCard({
   });
 
   useEffect(() => setModel(sub.model ?? ""), [sub.model]);
+  // Another source took over: the "已切换…" notice no longer holds.
+  useEffect(() => {
+    if (!active) setResult(null);
+  }, [active]);
 
   const loadModels = useCallback(
     async (fresh = false) => {

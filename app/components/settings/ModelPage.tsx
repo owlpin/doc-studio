@@ -1,4 +1,4 @@
-import { ChevronRight, Coins, ExternalLink, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
+import { ChevronRight, Coins, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -47,6 +47,10 @@ function OwlpinCard({
   // "" = the free model
   const [model, setModel] = useState(o.modelId ?? "");
   const [result, setResult] = useState<Result | null>(null);
+  // Another source took over: the "已切换…" notice no longer holds.
+  useEffect(() => {
+    if (!active) setResult(null);
+  }, [active]);
   const flow = useBrowserSignIn("owlpin", () => {
     setResult({ ok: true, message: "登录成功" });
     onChanged();
@@ -106,14 +110,6 @@ function OwlpinCard({
         <div className="font-medium">云鸮小助</div>
         {active && !o.expired && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
         {o.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{o.name || o.email}</span>}
-        <a
-          href="https://owlpin.cn"
-          target="_blank"
-          rel="noreferrer"
-          className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-        >
-          官网 <ExternalLink className="size-3" />
-        </a>
       </div>
 
       {signedOut ? (
