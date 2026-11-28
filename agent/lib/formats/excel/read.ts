@@ -31,7 +31,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 2;
+const GRID_FORMAT = 3;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -114,9 +114,21 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
       const ws = wb.Sheets[name]!;
       const ref = ws["!ref"];
       const range = ref ? XLSX.utils.decode_range(ref) : { e: { r: -1, c: -1 } };
-      const rowCount = range.e.r + 1;
-      const colCount = range.e.c + 1;
       const data = (ws["!data"] ?? []) as (XlsxCell | undefined)[][];
+      // Some exporters write a wrong <dimension> (e.g. A1:A21349 for a 30-column sheet): trust the cells too.
+      let rowCount = range.e.r + 1;
+      let colCount = range.e.c + 1;
+      for (let r = 0; r < data.length; r++) {
+        const src = data[r];
+        if (!src) continue;
+        for (let c = src.length - 1; c >= colCount; c--) {
+          if (src[c]) {
+            colCount = c + 1;
+            break;
+          }
+        }
+        if (r >= rowCount && src.some(Boolean)) rowCount = r + 1;
+      }
       let formulaCount = 0;
       const refs = new Set<string>();
       const rows: Cell[][] = [];
