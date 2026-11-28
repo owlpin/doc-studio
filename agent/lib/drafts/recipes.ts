@@ -153,6 +153,19 @@ export class RecipeStore {
     await rm(this.file(id), { force: true });
   }
 
+  /** Every recipe in full, newest first. */
+  async all(): Promise<Recipe[]> {
+    const out: Recipe[] = [];
+    for (const info of await this.list()) {
+      try {
+        out.push(JSON.parse(await readFile(this.file(info.id), "utf8")) as Recipe);
+      } catch {
+        // removed meanwhile
+      }
+    }
+    return out;
+  }
+
   /** Rename a recipe; names stay unique. */
   async rename(id: string, name: string): Promise<RecipeInfo> {
     const next = name.trim().slice(0, 40);
@@ -294,4 +307,51 @@ export async function applyRecipe(service: DraftService, store: RecipeStore, doc
   const { ops, notes } = recipeOps(r, m.current, sheet);
   const result = await service.addEntry(docId, { author: "agent", label: `套用配方「${r.name}」`, ops });
   return { recipe: r, name: m.meta.name, notes, ...result };
+}
+
+/**
+ * Header names a recipe reads (columns it creates itself don't count): what a table needs for the
+ * recipe to fit it.
+ */
+export function recipeColumns(recipe: Recipe): Set<string> {
+  const need = new Set<string>();
+  const made = new Set<string>();
+  const use = (c: unknown) => {
+    if (typeof c === "string" && c.trim() && !made.has(c)) need.add(c);
+  };
+  for (const s of recipe.steps) {
+    if (s.kind === "transform") {
+      for (const op of s.ops as Record<string, unknown>[]) {
+        use(op.column);
+        use(op.from);
+        for (const c of (op.columns as unknown[] | undefined) ?? []) use(c);
+        for (const w of (op.where as { column?: unknown }[] | undefined) ?? []) use(w.column);
+        for (const b of (op.by as { column?: unknown }[] | undefined) ?? []) use(b.column);
+        if (typeof op.expr === "string") for (const [, c] of op.expr.matchAll(/\[([^\]]+)\]/g)) use(c);
+        for (const out of [op.to, op.name, ...(Array.isArray(op.into) ? op.into : [op.into])]) if (typeof out === "string") made.add(out);
+      }
+    } else if (s.kind === "sortRows") use(s.column);
+    else if ("columns" in s) for (const c of s.columns ?? []) use(c);
+  }
+  return need;
+}
+
+/**
+ * Recipes that fit a workbook: every column the recipe reads is a header of one of its sheets
+ * (recipes reading fewer than two named columns are too generic to suggest). Recipes captured from
+ * a document of the same name are left out.
+ */
+export function matchRecipes(recipes: Recipe[], state: DraftState, docName: string): { id: string; name: string; sheet: string }[] {
+  const sheets = state.sheets.filter((s) => !s.hidden).map((s) => ({ name: s.name, columns: new Set(tableFromGrid(s).columns) }));
+  const out: { id: string; name: string; sheet: string }[] = [];
+  for (const r of recipes) {
+    if (r.source === docName) continue;
+    const need = recipeColumns(r);
+    if (need.size < 2) continue;
+    const own = new Set(r.steps.map((s) => s.sheet));
+    const fits = sheets.filter((s) => [...need].every((c) => s.columns.has(c)));
+    const sheet = fits.find((s) => own.has(s.name)) ?? fits[0];
+    if (sheet) out.push({ id: r.id, name: r.name, sheet: sheet.name });
+  }
+  return out;
 }

@@ -184,6 +184,8 @@ export type DocStudioBridge = {
     /** Capture the document's accepted draft steps under `name` (same name replaces). */
     save(docId: string, name: string): Promise<{ name: string; steps: number; skipped: number }>;
     list(): Promise<RecipeInfo[]>;
+    /** Recipes whose columns all appear in one of the workbook's sheets (and the sheet to apply them to). */
+    matches(docId: string): Promise<{ id: string; name: string; sheet: string }[]>;
     rename(id: string, name: string): Promise<RecipeInfo>;
     remove(id: string): Promise<void>;
     /** Apply to the document's draft (big changes wait for review); `notes` are steps that didn't fit. */

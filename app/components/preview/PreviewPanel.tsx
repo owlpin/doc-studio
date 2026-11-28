@@ -10,7 +10,7 @@ import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientAp
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { docIcon } from "../docs/docIcon";
 import { colLetter } from "./rangeLabel";
-import { RecipeMenu } from "./RecipeMenu";
+import { RecipeMenu, RecipeSuggestion } from "./RecipeMenu";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -291,6 +291,13 @@ function PreviewPanelImpl({
         </div>
       </div>
 
+      {excel && mode === "clean" && !versus && (
+        <RecipeSuggestion
+          docId={doc.id}
+          flash={flash}
+          onApplied={(s) => (s === excel.sheet ? void load() : setSheet(s))}
+        />
+      )}
       {mode === "draft" && drafted && (
         <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5">
           <span className="size-1.5 shrink-0 rounded-full bg-sky-500" />

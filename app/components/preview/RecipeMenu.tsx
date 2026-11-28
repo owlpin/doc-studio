@@ -193,3 +193,84 @@ export function RecipeMenu({
     </Popover.Root>
   );
 }
+
+const DISMISSED_KEY = "docstudio.recipeHint.dismissed";
+
+function dismissed(): Set<string> {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(DISMISSED_KEY) ?? "[]") as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * A slim bar on a spreadsheet with no unsaved changes when a saved recipe fits it (every column the
+ * recipe reads is in one of its sheets): apply it in one click, or dismiss it for this document.
+ */
+export function RecipeSuggestion({
+  docId,
+  onApplied,
+  flash,
+}: {
+  docId: string;
+  onApplied: (sheet: string) => void;
+  flash: (message: string) => void;
+}) {
+  const [match, setMatch] = useState<{ id: string; name: string; sheet: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    setMatch(null);
+    bridge?.recipes
+      .matches(docId)
+      .then((all) => {
+        const skip = dismissed();
+        if (live) setMatch(all.find((m) => !skip.has(`${docId}:${m.id}`)) ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [docId]);
+
+  if (!match) return null;
+  const dismiss = () => {
+    try {
+      localStorage.setItem(DISMISSED_KEY, JSON.stringify([...dismissed(), `${docId}:${match.id}`].slice(-500)));
+    } catch {
+      // storage unavailable: hide for now only
+    }
+    setMatch(null);
+  };
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const out = await bridge!.recipes.apply(docId, match.id, match.sheet);
+      setMatch(null);
+      onApplied(match.sheet);
+      const tail = out.notes.length ? `；${out.notes.join("；")}` : "";
+      flash(out.status === "pending" ? `已套用配方「${out.name}」，请在预览中确认修改${tail}` : `已套用配方「${out.name}」${tail}`);
+    } catch (e) {
+      flash(ipcMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex shrink-0 items-center gap-2 border-b bg-violet-500/10 px-3 py-1.5 text-xs">
+      <BookMarked className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400" />
+      <span className="min-w-0 flex-1 truncate text-muted-foreground">
+        「<span className="font-medium text-foreground">{match.sheet}</span>」的结构和配方「
+        <span className="font-medium text-foreground">{match.name}</span>」一致，可以直接套用
+      </span>
+      <Button variant="ghost" size="xs" onClick={dismiss}>
+        不用了
+      </Button>
+      <Button size="xs" disabled={busy} onClick={() => void apply()}>
+        {busy ? <Loader2 className="animate-spin" /> : "套用"}
+      </Button>
+    </div>
+  );
+}

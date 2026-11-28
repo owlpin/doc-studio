@@ -947,3 +947,43 @@ describe("charts survive saving a draft", () => {
     );
   });
 });
+
+describe("recipe suggestions", () => {
+  it("recipeColumns lists the columns a recipe reads, not the ones it makes", async () => {
+    const { recipeColumns } = await import("../agent/lib/drafts/recipes");
+    const r = {
+      id: "r_000000000000", name: "x", createdAt: "", source: "a.xlsx",
+      steps: [
+        { kind: "transform", sheet: "销售", ops: [
+          { op: "trim" },
+          { op: "rename", from: "区域", to: "大区" },
+          { op: "cast", column: "大区", to: "string" }, // made by the rename: not required
+          { op: "addColumn", name: "金额2", expr: "[销量] * [单价]", asFormula: true },
+          { op: "fillNull", column: "金额2", method: "zero" },
+          { op: "deleteRows", where: [{ column: "产品", op: "isEmpty" }] },
+        ] },
+        { kind: "sortRows", sheet: "销售", column: "日期", col: 0, desc: false },
+      ],
+    } as any;
+    expect([...recipeColumns(r)].sort()).toEqual(["产品", "单价", "区域", "日期", "销量"].sort());
+  });
+
+  it("matchRecipes suggests recipes whose columns a sheet has", async () => {
+    const { matchRecipes } = await import("../agent/lib/drafts/recipes");
+    const docId = await importSales("建议.xlsx");
+    const state = (await drafts().load(docId)).current;
+    const recipe = (name: string, columns: string[], source = "一月.xlsx") =>
+      ({ id: `r_${name.padEnd(12, "0")}`, name, createdAt: "", source, steps: [{ kind: "transform", sheet: "Sheet1", ops: [{ op: "trim", columns }] }] }) as any;
+    const out = matchRecipes(
+      [
+        recipe("fits", ["区域", "销量"]),
+        recipe("missing", ["区域", "客户"]),
+        recipe("tooGeneric", ["区域"]),
+        recipe("sameDoc", ["区域", "销量"], "建议.xlsx"),
+      ],
+      state,
+      "建议.xlsx",
+    );
+    expect(out).toEqual([{ id: "r_fits00000000", name: "fits", sheet: "销售" }]);
+  });
+});
