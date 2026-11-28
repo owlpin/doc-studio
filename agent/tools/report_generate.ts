@@ -8,7 +8,9 @@ import { buildChart, chartSpecSchema, chartToTable } from "../lib/formats/excel/
 import type { Cell } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { writeAppendingSheets } from "../lib/formats/excel/write";
+import { CHART_IMAGE, renderChartPng } from "../lib/chart-image";
 import { createDocx } from "../lib/formats/word/create";
+import { imageMarker, type DocImage } from "../lib/formats/word/images";
 import { toRestrictedMarkdown } from "../lib/formats/word/markdown";
 import { stripMarkdownMarker } from "../lib/markdown-text";
 
@@ -90,6 +92,7 @@ export default defineTool({
       });
     }
 
+    let chartImages = 0;
     const baseName = title.replace(/[\\/:*?"<>|]/g, "_");
     const report = await s.create({
       name: `${baseName}.${format}`,
@@ -99,7 +102,16 @@ export default defineTool({
       summary: `报告：${title}`,
       write: async (out) => {
         if (format === "md") await writeFile(out, markdown, "utf8");
-        else await createDocx({ title, markdown: wordReportMarkdown({ summary, sections, charts }), outPath: out });
+        else {
+          const images: DocImage[] = [];
+          for (const [i, chart] of charts.entries()) {
+            const png = chart && (await renderChartPng(chart));
+            if (png) images.push({ key: String(i), png, width: CHART_IMAGE.width, height: CHART_IMAGE.height, name: chart.title });
+          }
+          chartImages = images.length;
+          const imaged = new Set(images.map((im) => Number(im.key)));
+          await createDocx({ title, markdown: wordReportMarkdown({ summary, sections, charts, imaged }), outPath: out, images });
+        }
       },
     });
 
@@ -132,7 +144,7 @@ export default defineTool({
       workbookDocId = wb.id;
     }
 
-    return { docId: report.id, name: report.name, format, markdown, charts: charts.filter((c): c is ChartData => c !== null), workbookDocId };
+    return { docId: report.id, name: report.name, format, chartImages, markdown, charts: charts.filter((c): c is ChartData => c !== null), workbookDocId };
   },
   toModelOutput(out) {
     return {
@@ -146,17 +158,20 @@ export default defineTool({
 
 /**
  * The report body for Word: a 摘要 section, then one Heading 1 per section (headings inside a
- * section move down a level), each chart as a caption plus its data table, and a generated-by note.
- * Charts go in as tables for now; the Markdown report renders them as charts.
+ * section move down a level), each chart as a picture with its caption below (or, when it
+ * couldn't be rendered as a picture, its caption and data table), and a generated-by note.
  */
 function wordReportMarkdown({
   summary,
   sections,
   charts,
+  imaged,
 }: {
   summary?: string;
   sections: { heading: string; markdown: string }[];
   charts: (ChartData | null)[];
+  /** Indexes of charts rendered as pictures. */
+  imaged: Set<number>;
 }): string {
   const md: string[] = [];
   const points = summary?.split("\n").map((l) => stripMarkdownMarker(l)).filter(Boolean) ?? [];
@@ -166,8 +181,12 @@ function wordReportMarkdown({
     md.push(`# ${sec.heading.trim()}`, toRestrictedMarkdown(sec.markdown.trim(), { headingShift: 1 }));
     const chart = charts[i];
     if (chart) {
-      const t = chartToTable(chart);
-      md.push(`**图 ${++figure}　${chart.title || sec.heading.trim()}**`, toMarkdownTable(t.columns, t.rows));
+      const caption = `**图 ${++figure}　${chart.title || sec.heading.trim()}**`;
+      if (imaged.has(i)) md.push(imageMarker(String(i)), caption);
+      else {
+        const t = chartToTable(chart);
+        md.push(caption, toMarkdownTable(t.columns, t.rows));
+      }
     }
   });
   md.push(`*由 Doc Studio 生成于 ${new Date().toLocaleString("zh-CN")}*`);

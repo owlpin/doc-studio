@@ -134,15 +134,43 @@ describe("tools", () => {
     expect(meta.format).toBe("word");
     expect(meta.name).toBe("一月销售报告.docx");
 
-    // The Word report reads back: title, 摘要, the section, the chart caption and its data table.
-    const { model: text } = await run(wordInspect, { docId: out.docId });
+    // The Word report reads back: title, 摘要, the section, the chart as a picture with its caption below.
+    expect(out.chartImages).toBe(1);
+    const { out: stats, model: text } = await run(wordInspect, { docId: out.docId });
+    expect(stats.stats.images).toBe(1);
     expect(text.value).toContain("一月销售报告");
     expect(text.value).toContain("摘要");
     expect(text.value).toContain("华北贡献最大");
     expect(text.value).toContain("华北最高。");
-    expect(text.value).toContain("图 1　区域占比");
-    expect(text.value).toContain("| **区域** | **销量（合计）** |");
-    expect(text.value).toContain("| 华北 | 1200 |");
+    expect(text.value).toMatch(/⟦图1⟧[\s\S]*图 1　区域占比/);
+    expect(text.value).not.toContain("| 华北 | 1200 |");
+
+    // The picture is a real PNG in word/media, registered in the package.
+    const JSZip = (await import("jszip")).default;
+    const zip = await JSZip.loadAsync(await readFile(new DocumentStore().filePath(meta)));
+    const png = await zip.file("word/media/docstudio-image1.png")!.async("nodebuffer");
+    expect(png.subarray(1, 4).toString()).toBe("PNG");
+    expect(await zip.file("word/_rels/document.xml.rels")!.async("string")).toContain('Target="media/docstudio-image1.png"');
+    expect(await zip.file("[Content_Types].xml")!.async("string")).toContain('Extension="png"');
+  });
+
+  it("report_generate falls back to the chart's data table when pictures are off", async () => {
+    process.env.DOC_STUDIO_CHART_IMAGES = "0";
+    try {
+      const { out } = await run(report, {
+        title: "无图报告",
+        sections: [{ heading: "区域", markdown: "华北最高。", chart: { docId, type: "pie", title: "区域占比", x: "区域", y: [{ column: "销量" }] } }],
+      });
+      expect(out.chartImages).toBe(0);
+      const { out: stats, model: text } = await run(wordInspect, { docId: out.docId });
+      expect(stats.stats.images).toBe(0);
+      expect(text.value).toContain("图 1　区域占比");
+      expect(text.value).toContain("| **区域** | **销量（合计）** |");
+      expect(text.value).toContain("| 华北 | 1200 |");
+      expect(text.value).not.toContain("DOCSTUDIO-IMAGE");
+    } finally {
+      delete process.env.DOC_STUDIO_CHART_IMAGES;
+    }
   });
 
   it("report_generate format md keeps the Markdown report with chart blocks", async () => {

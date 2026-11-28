@@ -15,4 +15,6 @@ export default defineAgent({
   }),
   // Spreadsheet content fills context quickly; compact earlier than the 0.9 default.
   compaction: { threshold: 0.75 },
+  // Ship resvg unbundled so its index_bg.wasm sits next to it (chart pictures in Word reports).
+  build: { externalDependencies: ["@resvg/resvg-wasm"] },
 });
