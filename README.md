@@ -1,6 +1,6 @@
 # Doc Studio
 
-基于 [eve](https://eve.dev) harness 的办公文档桌面客户端。支持 Excel（xlsx / xlsm / xls / csv）：分析问答、清洗改写、合并拆分、图表、报告；以及 Word（docx）：阅读总结、润色改写、翻译、结构与格式调整、从零撰写。架构按格式分层。
+基于 [eve](https://eve.dev) harness 的办公文档桌面客户端。支持 Excel（xlsx / xlsm / xls / csv）：分析问答、清洗改写、合并拆分、图表、报告；以及 Word（docx，旧版 .doc 导入时自动转换）：阅读总结、润色改写、翻译、结构与格式调整、从零撰写。架构按格式分层。
 
 ![Doc Studio 演示：问各区域销售额并出图，再一句话清洗数据生成新版本](docs/demo.gif)
 
@@ -50,7 +50,8 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
   - **付费模型**（Cloudflare Workers AI）：在设置的模型下拉里选，按用量扣 **Doc Studio 积分**（1 积分 = 1 个 Workers AI 神经元；`GET /api/llm/v1/models`、`/api/llm/v1/balance`）。积分用兑换码充值（设置 → Owlpin 账号 → 输入兑换码，`POST /api/credit-codes/redeem`）；积分用完时对话报 402「Doc Studio 积分用完了」，可去设置兑换或切回免费模型。
   - 选中的模型存在订阅文件的 `owlpinModel`（不设 = 免费模型）。代码：`agent/lib/owlpin.ts`（模型）、`electron/owlpin-account.ts`（登录 / 续期 / 模型列表 / 余额 / 兑换）、`app/components/SettingsDialog.tsx`（`OwlpinCard`）。
 - **模型也可来自订阅**：在设置中用浏览器登录 **WorkBuddy**（copilot.tencent.com）或 **千问办公**（QwenWork，qwenwork.cn）账号，选择模型即可，不内置任何模型或 Key。登录、token 续期、请求签名和协议转换由 magpie 社区的 MIT 插件完成（`@magpie-community/opencode-workbuddy-auth`、`@magpie-community/opencode-qoder-auth`，宿主见 `agent/lib/subscriptions/`）。登录信息写入 `~/Library/Application Support/Doc Studio/subscriptions.json`（0600），agent 通过 `defineDynamic` 在每次模型调用前读取，即时生效、无需重启。这属于非官方客户端接入，账号存在被厂商限制的风险。
-- **Word 局部写回**：docx 解析为段落/表格「块」（id 如 `b12`），保留原始段落与 run 属性；改写按字符对齐映射回原 run，未改动的文字保留格式。图片、脚注、域等以 `⟦图1⟧` 之类的占位符交给模型，必须原样保留。保存时未改动的块原样搬回，页眉页脚、图片、批注等其他部件逐字节保留。不支持旧版 .doc。
+- **Word 局部写回**：docx 解析为段落/表格「块」（id 如 `b12`），保留原始段落与 run 属性；改写按字符对齐映射回原 run，未改动的文字保留格式。图片、脚注、域等以 `⟦图1⟧` 之类的占位符交给模型，必须原样保留。保存时未改动的块原样搬回，页眉页脚、图片、批注等其他部件逐字节保留。
+- **旧版 .doc**：导入时转换为 .docx 存入工作区（`formats/word/legacy.ts`），按可用程序依次尝试：LibreOffice → Word / WPS（Windows，COM）→ macOS 自带的 `textutil`（先转 HTML 再由 `formats/word/html.ts` 生成 .docx，保留表格；标题样式、图片、底纹会丢失）。按文件头识别真实格式：改了扩展名的 .docx 直接导入，非 Word 文件给出错误。转换方式记在 `meta.source.convertedFrom`，导入后提示用户。
 - **扩展新格式**：在 `formats/registry.ts` 注册扩展名，新增 `agent/lib/formats/<format>/`、`<format>_*` 工具、`app/components/preview/` 下的预览组件；壳、harness、工作区不变。
 
 ## 使用

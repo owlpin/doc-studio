@@ -15,19 +15,21 @@ const BY_EXTENSION: Record<string, DocFormat> = {
   md: "report",
 };
 
-export const IMPORTABLE_EXTENSIONS = ["xlsx", "xlsm", "xls", "csv", "docx"] as const;
+/** `doc` (legacy Word) is converted to .docx on import (formats/word/legacy.ts). */
+export const IMPORTABLE_EXTENSIONS = ["xlsx", "xlsm", "xls", "csv", "docx", "doc"] as const;
 
 /** Open-dialog filters, by kind of document. */
 export const IMPORT_FILTERS = [
   { name: "支持的文档", extensions: [...IMPORTABLE_EXTENSIONS] },
   { name: "表格", extensions: ["xlsx", "xlsm", "xls", "csv"] },
-  { name: "Word 文档", extensions: ["docx"] },
+  { name: "Word 文档", extensions: ["docx", "doc"] },
 ];
 
 export function formatForPath(filePath: string): { format: DocFormat; ext: string } {
   const ext = path.extname(filePath).slice(1).toLowerCase();
   const format = BY_EXTENSION[ext];
-  if (ext === "doc") throw new Error("暂不支持旧版 .doc 文件，请先在 Word / WPS 中另存为 .docx");
+  // .doc is only ever imported (converted to .docx there); stored documents are never .doc.
+  if (ext === "doc") throw new Error("旧版 .doc 文件需要先转换为 .docx");
   if (!format) {
     throw new Error(`不支持的文件类型 .${ext}（支持：${IMPORTABLE_EXTENSIONS.join(", ")}）`);
   }

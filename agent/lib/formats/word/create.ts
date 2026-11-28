@@ -26,3 +26,11 @@ export async function createDocx(opts: { title?: string; markdown: string; outPa
   await writeFile(opts.outPath, buf);
   return { blocks };
 }
+
+/** A new .docx holding `blocks` as they are (new content: runs carry their formatting in `set`). */
+export async function createDocxFromBlocks(blocks: Block[], outPath: string): Promise<void> {
+  if (!blocks.length) throw new Error("文档内容为空。");
+  const base = await emptyDocx();
+  const initial = await parseDocx(await openDocx(base));
+  await writeFile(outPath, await writeDocx({ base, initial, final: blocks }));
+}

@@ -227,7 +227,8 @@ export function App() {
   const flash = useCallback((msg: string) => {
     setNotice(msg);
     clearTimeout(noticeTimer.current);
-    noticeTimer.current = setTimeout(() => setNotice(null), 4000);
+    // Long notices (e.g. what a .doc conversion lost) stay long enough to read: 4–12 s.
+    noticeTimer.current = setTimeout(() => setNotice(null), Math.min(12_000, Math.max(4000, msg.length * 120)));
   }, []);
 
   const actions = useMemo<DocActions>(
@@ -281,9 +282,15 @@ export function App() {
 
   // Stable callbacks: the document and preview panels are memoized and must not re-render per token.
   const importDialog = useCallback(async () => {
-    const imported = (await bridge?.importDialog()) ?? [];
-    if (imported[0]) setActiveId(imported[imported.length - 1]!.id);
-  }, []);
+    try {
+      const imported = (await bridge?.importDialog()) ?? [];
+      if (imported[0]) setActiveId(imported[imported.length - 1]!.id);
+      const notes = conversionNotes(imported);
+      if (notes) flash(notes);
+    } catch (e) {
+      flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    }
+  }, [flash]);
   const onImport = useCallback(() => void importDialog(), [importDialog]);
   const openSettings = useCallback(() => setSettingsOpen(true), []);
   const onCompare = useCallback((doc: DocMeta, parentId: string) => {
@@ -299,7 +306,8 @@ export function App() {
       ...e.dataTransfer.files,
     ]);
     if (imported.length) setActiveId(imported[imported.length - 1]!.id);
-    if (errors.length) flash(errors.join("；"));
+    const notes = [conversionNotes(imported), ...errors].filter(Boolean);
+    if (notes.length) flash(notes.join("；"));
   }
 
   const removeDoc = useCallback(async (doc: DocMeta) => {
@@ -448,4 +456,10 @@ export function App() {
 function clip(text: string, max: number): string {
   const t = text.replace(/\s+/g, " ");
   return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+/** What converting legacy files on import did (e.g. a .doc turned into .docx), for a notice. */
+function conversionNotes(imported: DocMeta[]): string {
+  const notes = imported.flatMap((m) => (m.source.kind === "import" && m.source.convertedFrom ? [`「${m.name}」${m.source.convertedFrom.note}`] : []));
+  return notes.join("；");
 }

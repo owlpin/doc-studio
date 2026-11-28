@@ -5,7 +5,12 @@ import { formatForPath, type DocFormat } from "./formats/registry";
 import { workspaceRoot } from "./paths";
 
 export type DocSource =
-  | { kind: "import"; originalPath: string }
+  | {
+      kind: "import";
+      originalPath: string;
+      /** Set when the file was converted on import (a legacy .doc stored as .docx). */
+      convertedFrom?: { ext: string; method: string; note: string };
+    }
   | { kind: "derived"; parentIds: string[]; tool: string; summary: string };
 
 export type DocMeta = {
@@ -72,21 +77,31 @@ export class DocumentStore {
   }
 
   async importFile(sourcePath: string): Promise<DocMeta> {
-    const { format, ext } = formatForPath(sourcePath);
+    const legacyDoc = path.extname(sourcePath).toLowerCase() === ".doc";
+    const { format, ext } = legacyDoc ? { format: "word" as const, ext: "docx" } : formatForPath(sourcePath);
     const id = newId();
     const dir = this.dirOf(id);
     await mkdir(dir, { recursive: true });
     const target = path.join(dir, `file.${ext}`);
-    await copyFile(sourcePath, target);
+    let convertedFrom: { ext: string; method: string; note: string } | undefined;
+    try {
+      if (legacyDoc) {
+        const { convertDocToDocx } = await import("./formats/word/legacy");
+        convertedFrom = { ext: "doc", ...(await convertDocToDocx(sourcePath, target)) };
+      } else await copyFile(sourcePath, target);
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true });
+      throw error;
+    }
     const meta: DocMeta = {
       id,
-      name: path.basename(sourcePath),
+      name: legacyDoc ? `${path.basename(sourcePath, path.extname(sourcePath))}.docx` : path.basename(sourcePath),
       format,
       ext,
       size: (await stat(target)).size,
       createdAt: new Date().toISOString(),
       rootId: id,
-      source: { kind: "import", originalPath: sourcePath },
+      source: { kind: "import", originalPath: sourcePath, ...(convertedFrom ? { convertedFrom } : {}) },
     };
     await writeJsonAtomic(path.join(dir, "meta.json"), meta);
     return meta;
