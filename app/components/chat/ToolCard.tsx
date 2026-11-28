@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useDocActions } from "@/hooks/useDocActions";
 import { searchSources } from "@/lib/search-sources";
+import { RUNNING_TOOL_STATES as RUNNING } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
 
 export type ToolPart = {
@@ -18,7 +19,6 @@ export type ToolPart = {
   error?: unknown;
 };
 
-const RUNNING = new Set(["streaming", "requested", "running", "blocked", "approval"]);
 const FAILED = new Set(["failed", "rejected", "cancelled"]);
 const SKILL_LABEL: Record<string, string> = {
   "excel-analysis": "表格分析",

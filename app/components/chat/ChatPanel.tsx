@@ -6,6 +6,7 @@ import { memo, useEffect, useImperativeHandle, useRef, useState, type FormEvent,
 import { MentionPicker } from "@/components/chat/MentionPicker";
 import { MessagePart } from "@/components/chat/MessagePart";
 import { PendingInteractions } from "@/components/chat/PendingInteractions";
+import { ThinkingIndicator } from "@/components/chat/ThinkingIndicator";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -15,6 +16,7 @@ import { bridge, type DocMeta } from "@/lib/bridge";
 import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
 import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
+import { pendingIndicator } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
 
 const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
@@ -253,6 +255,11 @@ export function ChatPanel({
     };
   }, [savedSession, groupKey]);
   const turnOpen = activeTurn(agent.view) !== undefined;
+  // A line under the conversation whenever the turn works but nothing on screen moves.
+  const pending = pendingIndicator(agent.messages, {
+    working: !resuming && (turnOpen || agent.status === "busy"),
+    waitingOnUser: activityOf(agent) === "waiting",
+  });
 
   // Leaving: keep the events for switching back, and say whether the conversation is still working.
   const latest = useRef(agent);
@@ -467,6 +474,7 @@ export function ChatPanel({
           {agent.messages.map((message) => (
             <ChatMessage key={message.id} message={message} />
           ))}
+          {pending && <ThinkingIndicator key={pending.label} label={pending.label} />}
           {agent.error && (
             <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               {readableError(agent.error.message)}
@@ -675,8 +683,10 @@ const ChatMessage = memo(function ChatMessage({ message }: { message: EveMessage
       className={cn(
         "flex flex-col gap-2 text-sm",
         message.role === "user"
-          ? "max-w-[85%] self-end rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-primary-foreground"
+          ? "max-w-[85%] self-end rounded-2xl rounded-br-sm bg-primary px-4 py-2.5 text-primary-foreground transition-opacity"
           : "w-full self-start",
+        // not yet received by the server
+        message.role === "user" && message.metadata?.status === "submitted" && "opacity-70",
       )}
     >
       {message.parts.map((part, index) => (

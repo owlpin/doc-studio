@@ -1,5 +1,5 @@
 import type { EveMessagePart } from "eve/react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Loader2 } from "lucide-react";
 import { useMemo } from "react";
 import { Markdown } from "@/components/Markdown";
 import { useDocActions } from "@/hooks/useDocActions";
@@ -20,7 +20,14 @@ export function MessagePart({ part, role }: { part: EveMessagePart; role: string
         <details className="group text-xs text-muted-foreground">
           <summary className="flex cursor-pointer list-none items-center gap-1 select-none">
             <ChevronRight className="size-3 transition-transform group-open:rotate-90" />
-            思考过程
+            {part.state === "streaming" ? (
+              <>
+                <Loader2 className="size-3 animate-spin" />
+                思考中…
+              </>
+            ) : (
+              "思考过程"
+            )}
           </summary>
           <p className="mt-1 whitespace-pre-wrap pl-4">{part.text}</p>
         </details>
