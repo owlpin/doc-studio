@@ -19,6 +19,7 @@ import { type Activity, activityOf, busyElsewhere, cachedEvents, cacheEvents, ty
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
 import { pendingIndicator } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
+import { CREDIT_SHOP_URL } from "../../../electron/links";
 
 
 const STATUS_LABEL = {
@@ -578,7 +579,12 @@ export function ChatPanel({
                 </>
               )}
               {/积分|402|INSUFFICIENT_NEURONS/i.test(agent.error.message) && (
-                <span className="ml-1">可以在 设置 → 云鸮小助账号 里兑换积分，或切回免费模型。</span>
+                <>
+                  <span className="ml-1">可以购买积分后在 设置 → 积分 里兑换，或切回免费模型。</span>
+                  <a href={CREDIT_SHOP_URL} target="_blank" rel="noreferrer" className="ml-2 underline">
+                    购买积分
+                  </a>
+                </>
               )}
               {/API_KEY|API Key|model connection|login|尚未配置模型|尚未登录|已过期|已失效|请先登录|Base URL|401|402|403|积分|没有这个模型/i.test(
                 agent.error.message,

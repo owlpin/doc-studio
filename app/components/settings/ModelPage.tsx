@@ -1,11 +1,12 @@
-import { ChevronRight, Coins, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
+import { ChevronRight, Coins, ExternalLink, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { bridge, type ModelOption, type SettingsView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
-import { BrowserSignIn, cleanIpcError, formatCredits, Notice, type OwlpinCredits, type Result, type SettingsTab, useBrowserSignIn } from "./shared";
+import { BrowserSignIn, cleanIpcError, formatCredits, ModelSelect, Notice, type OwlpinCredits, type Result, type SettingsTab, useBrowserSignIn } from "./shared";
 import { SubscriptionCard } from "./SubscriptionCard";
+import { CREDIT_SHOP_URL } from "../../../electron/links";
 
 /** Every model source in one list: 云鸮小助 first, then the third-party subscriptions. */
 export function ModelPage(props: {
@@ -135,9 +136,8 @@ function OwlpinCard({
               <label htmlFor="model-owlpin" className="shrink-0 text-xs text-muted-foreground">
                 模型
               </label>
-              <select
+              <ModelSelect
                 id="model-owlpin"
-                className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm"
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
                 disabled={!models}
@@ -150,7 +150,7 @@ function OwlpinCard({
                   </option>
                 ))}
                 {models && model && !chosen && <option value={model}>{model}（已下线）</option>}
-              </select>
+              </ModelSelect>
               <Button variant="ghost" size="icon" className="size-8" title="刷新模型列表" disabled={busy !== null} onClick={() => void loadModels()}>
                 <RefreshCw className={cn(busy === "models" && "animate-spin")} />
               </Button>
@@ -175,6 +175,14 @@ function OwlpinCard({
               <ChevronRight className="size-3.5" />
             </span>
           </button>
+          {balance && balance.neurons <= 0 && (
+            <p className="flex items-center gap-1 text-xs text-destructive">
+              积分已用完，付费模型暂时不能用。
+              <a href={CREDIT_SHOP_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 underline">
+                购买积分 <ExternalLink className="size-3" />
+              </a>
+            </p>
+          )}
 
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" size="sm" className="mr-auto" disabled={busy !== null} onClick={() => void logout()}>

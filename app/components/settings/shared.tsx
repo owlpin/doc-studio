@@ -1,4 +1,4 @@
-import { CheckCircle2, Loader2, LogIn, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, Loader2, LogIn, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { bridge, type OwlpinBalance, type SettingsView, type SignInState } from "@/lib/bridge";
@@ -7,6 +7,19 @@ import { cn } from "@/lib/utils";
 export type Result = { ok: boolean; message: string };
 
 export type SettingsTab = "model" | "credits" | "about";
+
+/** A native select with its own chevron, inset from the edge (the browser's arrow hugs the border). */
+export function ModelSelect({ className, ...props }: React.ComponentProps<"select">) {
+  return (
+    <div className={cn("relative min-w-0 flex-1", className)}>
+      <select
+        {...props}
+        className="h-8 w-full appearance-none rounded-md border bg-background pr-8 pl-2 text-sm disabled:opacity-60"
+      />
+      <ChevronDown className="pointer-events-none absolute top-1/2 right-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+    </div>
+  );
+}
 
 /** Formats Doc Studio credits (neurons are whole numbers; a paid chat can leave the balance slightly negative). */
 export const formatCredits = (n: number) => Math.round(n).toLocaleString("zh-CN");

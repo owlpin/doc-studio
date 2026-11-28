@@ -1,7 +1,12 @@
-import { ArrowDownToLine, FolderOpen, Loader2, RefreshCw, RotateCw } from "lucide-react";
+import { ArrowDownToLine, Check, Copy, ExternalLink, FolderOpen, Loader2, RefreshCw, RotateCw } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { installUpdate, useUpdate } from "@/hooks/useUpdate";
 import { bridge, type SettingsView } from "@/lib/bridge";
+import { FEEDBACK_URL } from "../../../electron/links";
+
+/** Where users reach the developer (feedback, buying credits). */
+const CONTACT_EMAIL = "moxxo@qq.com";
 
 export function AboutPage({ view }: { view: SettingsView }) {
   return (
@@ -13,6 +18,19 @@ export function AboutPage({ view }: { view: SettingsView }) {
         </Row>
         <Row label="更新">
           <UpdateRow />
+        </Row>
+        <Row label="联系我们">
+          <ContactRow />
+        </Row>
+        <Row label="意见反馈">
+          <div className="flex items-start gap-2">
+            <span className="min-w-0 flex-1 text-muted-foreground">遇到问题或有建议，欢迎告诉我们</span>
+            <Button asChild variant="ghost" size="sm" className="-my-1 h-7 shrink-0">
+              <a href={FEEDBACK_URL} target="_blank" rel="noreferrer">
+                <ExternalLink /> 填写反馈
+              </a>
+            </Button>
+          </div>
         </Row>
         <Row label="文档目录">
           <div className="flex items-start gap-2">
@@ -91,6 +109,29 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
     <div className="flex gap-4 px-4 py-3">
       <dt className="w-16 shrink-0 text-muted-foreground">{label}</dt>
       <dd className="min-w-0 flex-1">{children}</dd>
+    </div>
+  );
+}
+
+function ContactRow() {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(CONTACT_EMAIL);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // clipboard unavailable: the number stays selectable
+    }
+  };
+  return (
+    <div className="flex items-start gap-2">
+      <span className="min-w-0 flex-1 text-muted-foreground select-text">
+        邮箱：<span className="text-foreground">{CONTACT_EMAIL}</span>
+      </span>
+      <Button variant="ghost" size="sm" className="-my-1 h-7 shrink-0" onClick={() => void copy()}>
+        {copied ? <Check /> : <Copy />} {copied ? "已复制" : "复制"}
+      </Button>
     </div>
   );
 }

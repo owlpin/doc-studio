@@ -1,9 +1,10 @@
-import { Coins, Loader2, RefreshCw } from "lucide-react";
+import { Coins, ExternalLink, Loader2, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { bridge, type CreditEntry } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
+import { CREDIT_SHOP_URL } from "../../../electron/links";
 import { cleanIpcError, formatCredits, Notice, type OwlpinCredits, type Result, type SettingsTab } from "./shared";
 
 /** Doc Studio credits (1 credit = 1 Cloudflare Workers AI neuron): balance, redeeming a code, the last three months. */
@@ -81,6 +82,14 @@ export function CreditsPage({ credits, onGoto }: { credits: OwlpinCredits; onGot
           </Button>
         </form>
         {result && <Notice {...result} />}
+        <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1">没有兑换码？在店铺购买，付款后自动发码，复制回这里兑换。</span>
+          <Button asChild variant="ghost" size="sm" className="-my-1 h-7 shrink-0">
+            <a href={CREDIT_SHOP_URL} target="_blank" rel="noreferrer">
+              <ExternalLink /> 购买积分
+            </a>
+          </Button>
+        </div>
       </section>
 
       {/* the balance changes after a redeem or a refresh: reload the history with it */}

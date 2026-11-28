@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { bridge, type ModelOption, type SettingsView, type SubscriptionView, type UsageView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
-import { BrowserSignIn, cleanIpcError, Notice, type Result, useBrowserSignIn } from "./shared";
+import { BrowserSignIn, cleanIpcError, ModelSelect, Notice, type Result, useBrowserSignIn } from "./shared";
 
 /** A third-party subscription (WorkBuddy / 千问办公) as a model source, listed on the model page next to 云鸮小助. */
 export function SubscriptionCard({
@@ -127,9 +127,8 @@ export function SubscriptionCard({
             <label htmlFor={`model-${sub.id}`} className="shrink-0 text-xs text-muted-foreground">
               模型
             </label>
-            <select
+            <ModelSelect
               id={`model-${sub.id}`}
-              className="h-8 min-w-0 flex-1 rounded-md border bg-background px-2 text-sm"
               value={model}
               onChange={(e) => setModel(e.target.value)}
               disabled={!models}
@@ -142,7 +141,7 @@ export function SubscriptionCard({
                   {m.free ? "（免费）" : m.rate ? `（×${m.rate}）` : ""}
                 </option>
               ))}
-            </select>
+            </ModelSelect>
             <Button variant="ghost" size="icon" className="size-8" title="刷新模型列表" disabled={busy !== null} onClick={() => void loadModels(true)}>
               <RefreshCw className={cn(busy === "models" && "animate-spin")} />
             </Button>
