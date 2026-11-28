@@ -175,6 +175,10 @@ export function ChatPanel({
       };
     },
   });
+  // Recording the website demo (scripts/demo/record.mjs, hash "demo-record"): expose the conversation to the recorder.
+  useEffect(() => {
+    if (location.hash.includes("demo-record")) (window as unknown as { __demoMessages: unknown }).__demoMessages = agent.messages;
+  }, [agent.messages]);
 
   const [input, setInput] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
