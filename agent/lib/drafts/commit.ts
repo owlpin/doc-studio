@@ -267,6 +267,12 @@ function copyWorksheet(src: Worksheet, dst: Worksheet) {
 
 type WriteValue = (cell: ExcelCell, v: Cell, f: string | undefined, numFmt: string | undefined) => void;
 
+/** A shared-formula master (`shareType: "shared"`) or clone (`sharedFormula: "B2"`). */
+function isSharedFormula(value: ExcelCell["value"]): boolean {
+  if (!value || typeof value !== "object") return false;
+  return "sharedFormula" in value || (value as { shareType?: string }).shareType === "shared";
+}
+
 function sameCell(bs: SheetState, ro: number, co: number, fs: SheetState, r: number, c: number) {
   const bf = bs.formulas[ro]?.[co];
   const ff = fs.formulas[r]?.[c];
@@ -335,7 +341,9 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
       if (!style && v === null && !f && !src) continue;
       const cell = ws.getCell(r + 1, c + 1);
       if (style) cell.style = style;
-      if (src && ro !== null && co !== null && sameCell(bs, ro, co, fs, r, c)) cell.value = src.value;
+      // Shared formulas point at a master cell by address, which may have moved or gone: write
+      // those from the expanded formula text instead of copying the ExcelJS value.
+      if (src && ro !== null && co !== null && sameCell(bs, ro, co, fs, r, c) && !isSharedFormula(src.value)) cell.value = src.value;
       else if (v !== null || f) writeValue(cell, v, f, style?.numFmt);
     }
     prevRowStyles = rowStyles;

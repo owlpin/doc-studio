@@ -281,7 +281,10 @@ export class DraftService {
     const m = await this.load(docId);
     const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
     const out = outPath(ext);
-    const warnings = await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath: out, outExt: ext });
+    // With pending changes, `current`'s origins index into `reviewBase`, not `initial`: map them back
+    // so the writer keeps the saved file's formatting, merges and charts (as commit() does).
+    const final = m.pending.length ? composeOrigins(m.current, m.applied) : m.current;
+    const warnings = await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final, outPath: out, outExt: ext });
     return { path: out, ext, warnings };
   }
 

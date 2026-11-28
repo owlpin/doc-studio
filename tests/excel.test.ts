@@ -74,6 +74,13 @@ describe("read", () => {
     expect(t.columns).toEqual(["区域", "销量"]);
     expect(t.rows[0]).toEqual(["华东", 3]);
   });
+
+  it("keeps csv text that would not survive a round trip as a number", async () => {
+    const f = path.join(dir, "ids.csv");
+    await writeFile(f, "身份证,编号,占比,日期,数量,单价,标记\n110101199003077777,00123,45%,2024/3/5,12,1.50,TRUE\n");
+    const row = findSheet(await readWorkbook(f)).rows[1];
+    expect(row).toEqual(["110101199003077777", "00123", "45%", "2024/3/5", 12, 1.5, "TRUE"]);
+  });
 });
 
 describe("query", () => {

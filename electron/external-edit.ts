@@ -3,7 +3,7 @@
 // <workspace>/open/<sourceId>/ (the stored file is docs/<id>/file.<ext> and stays untouched);
 // the copy's folder is watched, and each save there is imported. No Electron imports, so the
 // logic can be tested in Node; the caller injects how a file is opened.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createReadStream, watch, type FSWatcher, type Stats } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -59,6 +59,8 @@ export class ExternalEditor {
   readonly dir: string;
   private readonly sessions = new Map<string, Live>();
   private readonly timing: NonNullable<ExternalEditorDeps["timing"]>;
+  /** Registry writes run one at a time (sessions, open() and forget() all persist). */
+  private persisting: Promise<void> = Promise.resolve();
 
   constructor(private readonly deps: ExternalEditorDeps) {
     this.dir = path.join(deps.store.root, "open");
@@ -80,10 +82,13 @@ export class ExternalEditor {
   /** Resume watching the copies of recent sessions (saves made while the app was closed are imported). */
   async restore(): Promise<void> {
     let saved: Session[] = [];
+    // An unreadable registry must not cost the copies: keep their folders (edits may be waiting).
+    let trusted = true;
     try {
       saved = JSON.parse(await readFile(this.registry(), "utf8")) as Session[];
-    } catch {
-      // No sessions yet.
+    } catch (e) {
+      // ENOENT: no sessions yet.
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") trusted = false;
     }
     const cutoff = Date.now() - KEEP_DAYS * 86_400_000;
     for (const s of saved) {
@@ -96,9 +101,10 @@ export class ExternalEditor {
       this.schedule(live, 0);
     }
     // Folders of sessions that weren't kept.
-    for (const name of await readdir(this.dir).catch(() => [] as string[]))
-      if (name !== "sessions.json" && !this.sessions.has(name)) await rm(path.join(this.dir, name), { recursive: true, force: true });
-    await this.persist();
+    if (trusted)
+      for (const name of await readdir(this.dir).catch(() => [] as string[]))
+        if (name !== "sessions.json" && !this.sessions.has(name)) await rm(path.join(this.dir, name), { recursive: true, force: true });
+    if (trusted) await this.persist();
   }
 
   /** Stop the session of a removed document. */
@@ -231,7 +237,13 @@ export class ExternalEditor {
     return path.join(this.dir, "sessions.json");
   }
 
-  private async persist() {
+  private persist(): Promise<void> {
+    const run = this.persisting.then(() => this.writeRegistry());
+    this.persisting = run.catch(() => {});
+    return run;
+  }
+
+  private async writeRegistry() {
     await mkdir(this.dir, { recursive: true });
     const list: Session[] = [...this.sessions.values()].map(({ sourceId, copyPath, versionId, sig, stamp, draftVersion }) => ({
       sourceId,
@@ -241,9 +253,14 @@ export class ExternalEditor {
       ...(stamp ? { stamp } : {}),
       draftVersion,
     }));
-    const tmp = `${this.registry()}.${process.pid}.tmp`;
-    await writeFile(tmp, JSON.stringify(list, null, 2));
-    await rename(tmp, this.registry());
+    const tmp = `${this.registry()}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    try {
+      await writeFile(tmp, JSON.stringify(list, null, 2));
+      await rename(tmp, this.registry());
+    } catch (e) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw e;
+    }
   }
 }
 

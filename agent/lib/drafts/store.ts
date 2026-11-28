@@ -65,7 +65,9 @@ export class DraftStore<Op = DraftOp> {
   async update<T>(docId: string, fn: (draft: DraftFile<Op>) => T | Promise<T>): Promise<T> {
     return this.withLock(docId, async () => {
       // A fresh parse, not the shared cached object: fn mutates it.
-      const draft: DraftFile<Op> = (await this.parse(this.file(docId))) ?? { baseDocId: docId, version: 0, entries: [], redo: [] };
+      // A new draft starts from the clock, not 0: emptied drafts are deleted, and restarting at 1
+      // would reuse a version another process still has cached (it caches by version).
+      const draft: DraftFile<Op> = (await this.parse(this.file(docId))) ?? { baseDocId: docId, version: Date.now(), entries: [], redo: [] };
       const result = await fn(draft);
       draft.version++;
       const file = this.file(docId);

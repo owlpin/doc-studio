@@ -175,3 +175,22 @@ describe("open in the desktop client", () => {
     second.close();
   });
 });
+
+describe("session registry", () => {
+  it("survives concurrent writes", async () => {
+    const ed = editor([]);
+    await Promise.all(Array.from({ length: 50 }, () => (ed as any).persist()));
+    expect(JSON.parse(await readFile(path.join(ed.dir, "sessions.json"), "utf8"))).toBeInstanceOf(Array);
+  });
+
+  it("keeps the copies when the registry can't be read", async () => {
+    const ed = editor([]);
+    const { mkdir } = await import("node:fs/promises");
+    const kept = path.join(ed.dir, "d_keepme01", "表.xlsx");
+    await mkdir(path.dirname(kept), { recursive: true });
+    await writeFile(kept, "edits");
+    await writeFile(path.join(ed.dir, "sessions.json"), "[{\"sourceId\":");
+    await ed.restore();
+    expect((await stat(kept)).isFile()).toBe(true);
+  });
+});

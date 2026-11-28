@@ -443,6 +443,9 @@ function applySheetOp(state: DraftState, op: Extract<DraftOp, { kind: "addSheet"
         copiedFrom: src.copiedFrom ?? src.sheetOrigin,
       };
       owned.set(copy, new WeakSet());
+      // The source's already-copied rows are now shared with the copy: forget them so the
+      // source's next write copies again instead of mutating the duplicate too.
+      if (owned.has(src)) owned.set(src, new WeakSet());
       state.sheets.splice(i + 1, 0, copy);
       return `复制工作表「${op.sheet}」为「${name}」`;
     }

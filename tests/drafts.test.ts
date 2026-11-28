@@ -862,3 +862,90 @@ describe("charts survive saving a draft", () => {
     );
   });
 });
+
+describe("draft regressions", () => {
+  const grid = () => ({
+    definedNames: [],
+    sheets: [{ name: "S", hidden: false, rows: [["h"], [1], [2]], rowCount: 3, colCount: 1, merges: [], formulaCount: 0, referencedSheets: [] }],
+  });
+  async function csvDoc() {
+    const src = path.join(await tmpDir(), "a.csv");
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(src, "h\n1\n2\n");
+    return (await new DocumentStore().importFile(src)).id;
+  }
+
+  it("a duplicated sheet does not follow later writes to its source", () => {
+    const state = cloneState(initialState(grid() as any));
+    applyOps(state, [
+      { kind: "insertRows", sheet: "S", at: 1, count: 1 },
+      { kind: "setCells", sheet: "S", cells: [{ r: 2, c: 0, v: 10 }] },
+      { kind: "duplicateSheet", sheet: "S", name: "C" },
+      { kind: "setCells", sheet: "S", cells: [{ r: 1, c: 0, v: 99 }, { r: 2, c: 0, v: 98 }] },
+    ] as any);
+    const c = state.sheets.find((s) => s.name === "C")!;
+    expect(c.rows[1]![0]).toBe(null);
+    expect(c.rows[2]![0]).toBe(10);
+  });
+
+  it("a recreated draft is not mistaken for another process's cached one", async () => {
+    const id = await csvDoc();
+    // Each process keeps its parsed base (the cache only hits for the same object).
+    const agentBase = grid();
+    const uiBase = grid();
+    const agent = new DraftService(new DocumentStore(), async () => agentBase as any);
+    const ui = new DraftService(new DocumentStore(), async () => uiBase as any);
+    await agent.addEntry(id, { author: "user", label: "x", ops: [{ kind: "setCells", sheet: "S", cells: [{ r: 1, c: 0, v: "A" }] }] as any });
+    expect((await agent.load(id)).current.sheets[0]!.rows[1]![0]).toBe("A");
+    await ui.discard(id);
+    await ui.addEntry(id, { author: "user", label: "y", ops: [{ kind: "setCells", sheet: "S", cells: [{ r: 2, c: 0, v: "B" }] }] as any });
+    const rows = (await agent.load(id)).current.sheets[0]!.rows;
+    expect(rows[1]![0]).toBe(1);
+    expect(rows[2]![0]).toBe("B");
+  });
+
+  it("render keeps the saved formatting while changes are pending", async () => {
+    const src = path.join(await tmpDir(), "fmt.xlsx");
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("S");
+    ["h", "a", "b", "c"].forEach((v, i) => (ws.getCell(i + 1, 1).value = v));
+    ws.getCell(1, 1).font = { bold: true };
+    ws.getCell(3, 1).font = { bold: true };
+    await wb.xlsx.writeFile(src);
+    const store = new DocumentStore();
+    const id = (await store.importFile(src)).id;
+    const svc = new DraftService(store, (p) => readWorkbook(p));
+    await svc.addEntry(id, { author: "user", label: "del", ops: [{ kind: "deleteRows", sheet: "S", at: 1, count: 1 }, { kind: "renameSheet", sheet: "S", name: "T" }] as any });
+    await svc.addEntry(id, { author: "agent", label: "add", ops: [{ kind: "addSheet", sheet: "N" }] as any });
+    const out = await svc.render(id, (ext) => path.join(path.dirname(src), `out.${ext}`));
+    const back = new ExcelJS.Workbook();
+    await back.xlsx.readFile(out.path);
+    const t = back.getWorksheet("T")!;
+    expect(t.getCell(1, 1).font?.bold).toBe(true);
+    expect(t.getCell(2, 1).value).toBe("b");
+    expect(t.getCell(2, 1).font?.bold).toBe(true);
+    expect(back.getWorksheet("S")).toBeUndefined();
+  });
+
+  it("saves shared formulas after their master row moved", async () => {
+    const { writeDraft } = await import("../agent/lib/drafts/commit");
+    const d = await tmpDir();
+    const src = path.join(d, "shared.xlsx");
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("S");
+    ws.getCell("A1").value = "n";
+    for (let r = 2; r <= 5; r++) ws.getCell(`A${r}`).value = r;
+    ws.fillFormula("B2:B5", "$E$1*2", [0, 0, 0, 0]);
+    await wb.xlsx.writeFile(src);
+    const base = initialState(await readWorkbook(src));
+    for (const op of [{ kind: "sortRows", sheet: "S", col: 0, desc: true }, { kind: "deleteRows", sheet: "S", at: 1, count: 1 }]) {
+      const final = cloneState(base);
+      applyOps(final, [op] as any);
+      const out = path.join(d, `${op.kind}.xlsx`);
+      await writeDraft({ basePath: src, baseExt: "xlsx", base, final, outPath: out, outExt: "xlsx" });
+      const back = new ExcelJS.Workbook();
+      await back.xlsx.readFile(out);
+      expect(back.getWorksheet("S")!.getCell("B2").formula).toBe("$E$1*2");
+    }
+  });
+});

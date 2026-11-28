@@ -31,7 +31,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 1;
+const GRID_FORMAT = 2;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -101,7 +101,8 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
   const XLSX = await import("xlsx");
   const buf = await readFile(filePath);
   const opts = { cellFormula: true, cellNF: true, cellDates: false, dense: true, sheetStubs: true } as const;
-  const wb = filePath.toLowerCase().endsWith(".csv")
+  const csv = filePath.toLowerCase().endsWith(".csv");
+  const wb = csv
     ? XLSX.read(decodeText(buf), { ...opts, type: "string" })
     : XLSX.read(buf, { ...opts, type: "buffer" });
 
@@ -130,7 +131,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
               (formulas[r] ??= {})[c] = cell.f;
               for (const ref of sheetRefs(cell.f)) refs.add(ref);
             }
-            row[c] = cellValue(cell, XLSX.SSF);
+            row[c] = csv ? csvCellValue(cell, XLSX.SSF) : cellValue(cell, XLSX.SSF);
           }
         }
         rows.push(row);
@@ -190,6 +191,28 @@ function cellValue(cell: XlsxCell, SSF: Ssf): Cell {
     default:
       return null;
   }
+}
+
+/**
+ * CSV has no types: SheetJS guesses them, which loses data once the sheet is written back
+ * (ID numbers past 15 digits round, "00123" loses its zeros, "45%" becomes 0.45, "TRUE" becomes
+ * "true"). Keep a guessed number only when it is a plain decimal that survives the round trip;
+ * everything else stays as the text that was in the file.
+ */
+function csvCellValue(cell: XlsxCell, SSF: Ssf): Cell {
+  if ((cell.t === "n" || cell.t === "b" || cell.t === "d") && !cell.f && typeof cell.w === "string") {
+    const w = cell.w.trim();
+    if (cell.t === "n" && isPlainNumber(w)) return Number(w);
+    return cell.w === "" ? null : cell.w;
+  }
+  return cellValue(cell, SSF);
+}
+
+/** "12", "-3.5", "0.25", "1.50" — but not "00123", "1e5", "45%" or digits past double precision. */
+function isPlainNumber(s: string): boolean {
+  if (!/^-?(0|[1-9]\d*)(\.\d+)?$/.test(s)) return false;
+  const digits = s.replace(/^-/, "").replace(".", "").replace(/^0+/, "");
+  return digits.length <= 15;
 }
 
 /** Serial date -> "YYYY-MM-DD" or "YYYY-MM-DD HH:mm:ss" (no timezone shifting). */
