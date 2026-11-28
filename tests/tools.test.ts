@@ -116,6 +116,49 @@ describe("tools", () => {
     expect(line.chart.categories).toEqual(["2026-01-05", "2026-01-06", "2026-02-01", "2026-02-03"]);
   });
 
+  it("excel_chart saveToWorkbook adds a native chart in a new version", async () => {
+    const before = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
+    const { out, model } = await run(chart, {
+      docId,
+      type: "bar",
+      title: "各区域销量",
+      x: "区域",
+      y: [{ column: "销量", fn: "sum" }],
+      saveToWorkbook: true,
+    });
+    expect(out.chartSheet).toBe("图表-各区域销量");
+    expect(model.value).toContain(out.newDocId);
+    const after = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
+    expect(after.equals(before)).toBe(true); // the original is untouched
+
+    const { out: wb } = await run(inspect, { docId: out.newDocId });
+    expect(wb.sheetNames).toEqual(["销售", "说明", "图表-各区域销量"]);
+    const { out: data } = await run(readRange, { docId: out.newDocId, sheet: "图表-各区域销量", range: "A1:B4" });
+    expect(data.rows).toEqual([["区域", "销量（合计）"], ["华北", 1200], ["华东", 10], ["华南", 10]]);
+
+    const JSZip = (await import("jszip")).default;
+    const meta = await new DocumentStore().get(out.newDocId);
+    const zip = await JSZip.loadAsync(await readFile(new DocumentStore().filePath(meta)));
+    const xml = await zip.file("xl/charts/chart1.xml")!.async("string");
+    expect(xml).toContain("<c:barChart>");
+    expect(xml).toContain("<c:f>'图表-各区域销量'!$A$2:$A$4</c:f>");
+    expect(xml).toContain("<c:f>'图表-各区域销量'!$B$2:$B$4</c:f>");
+    expect(xml).toContain("<c:v>1200</c:v>");
+    const types = await zip.file("[Content_Types].xml")!.async("string");
+    expect(types).toContain('PartName="/xl/charts/chart1.xml"');
+    expect(types).toContain('PartName="/xl/drawings/drawing1.xml"');
+    const sheet3 = await zip.file("xl/worksheets/sheet3.xml")!.async("string");
+    expect(sheet3).toMatch(/<drawing r:id="rId\d+"\/>/);
+  });
+
+  it("excel_chart saveToWorkbook asks to save a draft first", async () => {
+    await run(transform, { docId, ops: [{ op: "trim" }] });
+    await expect(
+      run(chart, { docId, type: "pie", title: "占比", x: "区域", y: [{ column: "销量", fn: "sum" }], saveToWorkbook: true }),
+    ).rejects.toThrow(/未保存的修改/);
+    await drafts().discard(docId);
+  });
+
   it("report_generate", async () => {
     const { out } = await run(report, {
       title: "一月销售报告",

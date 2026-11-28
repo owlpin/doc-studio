@@ -181,7 +181,12 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
         </div>
       );
     case "excel_chart":
-      return <LazyChart chart={out.chart as ChartData} />;
+      return (
+        <div className="space-y-2">
+          <LazyChart chart={out.chart as ChartData} />
+          {out.newDocId && <DocResult docId={out.newDocId} name={out.name} extra={`图表在「${out.chartSheet}」`} />}
+        </div>
+      );
     case "report_generate":
       return (
         <div className="space-y-2">
