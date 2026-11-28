@@ -245,3 +245,18 @@ describe("names and grouping", () => {
     expect(orders[1]).toEqual(orders[0]);
   });
 });
+
+describe("formula compat", () => {
+  it("prefixes post-2007 functions outside quotes, idempotently", async () => {
+    const { withFuturePrefixes } = await import("../agent/lib/formats/excel/formula-compat");
+    expect(withFuturePrefixes('textjoin(",",TRUE,A1:A3)&IFS(B1>0,"IFS(",TRUE,"")')).toBe('_xlfn.TEXTJOIN(",",TRUE,A1:A3)&_xlfn.IFS(B1>0,"IFS(",TRUE,"")');
+    expect(withFuturePrefixes("_xlfn.XLOOKUP(A2,B:B,C:C)+STDEV.S(D:D)")).toBe("_xlfn.XLOOKUP(A2,B:B,C:C)+_xlfn.STDEV.S(D:D)");
+    expect(withFuturePrefixes("SUMIFS(C:C,A:A,'IFS (2)'!A1)+STDEV(D:D)")).toBe("SUMIFS(C:C,A:A,'IFS (2)'!A1)+STDEV(D:D)");
+  });
+
+  it("detects dynamic-array functions", async () => {
+    const { dynamicArrayFunctions } = await import("../agent/lib/formats/excel/formula-compat");
+    expect(dynamicArrayFunctions("SUM(FILTER(A:A,B:B>0))+sort(C1:C9)")).toEqual(["FILTER", "SORT"]);
+    expect(dynamicArrayFunctions('SORTBY_X(1)+COUNTIF(A:A,"FILTER(")')).toEqual([]);
+  });
+});

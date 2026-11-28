@@ -4,6 +4,7 @@ import { drafts, loadExcelDoc } from "../lib/excel-context";
 import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
 import type { DraftOp } from "../lib/drafts/ops";
 import { colIndex, colLetter, parseRange } from "../lib/formats/excel/a1";
+import { dynamicArrayFunctions } from "../lib/formats/excel/formula-compat";
 import { findSheet, type Cell } from "../lib/formats/excel/read";
 import { docIdSchema, scalarSchema, sheetSchema } from "../lib/formats/excel/schemas";
 
@@ -78,6 +79,11 @@ function toOps(sheet: string, actions: Action[], dims: { rows: number; cols: num
               }
             } else if (a.type === "formula") {
               f = a.formula.replace(/^=/, "").replaceAll("{row}", String(row + 1));
+            }
+            if (f) {
+              const dynamic = dynamicArrayFunctions(f);
+              if (dynamic.length)
+                throw new Error(`公式 =${f} 用了动态数组函数 ${dynamic.join("、")}，写入文件后只会显示左上角一个值、旧版 Excel 会显示 #NAME?；请改用 INDEX/MATCH、SUMIFS 等普通函数，排序、筛选、去重用 excel_edit 的 sort 或 excel_transform`);
             }
             cells.push(f ? { r: row, c: col, v, f } : { r: row, c: col, v });
           }

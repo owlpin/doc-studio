@@ -1,5 +1,6 @@
 import { carryOverCharts, type SheetFate } from "../formats/excel/carry-charts";
 import { isExcelError } from "../formats/excel/expr";
+import { withFuturePrefixes } from "../formats/excel/formula-compat";
 import type { Cell } from "../formats/excel/read";
 import { gridToCsv, safeSheetName, toDate } from "../formats/excel/write";
 import type { DraftState, SheetState } from "./engine";
@@ -62,7 +63,7 @@ export async function writeDraft(opts: {
   const writeValue = (cell: ExcelCell, v: Cell, f: string | undefined, numFmt: string | undefined) => {
     if (f) {
       wroteFormula = true;
-      cell.value = { formula: f, result: isExcelError(v) ? { error: v } : (v ?? undefined) } as never;
+      cell.value = { formula: withFuturePrefixes(f), result: isExcelError(v) ? { error: v } : (v ?? undefined) } as never;
       return;
     }
     if (typeof v === "string" && DATE_RE.test(v)) {
