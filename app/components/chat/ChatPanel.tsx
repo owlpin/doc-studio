@@ -14,7 +14,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
-import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
+import { type Activity, activityOf, busyElsewhere, cachedEvents, cacheEvents, type Watched } from "@/lib/background-sessions";
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
 import { pendingIndicator } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
@@ -97,6 +97,15 @@ type Props = {
   onSwitchSession: (sessionId: string) => void;
   /** The panel is going away (another group or conversation): what its conversation was doing. */
   onLeave: (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => void;
+  /** The free model is in use: it runs one task at a time. */
+  freeModel: boolean;
+  /** Conversations followed in the background (not this one). */
+  background: readonly Watched[];
+  groupName: (groupKey: string) => string;
+  /** 「查看该对话」: show a conversation that is still working. */
+  onShowConversation: (target: { sessionId: string; groupKey: string }) => void;
+  /** The model was switched from here (to a paid one). */
+  onModelChanged: () => void;
   ref?: Ref<ChatPanelHandle>;
 };
 
@@ -119,6 +128,11 @@ export function ChatPanel({
   takePendingFocus,
   onSwitchSession,
   onLeave,
+  freeModel,
+  background,
+  groupName,
+  onShowConversation,
+  onModelChanged,
   ref,
 }: Props) {
   // The agent learns which document the user is looking at through clientContext on every turn.
@@ -266,21 +280,23 @@ export function ChatPanel({
   latest.current = agent;
   const onLeaveRef = useRef(onLeave);
   onLeaveRef.current = onLeave;
-  useEffect(
-    () => () => {
-      const a = latest.current;
-      const sessionId = a.session?.sessionId;
-      if (!sessionId) return;
-      cacheEvents(sessionId, a.events);
-      onLeaveRef.current({
-        sessionId,
-        ...(a.session?.inbox ? { inbox: a.session.inbox } : {}),
-        // still catching up: unknown, so follow it in the background to find out
-        activity: a.status === "resuming" ? "busy" : activityOf(a),
-      });
-    },
-    [],
-  );
+  function leave() {
+    const a = latest.current;
+    const sessionId = a.session?.sessionId;
+    if (!sessionId) return;
+    cacheEvents(sessionId, a.events);
+    onLeaveRef.current({
+      sessionId,
+      ...(a.session?.inbox ? { inbox: a.session.inbox } : {}),
+      // still catching up: unknown, so follow it in the background to find out
+      activity: a.status === "resuming" ? "busy" : activityOf(a),
+    });
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => () => leave(), []);
+
+  /** The free model runs one task at a time: another conversation still working blocks sending here. */
+  const blocker = freeModel ? busyElsewhere(background, agent.session?.sessionId) : undefined;
 
   // Follow new output only while the user is at the bottom (so scrolling up to read isn't undone
   // on every token), and at most once per frame.
@@ -336,6 +352,7 @@ export function ChatPanel({
         return;
       }
       await bridge.setActive("owlpin", paid.id);
+      onModelChanged();
       setSwitchNotice(`已切换到付费模型 ${paid.name}（按用量扣 Doc Studio 积分），重新发送消息即可`);
     } catch {
       onOpenSettings();
@@ -347,7 +364,7 @@ export function ChatPanel({
   function submit(text = input) {
     setSwitchNotice(null);
     const t = text.trim();
-    if (!t || resuming) return;
+    if (!t || resuming || blocker) return;
     if (agent.messages.length === 0) titleRef.current = t;
     refsRef.current = resolveMentions(t, docs, picked.current);
     picked.current = new Map();
@@ -407,6 +424,8 @@ export function ChatPanel({
                 size="icon-sm"
                 aria-label="新会话"
                 onClick={() => {
+                  // a conversation still working goes on in the background
+                  leave();
                   seenCalls.current.clear();
                   agent.newSession();
                 }}
@@ -524,12 +543,25 @@ export function ChatPanel({
                 variant="outline"
                 size="xs"
                 className="h-6 rounded-full px-2.5 text-xs font-normal"
-                disabled={resuming}
+                disabled={resuming || Boolean(blocker)}
                 onClick={() => submit(q.prompt)}
               >
                 {q.label}
               </Button>
             ))}
+          </div>
+        )}
+        {blocker && (
+          <div className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
+            免费模型同时只能处理一个任务，「{groupName(blocker.groupKey)}」的对话还在处理中，完成后再发送。
+            <span className="mt-1 flex gap-3">
+              <button type="button" className="underline" onClick={() => onShowConversation(blocker)}>
+                查看该对话
+              </button>
+              <button type="button" className="underline disabled:opacity-50" disabled={switchingToPaid} onClick={() => void switchToPaid()}>
+                {switchingToPaid ? "切换中…" : "切换到付费模型"}
+              </button>
+            </span>
           </div>
         )}
         {activeDoc && (
@@ -611,7 +643,7 @@ export function ChatPanel({
               <Square className="size-3.5 fill-current" />
             </Button>
           ) : (
-            <Button type="submit" size="icon" disabled={resuming || !input.trim()}>
+            <Button type="submit" size="icon" disabled={resuming || !input.trim() || Boolean(blocker)}>
               <Send />
             </Button>
           )}

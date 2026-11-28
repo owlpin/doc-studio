@@ -30,6 +30,22 @@ export function cacheEvents(sessionId: string, events: readonly SessionStreamEve
   while (cache.size > MAX_CACHED) cache.delete(cache.keys().next().value!);
 }
 
+/** A conversation followed in the background, and the document group it belongs to. */
+export type Watched = { sessionId: string; groupKey: string; activity: Activity };
+
+/** Per group, for the document list: waiting on the user shows over working. */
+export function groupActivity(entries: Iterable<Watched>): Record<string, Activity> {
+  const out: Record<string, Activity> = {};
+  for (const w of entries) if (out[w.groupKey] !== "waiting") out[w.groupKey] = w.activity;
+  return out;
+}
+
+/** Another conversation still working (the free model runs one task at a time), other than `current`. */
+export function busyElsewhere(entries: Iterable<Watched>, current: string | undefined): Watched | undefined {
+  for (const w of entries) if (w.activity === "busy" && w.sessionId !== current) return w;
+  return undefined;
+}
+
 /** What a conversation's state means for a list that doesn't show it. */
 export function activityOf(snapshot: Pick<SessionStoreSnapshot, "view" | "status">): Activity | undefined {
   if (openInteractions(snapshot.view).some((i) => i.request.kind !== "sign-in" && i.answer === undefined)) return "waiting";

@@ -16,7 +16,7 @@ import { useDocs } from "@/hooks/useDocs";
 import { isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
-import { type Activity, watchSession } from "@/lib/background-sessions";
+import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
 import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, selectGroupSession } from "@/lib/saved-session";
 
 /** Sheet name as written in a reference: quoted when it has spaces or punctuation. */
@@ -37,18 +37,25 @@ export function App() {
   );
   /** No model is usable yet (nothing signed in, or the sign-in lapsed): prompt to sign in. */
   const [needsModel, setNeedsModel] = useState(false);
-  useEffect(() => {
-    if (settingsOpen || !bridge) return;
-    let cancelled = false;
+  /** The free Owlpin model is in use: it runs one task at a time. */
+  const [freeModel, setFreeModel] = useState(false);
+  const modelCheck = useRef(0);
+  const refreshModelState = useCallback(() => {
+    if (!bridge) return;
+    const n = ++modelCheck.current;
     bridge
       .getSettings()
-      // By sign-in state, not by whether a model resolved: a signed-in user offline is not asked to sign in.
-      .then((v) => !cancelled && setNeedsModel(!(v.owlpin.signedIn && !v.owlpin.expired) && !v.subscriptions.some((s) => s.signedIn)))
+      .then((v) => {
+        if (n !== modelCheck.current) return;
+        // By sign-in state, not by whether a model resolved: a signed-in user offline is not asked to sign in.
+        setNeedsModel(!(v.owlpin.signedIn && !v.owlpin.expired) && !v.subscriptions.some((s) => s.signedIn));
+        setFreeModel(v.active === "owlpin" && !v.owlpin.paid);
+      })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [settingsOpen]);
+  }, []);
+  useEffect(() => {
+    if (!settingsOpen) refreshModelState();
+  }, [settingsOpen, refreshModelState]);
   const activeDoc = docs.find((d) => d.id === activeId);
   const [compareRequest, setCompareRequest] = useState<CompareRequest | null>(null);
   const activeBlank = isBlankDoc(activeDoc, activeDoc ? drafts[activeDoc.id] : null);
@@ -127,59 +134,80 @@ export function App() {
     [groupKey],
   );
 
-  // Conversations left while still working are followed in the background; the document list shows
-  // their state on their group.
-  const [activity, setActivity] = useState<Record<string, Activity>>({});
-  const watchers = useRef(new Map<string, { sessionId: string; stop: () => void }>());
-  const setGroupActivity = useCallback((key: string, a: Activity | undefined) => {
-    setActivity((cur) => {
-      if (cur[key] === a) return cur;
+  // Conversations left while still working are followed in the background, per conversation (a
+  // group can have several); the document list shows their state on their group.
+  const [watched, setWatched] = useState<Record<string, Watched>>({});
+  const stops = useRef(new Map<string, () => void>());
+  const setWatchedActivity = useCallback((sessionId: string, groupKey: string, a: Activity | undefined) => {
+    setWatched((cur) => {
+      if (cur[sessionId]?.activity === a && cur[sessionId]?.groupKey === groupKey) return cur;
       const next = { ...cur };
-      if (a) next[key] = a;
-      else delete next[key];
+      if (a) next[sessionId] = { sessionId, groupKey, activity: a };
+      else delete next[sessionId];
       return next;
     });
   }, []);
-  const stopWatching = useCallback(
-    (key: string) => {
-      watchers.current.get(key)?.stop();
-      watchers.current.delete(key);
-      setGroupActivity(key, undefined);
-    },
-    [setGroupActivity],
-  );
+  const stopWatching = useCallback((sessionId: string) => {
+    stops.current.get(sessionId)?.();
+    stops.current.delete(sessionId);
+    setWatched((cur) => {
+      if (!cur[sessionId]) return cur;
+      const next = { ...cur };
+      delete next[sessionId];
+      return next;
+    });
+  }, []);
+  const activity = useMemo(() => groupActivity(Object.values(watched)), [watched]);
+  const watchedList = useMemo(() => Object.values(watched), [watched]);
   /** Which group the panel being unmounted showed (set at render, read in its cleanup). */
   const shownGroup = useRef(groupKey);
   const onLeave = useCallback(
     (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => {
       const key = shownGroup.current;
       if (!key || !left.activity) return;
-      watchers.current.get(key)?.stop();
-      setGroupActivity(key, left.activity);
+      stops.current.get(left.sessionId)?.();
+      stops.current.delete(left.sessionId);
+      setWatchedActivity(left.sessionId, key, left.activity);
       if (left.activity !== "busy") return; // waiting on the user: nothing changes until they answer
       const stop = watchSession({
         sessionId: left.sessionId,
         ...(left.inbox ? { inbox: left.inbox } : {}),
         onChange: (a) => {
-          if (watchers.current.get(key)?.stop !== stop) return;
-          setGroupActivity(key, a);
-          if (a !== "busy") watchers.current.delete(key);
+          if (stops.current.get(left.sessionId) !== stop) return;
+          setWatchedActivity(left.sessionId, key, a);
+          if (a !== "busy") stops.current.delete(left.sessionId);
         },
       });
-      watchers.current.set(key, { sessionId: left.sessionId, stop });
+      stops.current.set(left.sessionId, stop);
     },
-    [setGroupActivity],
+    [setWatchedActivity],
   );
-  // The group (and conversation) on screen is followed by its panel: stop following it here, and
-  // any other group's watcher on the same session (the agent carried the conversation over).
+  // The conversation on screen is followed by its panel: stop following it here (whichever group it
+  // was left in: the agent may have carried it over to this one).
   useEffect(() => {
     shownGroup.current = groupKey;
     if (!groupKey) return;
     const sessionId = loadGroupSession(groupKey)?.sessionId;
-    for (const [key, w] of watchers.current) if (key === groupKey || w.sessionId === sessionId) stopWatching(key);
-    setGroupActivity(groupKey, undefined);
-  }, [groupKey, sessionNonce, stopWatching, setGroupActivity]);
-  useEffect(() => () => watchers.current.forEach((w) => w.stop()), []);
+    if (sessionId) stopWatching(sessionId);
+  }, [groupKey, sessionNonce, stopWatching]);
+  useEffect(() => () => stops.current.forEach((stop) => stop()), []);
+
+  /** 「查看该对话」: show the conversation that is still working. */
+  const showConversation = useCallback(
+    (target: { sessionId: string; groupKey: string }) => {
+      if (target.groupKey === groupKey) {
+        switchSession(target.sessionId);
+        return;
+      }
+      selectGroupSession(target.groupKey, target.sessionId);
+      setActiveId(target.groupKey === GENERAL_GROUP ? null : target.groupKey);
+    },
+    [groupKey, switchSession],
+  );
+  const groupName = useCallback(
+    (key: string) => (key === GENERAL_GROUP ? "通用对话" : (docs.find((d) => d.id === key)?.name ?? "另一个文档")),
+    [docs],
+  );
 
   const openFromChat = useCallback((docId: string, sessionId: string | undefined) => {
     carryRef.current = sessionId ? { docId, sessionId } : null;
@@ -286,10 +314,10 @@ export function App() {
     // The group's last document: forget its conversations (they stay on the server).
     if (!docs.some((d) => d.id !== doc.id && d.rootId === doc.rootId)) {
       dropGroup(doc.rootId);
-      stopWatching(doc.rootId);
+      for (const w of Object.values(watched)) if (w.groupKey === doc.rootId) stopWatching(w.sessionId);
     }
     setActiveId((cur) => (cur === doc.id ? null : cur));
-  }, [docs, stopWatching]);
+  }, [docs, watched, stopWatching]);
   const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);
 
   return (
@@ -359,6 +387,11 @@ export function App() {
                   takePendingFocus={takePendingFocus}
                   onSwitchSession={switchSession}
                   onLeave={onLeave}
+                  freeModel={freeModel}
+                  background={watchedList}
+                  groupName={groupName}
+                  onShowConversation={showConversation}
+                  onModelChanged={refreshModelState}
                 />
               )}
             </ResizablePanel>
