@@ -361,6 +361,26 @@ export function App() {
   }, []);
   const onImport = useCallback(() => void importDialog(), [importDialog]);
   const openSettings = useCallback(() => setSettingsOpen(true), []);
+  const [switchingToPaid, setSwitchingToPaid] = useState(false);
+  const [switchNotice, setSwitchNotice] = useState<string | null>(null);
+  /** The free model is busy: switch the Owlpin account to its first paid model, or open Settings when there is none. */
+  const switchToPaid = useCallback(async () => {
+    if (!bridge) return;
+    setSwitchingToPaid(true);
+    try {
+      const paid = (await bridge.owlpin.models()).find((m) => !m.free);
+      if (!paid) {
+        setSettingsOpen(true);
+        return;
+      }
+      await bridge.setActive("owlpin", paid.id);
+      setSwitchNotice(`已切换到付费模型 ${paid.name}（按用量扣 Doc Studio 积分），重新发送消息即可`);
+    } catch {
+      setSettingsOpen(true);
+    } finally {
+      setSwitchingToPaid(false);
+    }
+  }, []);
   const onCompare = useCallback((doc: DocMeta, parentId: string) => {
     setActiveId(doc.id);
     setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
@@ -391,6 +411,7 @@ export function App() {
   const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);
 
   function submit(text = input) {
+    setSwitchNotice(null);
     const t = text.trim();
     if (!t || resuming) return;
     refsRef.current = resolveMentions(t, docs, picked.current);
@@ -580,7 +601,20 @@ export function App() {
                     ))}
                     {agent.error && (
                       <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
-                        {agent.error.message}
+                        {readableError(agent.error.message)}
+                        {FREE_MODEL_BUSY.test(agent.error.message) && (
+                          <>
+                            <span className="ml-1">可以稍后再试，或改用付费模型（消耗 Doc Studio 积分）。</span>
+                            <button
+                              type="button"
+                              className="ml-2 underline disabled:opacity-50"
+                              disabled={switchingToPaid}
+                              onClick={() => void switchToPaid()}
+                            >
+                              {switchingToPaid ? "切换中…" : "切换到付费模型"}
+                            </button>
+                          </>
+                        )}
                         {/积分|402|INSUFFICIENT_NEURONS/i.test(agent.error.message) && (
                           <span className="ml-1">可以在 设置 → Owlpin 账号 里兑换积分，或切回免费模型。</span>
                         )}
@@ -595,6 +629,11 @@ export function App() {
                             去设置
                           </button>
                         )}
+                      </div>
+                    )}
+                    {switchNotice && (
+                      <div className="rounded-md border border-emerald-500/40 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-400">
+                        {switchNotice}
                       </div>
                     )}
                     <div ref={bottomRef} />
@@ -809,4 +848,16 @@ const ChatMessage = memo(function ChatMessage({ message }: { message: EveMessage
 function clip(text: string, max: number): string {
   const t = text.replace(/\s+/g, " ");
   return t.length > max ? `${t.slice(0, max)}…` : t;
+}
+
+/** The Owlpin free model was rate limited (Zhipu 1305) even after the server's retries. */
+const FREE_MODEL_BUSY = /免费模型使用人数较多|访问量过大/;
+
+/**
+ * Model errors arrive wrapped by the AI SDK's retries ("AI_RetryError: Failed after 3 attempts. Last error:
+ * AI_APICallError: <message>"); show only the backend's message.
+ */
+function readableError(message: string): string {
+  const last = message.split(/AI_APICallError:\s*/).pop()?.trim();
+  return last || message;
 }
