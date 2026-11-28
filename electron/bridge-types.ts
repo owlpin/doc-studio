@@ -191,6 +191,8 @@ export type DocStudioBridge = {
   };
   /** Edit menu undo/redo (the renderer decides between text undo and draft undo). */
   onEditCommand(cb: (cmd: "undo" | "redo") => void): () => void;
+  /** App menu commands with shortcuts (⌘S save, ⇧⌘S save as, ⌘N new conversation, ⌘L focus the chat box). */
+  onMenuCommand(cb: (cmd: MenuCommand) => void): () => void;
   revealWorkspace(): Promise<void>;
   onDocsChanged(cb: () => void): () => void;
   /** Fired by the app menu (⌘, / Ctrl+,). */
@@ -217,3 +219,5 @@ export type DocStudioBridge = {
     history(page: number): Promise<CreditHistory>;
   };
 };
+
+export type MenuCommand = "save" | "saveAs" | "newSession" | "focusChat";

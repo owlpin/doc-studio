@@ -1,4 +1,5 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from "electron";
+import type { MenuCommand } from "./bridge-types";
 
 /** Ask the focused window's renderer to open Settings. */
 function openSettings() {
@@ -13,10 +14,19 @@ function sendEdit(cmd: "undo" | "redo") {
   (BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0])?.webContents.send("edit:command", cmd);
 }
 
+function sendCommand(cmd: MenuCommand) {
+  (BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0])?.webContents.send("menu:command", cmd);
+}
+
 /** Native menu: Settings on ⌘, (Ctrl+, elsewhere) plus the standard Edit/View/Window roles. */
 export function installMenu({ isDev }: { isDev: boolean }) {
   const isMac = process.platform === "darwin";
   const settingsItem: MenuItemConstructorOptions = { id: "settings", label: "设置…", accelerator: "CmdOrCtrl+,", click: openSettings };
+  // The renderer decides what each does for the document shown (and says so when it can't).
+  const saveItems: MenuItemConstructorOptions[] = [
+    { label: "保存为新版本", accelerator: "CmdOrCtrl+S", click: () => sendCommand("save") },
+    { label: "另存为…", accelerator: "Shift+CmdOrCtrl+S", click: () => sendCommand("saveAs") },
+  ];
 
   const template: MenuItemConstructorOptions[] = [
     ...(isMac
@@ -37,11 +47,12 @@ export function installMenu({ isDev }: { isDev: boolean }) {
               { role: "quit", label: `退出 ${app.name}` },
             ],
           } satisfies MenuItemConstructorOptions,
+          { label: "文件", submenu: saveItems } satisfies MenuItemConstructorOptions,
         ]
       : [
           {
             label: "文件",
-            submenu: [settingsItem, { type: "separator" }, { role: "quit", label: "退出" }],
+            submenu: [...saveItems, { type: "separator" }, settingsItem, { type: "separator" }, { role: "quit", label: "退出" }],
           } satisfies MenuItemConstructorOptions,
         ]),
     {
@@ -55,6 +66,15 @@ export function installMenu({ isDev }: { isDev: boolean }) {
         { role: "copy", label: "复制" },
         { role: "paste", label: "粘贴" },
         { role: "selectAll", label: "全选" },
+      ],
+    },
+    {
+      // Accept (⌘↩), reject (⌘⌫) and stop (Esc) stay out of the menu: as menu shortcuts they would
+      // take those keys from text fields. The renderer handles them.
+      label: "对话",
+      submenu: [
+        { label: "新会话", accelerator: "CmdOrCtrl+N", click: () => sendCommand("newSession") },
+        { label: "输入消息", accelerator: "CmdOrCtrl+L", click: () => sendCommand("focusChat") },
       ],
     },
     {

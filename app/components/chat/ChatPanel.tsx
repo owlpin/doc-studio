@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { MOD } from "@/lib/keys";
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
@@ -283,6 +284,17 @@ export function ChatPanel({
     agent.newSession();
   };
   const turnOpen = activeTurn(agent.view) !== undefined && !stuck;
+  // Menu ⌘N / ⌘L, through a ref to this render's handlers.
+  const menuActions = useRef({ newSession: startNewSession, focusChat: () => focus() });
+  menuActions.current = { newSession: startNewSession, focusChat: () => focus() };
+  useEffect(
+    () =>
+      bridge?.onMenuCommand((cmd) => {
+        if (cmd === "newSession") menuActions.current.newSession();
+        else if (cmd === "focusChat") menuActions.current.focusChat();
+      }),
+    [],
+  );
   const cancelTurn = () => {
     const id = agent.session?.sessionId ?? null;
     agent.cancel().catch((error: unknown) => {
@@ -382,6 +394,24 @@ export function ChatPanel({
     }
   }
 
+  /** A message to send again once the new conversation (started for it) is ready. */
+  const [resend, setResend] = useState<string | null>(null);
+  const inactive = agent.error ? INACTIVE_SESSION.test(agent.error.message) : false;
+  /** The conversation can't take messages any more: start a new one and send the last message there. */
+  const resendInNewSession = () => {
+    const lastUser = [...agent.messages].reverse().find((m) => m.role === "user");
+    const text = lastUser?.parts.map((p) => (p.type === "text" ? p.text : "")).join("").trim() ?? "";
+    startNewSession();
+    if (text) setResend(text);
+  };
+  useEffect(() => {
+    if (resend === null || agent.session || agent.messages.length > 0 || resuming) return;
+    const t = resend;
+    setResend(null);
+    submit(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [resend, agent.session, agent.messages.length, resuming]);
+
   function submit(text = input) {
     setSwitchNotice(null);
     const t = text.trim();
@@ -391,7 +421,8 @@ export function ChatPanel({
     picked.current = new Map();
     setMention(null);
     setInput("");
-    void agent.send(t);
+    // A refused send also shows up as agent.error (rendered below): only keep it out of the console.
+    agent.send(t).catch((error: unknown) => console.warn("[doc-studio] sending failed", error));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -412,7 +443,13 @@ export function ChatPanel({
         return setMention(null);
       }
     }
+    if (event.key === "Escape" && turnOpen && !event.nativeEvent.isComposing) {
+      event.preventDefault();
+      return cancelTurn();
+    }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+      // ⌘↩ in an empty box accepts the AI's proposed changes (handled by the preview panel).
+      if ((event.metaKey || event.ctrlKey) && !input.trim()) return;
       event.preventDefault();
       submit();
     }
@@ -449,7 +486,7 @@ export function ChatPanel({
                 <MessageSquarePlus />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>{groupDoc ? "为这个文档开始新会话" : "新会话"}</TooltipContent>
+            <TooltipContent>{`${groupDoc ? "为这个文档开始新会话" : "新会话"}（${MOD}N）`}</TooltipContent>
           </Tooltip>
         </div>
       </div>
@@ -518,7 +555,15 @@ export function ChatPanel({
               </Button>
             </div>
           )}
-          {agent.error && (
+          {agent.error && inactive && (
+            <div className="flex items-center gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
+              <div className="min-w-0 flex-1 text-destructive">这个对话已经结束（后台服务重启过），不能再发消息了。已经写入草稿或保存的文档不受影响。</div>
+              <Button size="sm" className="shrink-0" onClick={resendInNewSession}>
+                在新会话中重新发送
+              </Button>
+            </div>
+          )}
+          {agent.error && !inactive && (
             <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               {readableError(agent.error.message)}
               {FREE_MODEL_BUSY.test(agent.error.message) && (
@@ -663,7 +708,7 @@ export function ChatPanel({
             className="max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
           />
           {turnOpen ? (
-            <Button type="button" size="icon" variant="secondary" onClick={cancelTurn}>
+            <Button type="button" size="icon" variant="secondary" onClick={cancelTurn} aria-label="停止" title="停止（Esc）">
               <Square className="size-3.5 fill-current" />
             </Button>
           ) : (
@@ -785,6 +830,9 @@ const FREE_MODEL_BUSY = /免费模型使用人数较多|访问量过大/;
  * Model errors arrive wrapped by the AI SDK's retries ("AI_RetryError: Failed after 3 attempts. Last error:
  * AI_APICallError: <message>"); show only the backend's message.
  */
+/** eve refuses messages to a conversation the server no longer runs (stranded, or dormant after a dev restart). */
+const INACTIVE_SESSION = /no longer active|not resumed|SessionStranded|DevelopmentRunUnavailable/i;
+
 function readableError(message: string): string {
   const last = message.split(/AI_APICallError:\s*/).pop()?.trim();
   return last || message;

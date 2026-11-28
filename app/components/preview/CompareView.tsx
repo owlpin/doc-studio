@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { bridge, type CompareSpec, type DocCompare, type ExcelCompare, type WordCompare } from "@/lib/bridge";
 import { CompareSheetTabs } from "./CompareSheetTabs";
 import { DiffToolbar } from "./DiffToolbar";
+import { openLayer, typing } from "@/lib/keys";
 
 const WordSideBySide = lazy(() => import("./WordSideBySide"));
 const SheetSideBySide = lazy(() => import("./SheetSideBySide"));
@@ -251,13 +252,3 @@ function sheetStats(d: ExcelCompare): string[] {
   ].filter((x): x is string => Boolean(x));
 }
 
-/** The key event comes from a text field (input, textarea, contenteditable). */
-function typing(e: KeyboardEvent): boolean {
-  const el = e.target as HTMLElement | null;
-  return Boolean(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable));
-}
-
-/** A menu, popover or dialog is open (it handles Esc itself). */
-function openLayer(): boolean {
-  return Boolean(document.querySelector("[data-radix-popper-content-wrapper], [role='dialog'], [role='menu']"));
-}

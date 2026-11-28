@@ -8,6 +8,7 @@ import { bridge, type DocMeta, type DocPreview } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
 import { BLANK_PROMPTS } from "@/lib/blank";
+import { BACKSPACE_KEY, ENTER_KEY, isMac, MOD, modOnly, openLayer, typingText } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
 import { colLetter } from "./rangeLabel";
 import type { SheetSelection } from "./SheetPreview";
@@ -40,8 +41,7 @@ type WordPreview = Extract<DocPreview, { kind: "word" }>;
 export type WordSelection = { from: string; to: string; text: string };
 export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection } | { docId: string; word: WordSelection };
 
-const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
-const MOD = isMac ? "⌘" : "Ctrl+";
+const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -214,6 +214,48 @@ function PreviewPanelImpl({
     }
   }
 
+  const accept = () => doc && bridge && void mutate(() => bridge!.drafts.accept(doc.id), "已接受修改");
+
+  // Shortcuts: the menu's ⌘S / ⇧⌘S, and ⌘↩ / ⌘⌫ to accept / reject the AI's proposal. The handlers
+  // read the latest render through a ref so the listeners subscribe once.
+  const shortcuts = useRef({ save: () => {}, saveAs: () => {}, reviewing: false, accept: () => {}, reject: () => {} });
+  shortcuts.current = {
+    save: () => {
+      if (!doc || busy) return;
+      if (mode === "draft") void commit();
+      else if (mode === "review") flash("先接受或拒绝 AI 提议的修改");
+      else flash("没有未保存的修改");
+    },
+    saveAs: () => {
+      if (!doc) return;
+      if (mode === "clean") onSave(doc.id, excel?.sheet);
+      else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "有未保存的修改：先保存为新版本再导出");
+    },
+    reviewing: mode === "review",
+    accept: () => !busy && accept(),
+    reject: () => !busy && rejectChange(),
+  };
+  useEffect(
+    () =>
+      bridge?.onMenuCommand((cmd) => {
+        if (cmd === "save") shortcuts.current.save();
+        else if (cmd === "saveAs") shortcuts.current.saveAs();
+      }),
+    [],
+  );
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!modOnly(e) || (e.key !== "Enter" && e.key !== "Backspace")) return;
+      // The chat box sends on ⌘↩ when it has text, and ⌘⌫ deletes text: only an empty field passes it on.
+      if (!shortcuts.current.reviewing || e.defaultPrevented || e.isComposing || typingText(e) || openLayer()) return;
+      e.preventDefault();
+      if (e.key === "Enter") shortcuts.current.accept();
+      else shortcuts.current.reject();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   function discard() {
     if (!doc || !drafted) return;
     const n = drafted.draft.entries.length;
@@ -278,7 +320,7 @@ function PreviewPanelImpl({
             <ClientAppIcon app={clientApp} />
           </IconButton>
           <IconButton
-            label={mode === "clean" ? "另存为…" : "有未保存的修改：先保存为新版本再导出"}
+            label={mode === "clean" ? `另存为…（${SAVE_AS_KEY}）` : "有未保存的修改：先保存为新版本再导出"}
             disabled={mode !== "clean"}
             onClick={() => onSave(doc.id, excel?.sheet)}
           >
@@ -298,7 +340,7 @@ function PreviewPanelImpl({
           <Button variant="ghost" size="xs" disabled={busy} onClick={discard}>
             放弃
           </Button>
-          <Button size="xs" disabled={busy} onClick={() => void commit()}>
+          <Button size="xs" disabled={busy} onClick={() => void commit()} title={`保存为新版本（${MOD}S）`}>
             {saving ? (
               <>
                 <Loader2 className="animate-spin" /> 保存中…
@@ -318,7 +360,7 @@ function PreviewPanelImpl({
           legend={excel ? undefined : [["bg-amber-500/40", "改写/格式"], ["bg-green-500/40", "新增"], ["bg-red-500/30", "删除"], ["bg-sky-500/40", "移动"]]}
           hint={word ? "鼠标移到改动处可单独拒绝" : undefined}
           busy={busy}
-          onAccept={() => void mutate(() => bridge!.drafts.accept(doc.id), "已接受修改")}
+          onAccept={accept}
           onReject={rejectChange}
         />
       )}
@@ -551,10 +593,10 @@ function ReviewBar({
             {stats.length ? stats.join("，") : empty}
           </div>
         </div>
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => onReject()}>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => onReject()} title={`拒绝全部（${MOD}${BACKSPACE_KEY}）`}>
           <X /> 拒绝
         </Button>
-        <Button size="sm" disabled={busy} onClick={onAccept}>
+        <Button size="sm" disabled={busy} onClick={onAccept} title={`接受全部（${MOD}${ENTER_KEY}）`}>
           <Check /> 接受
         </Button>
       </div>
