@@ -6,6 +6,7 @@ import {
   listGroupSessions,
   loadGroupSession,
   migrateLegacySession,
+  removeGroupSession,
   saveGroupSession,
   selectGroupSession,
   sessionGone,
@@ -125,5 +126,21 @@ describe("sessionGone", () => {
     const f = respond(404);
     await sessionGone("wrun_1/x", f);
     expect((f as unknown as { mock: { calls: unknown[][] } }).mock.calls[0][0]).toBe("/eve/v1/session/wrun_1%2Fx/stream");
+  });
+});
+
+describe("removeGroupSession", () => {
+  it("removes one conversation; removing the current one leaves the group without a current one", () => {
+    const kv = memoryStorage();
+    saveGroupSession("r1", { sessionId: "a", streamIndex: 0 }, kv, 1);
+    saveGroupSession("r1", { sessionId: "b", streamIndex: 0 }, kv, 2);
+    saveGroupSession("r2", { sessionId: "a", streamIndex: 0 }, kv, 3);
+    removeGroupSession("r1", "a", kv);
+    expect(listGroupSessions("r1", kv)).toEqual({ current: "b", list: [expect.objectContaining({ sessionId: "b" })] });
+    expect(loadGroupSession("r2", kv)?.sessionId).toBe("a");
+    removeGroupSession("r1", "b", kv);
+    expect(listGroupSessions("r1", kv)).toEqual({ list: [] });
+    expect(loadGroupSession("r1", kv)).toBeUndefined();
+    removeGroupSession("missing", "x", kv);
   });
 });

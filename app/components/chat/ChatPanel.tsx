@@ -1,6 +1,6 @@
 import { activeTurn } from "eve/events";
 import { type EveMessage, useEveAgent } from "eve/react";
-import { AtSign, Check, History, MessageSquarePlus, Send, Square, X } from "lucide-react";
+import { AtSign, Check, History, MessageSquarePlus, Send, Square, Trash2, X } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { memo, useEffect, useImperativeHandle, useRef, useState, type FormEvent, type KeyboardEvent, type Ref, useMemo } from "react";
 import { MentionPicker } from "@/components/chat/MentionPicker";
@@ -94,6 +94,8 @@ type Props = {
   takePendingFocus: () => string | undefined | null;
   /** Reopen one of the group's earlier conversations. */
   onSwitchSession: (sessionId: string) => void;
+  /** Delete one of the group's conversations from its history. */
+  onDeleteSession: (sessionId: string) => void;
   /** The panel is going away (another group or conversation): what its conversation was doing. */
   onLeave: (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => void;
   /** The free model is in use: it runs one task at a time. */
@@ -126,6 +128,7 @@ export function ChatPanel({
   onOpenDoc,
   takePendingFocus,
   onSwitchSession,
+  onDeleteSession,
   onLeave,
   freeModel,
   background,
@@ -267,10 +270,29 @@ export function ChatPanel({
       cancelled = true;
     };
   }, [savedSession, groupKey]);
-  const turnOpen = activeTurn(agent.view) !== undefined;
+  /**
+   * The open turn can't be stopped: the server no longer runs it (e.g. a dev server restarted mid
+   * turn), so its events end mid-way and nothing will ever close it. Set when cancelling fails.
+   */
+  const [stuckSession, setStuckSession] = useState<string | null>(null);
+  const stuck = stuckSession !== null && stuckSession === agent.session?.sessionId;
+  const startNewSession = () => {
+    // a conversation still working goes on in the background
+    leave();
+    seenCalls.current.clear();
+    agent.newSession();
+  };
+  const turnOpen = activeTurn(agent.view) !== undefined && !stuck;
+  const cancelTurn = () => {
+    const id = agent.session?.sessionId ?? null;
+    agent.cancel().catch((error: unknown) => {
+      console.warn("[doc-studio] cancelling the turn failed", error);
+      setStuckSession(id);
+    });
+  };
   // A line under the conversation whenever the turn works but nothing on screen moves.
   const pending = pendingIndicator(agent.messages, {
-    working: !resuming && (turnOpen || agent.status === "busy"),
+    working: !stuck && !resuming && (turnOpen || agent.status === "busy"),
     waitingOnUser: activityOf(agent) === "waiting",
   });
 
@@ -363,7 +385,7 @@ export function ChatPanel({
   function submit(text = input) {
     setSwitchNotice(null);
     const t = text.trim();
-    if (!t || resuming || blocker) return;
+    if (!t || resuming || blocker || stuck) return;
     if (agent.messages.length === 0) titleRef.current = t;
     refsRef.current = resolveMentions(t, docs, picked.current);
     picked.current = new Map();
@@ -415,19 +437,14 @@ export function ChatPanel({
         )}
         {!bridge && <span className="truncate text-xs text-amber-600">浏览器模式：文件功能仅在桌面应用中可用</span>}
         <div className="ml-auto flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
-          <HistoryMenu groupKey={groupKey} current={agent.session?.sessionId} onSelect={onSwitchSession} />
+          <HistoryMenu groupKey={groupKey} current={agent.session?.sessionId} onSelect={onSwitchSession} onDelete={onDeleteSession} />
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 variant="ghost"
                 size="icon-sm"
                 aria-label="新会话"
-                onClick={() => {
-                  // a conversation still working goes on in the background
-                  leave();
-                  seenCalls.current.clear();
-                  agent.newSession();
-                }}
+                onClick={startNewSession}
               >
                 <MessageSquarePlus />
               </Button>
@@ -493,6 +510,14 @@ export function ChatPanel({
             <ChatMessage key={message.id} message={message} />
           ))}
           {pending && <ThinkingIndicator key={pending.label} label={pending.label} />}
+          {stuck && (
+            <div className="my-3 flex items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
+              <div className="min-w-0 flex-1">这个对话的后台任务已经中断（应用重启时还没完成），无法继续，也无法停止。已经写入草稿的修改不受影响。</div>
+              <Button size="sm" className="shrink-0" onClick={startNewSession}>
+                开始新会话
+              </Button>
+            </div>
+          )}
           {agent.error && (
             <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               {readableError(agent.error.message)}
@@ -638,11 +663,11 @@ export function ChatPanel({
             className="max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
           />
           {turnOpen ? (
-            <Button type="button" size="icon" variant="secondary" onClick={() => void agent.cancel()}>
+            <Button type="button" size="icon" variant="secondary" onClick={cancelTurn}>
               <Square className="size-3.5 fill-current" />
             </Button>
           ) : (
-            <Button type="submit" size="icon" disabled={resuming || !input.trim() || Boolean(blocker)}>
+            <Button type="submit" size="icon" disabled={stuck || resuming || !input.trim() || Boolean(blocker)}>
               <Send />
             </Button>
           )}
@@ -653,7 +678,17 @@ export function ChatPanel({
 }
 
 /** The group's earlier conversations, to reopen one. */
-function HistoryMenu({ groupKey, current, onSelect }: { groupKey: string; current?: string; onSelect: (sessionId: string) => void }) {
+function HistoryMenu({
+  groupKey,
+  current,
+  onSelect,
+  onDelete,
+}: {
+  groupKey: string;
+  current?: string;
+  onSelect: (sessionId: string) => void;
+  onDelete: (sessionId: string) => void;
+}) {
   const [list, setList] = useState<SessionEntry[]>([]);
   return (
     <DropdownMenu.Root onOpenChange={(open) => open && setList(listGroupSessions(groupKey).list)}>
@@ -680,13 +715,29 @@ function HistoryMenu({ groupKey, current, onSelect }: { groupKey: string; curren
               <DropdownMenu.Item
                 key={e.sessionId}
                 onSelect={() => e.sessionId !== current && onSelect(e.sessionId)}
-                className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent"
+                className="group flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent"
               >
                 <div className="min-w-0 flex-1">
                   <div className="truncate">{e.title ?? "未命名对话"}</div>
                   <div className="text-[11px] text-muted-foreground">{formatTime(e.updatedAt)}</div>
                 </div>
                 {e.sessionId === current && <Check className="size-4 shrink-0 text-muted-foreground" />}
+                <button
+                  type="button"
+                  aria-label="删除对话"
+                  title="删除对话"
+                  className="shrink-0 rounded p-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 group-data-[highlighted]:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100"
+                  onClick={(ev) => {
+                    // not a selection of the conversation
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    if (!window.confirm(`删除对话「${e.title ?? "未命名对话"}」？删除后不能在历史对话中找回，已写入草稿或保存的文档不受影响。`)) return;
+                    onDelete(e.sessionId);
+                    setList(listGroupSessions(groupKey).list);
+                  }}
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
               </DropdownMenu.Item>
             ))
           )}

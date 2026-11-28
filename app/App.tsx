@@ -17,7 +17,7 @@ import { isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
-import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, selectGroupSession } from "@/lib/saved-session";
+import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
 
 /** Sheet name as written in a reference: quoted when it has spaces or punctuation. */
 function sheetRef(name: string) {
@@ -163,10 +163,12 @@ export function App() {
   const shownGroup = useRef(groupKey);
   /** Groups whose last document was removed: their panel's cleanup must not start following them again. */
   const droppedGroups = useRef(new Set<string>());
+  /** Conversations deleted from the history: likewise never followed again. */
+  const deletedSessions = useRef(new Set<string>());
   const onLeave = useCallback(
     (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => {
       const key = shownGroup.current;
-      if (!key || !left.activity || droppedGroups.current.has(key)) return;
+      if (!key || !left.activity || droppedGroups.current.has(key) || deletedSessions.current.has(left.sessionId)) return;
       stops.current.get(left.sessionId)?.();
       stops.current.delete(left.sessionId);
       setWatchedActivity(left.sessionId, key, left.activity);
@@ -193,6 +195,19 @@ export function App() {
     if (sessionId) stopWatching(sessionId);
   }, [groupKey, sessionNonce, stopWatching]);
   useEffect(() => () => stops.current.forEach((stop) => stop()), []);
+
+  /** Delete a conversation from the group's history; deleting the one on screen starts a new one. */
+  const deleteSession = useCallback(
+    (sessionId: string) => {
+      if (!groupKey) return;
+      deletedSessions.current.add(sessionId);
+      stopWatching(sessionId);
+      const shown = loadGroupSession(groupKey)?.sessionId === sessionId;
+      removeGroupSession(groupKey, sessionId);
+      if (shown) setSessionNonce((n) => n + 1);
+    },
+    [groupKey, stopWatching],
+  );
 
   /** 「查看该对话」: show the conversation that is still working. */
   const showConversation = useCallback(
@@ -406,6 +421,7 @@ export function App() {
                   onOpenDoc={openFromChat}
                   takePendingFocus={takePendingFocus}
                   onSwitchSession={switchSession}
+                  onDeleteSession={deleteSession}
                   onLeave={onLeave}
                   freeModel={freeModel}
                   background={watchedList}

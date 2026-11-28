@@ -177,6 +177,16 @@ export function titleGroupSession(key: string, sessionId: string, title: string,
   });
 }
 
+/** Remove one conversation from the group's list (the current one too: the group then starts afresh). It stays on the server. */
+export function removeGroupSession(key: string, sessionId: string, storage: KV | undefined = defaultStorage()) {
+  update(storage, (store) => {
+    const g = store[key];
+    if (!g || !Array.isArray(g.list)) return;
+    g.list = g.list.filter((e) => e.sessionId !== sessionId);
+    if (g.current === sessionId) g.current = undefined;
+  });
+}
+
 /** Forget a group's conversations (its documents were removed). They stay on the server. */
 export function dropGroup(key: string, storage: KV | undefined = defaultStorage()) {
   update(storage, (store) => {
