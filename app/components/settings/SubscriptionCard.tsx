@@ -6,17 +6,8 @@ import { bridge, type ModelOption, type SettingsView, type SubscriptionView, typ
 import { cn } from "@/lib/utils";
 import { BrowserSignIn, cleanIpcError, Notice, type Result, useBrowserSignIn } from "./shared";
 
-export function SubscriptionsPage({ view, onChanged }: { view: SettingsView; onChanged: (v?: SettingsView) => void }) {
-  return (
-    <>
-      {view.subscriptions.map((sub) => (
-        <SubscriptionCard key={sub.id} sub={sub} active={view.active === sub.id} onChanged={onChanged} />
-      ))}
-    </>
-  );
-}
-
-function SubscriptionCard({
+/** A third-party subscription (WorkBuddy / 千问办公) as a model source, listed on the model page next to 云鸮小助. */
+export function SubscriptionCard({
   sub,
   active,
   onChanged,
@@ -109,6 +100,9 @@ function SubscriptionCard({
     <section className={cn("space-y-3 rounded-lg border p-4", active && "border-primary/50 bg-primary/[0.03]")}>
       <div className="flex items-center gap-2">
         <div className="font-medium">{sub.label}</div>
+        <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal text-muted-foreground">
+          第三方
+        </Badge>
         {active && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
         {sub.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{sub.account ?? "已登录"}</span>}
         <a
@@ -168,7 +162,7 @@ function SubscriptionCard({
 
       {result && <Notice {...result} />}
 
-      <p className="flex items-start gap-1.5 text-[11px] leading-snug text-muted-foreground">
+      <p className="flex items-start gap-1.5 text-[11px] leading-snug text-orange-600 dark:text-orange-400">
         <TriangleAlert className="mt-px size-3 shrink-0" />
         {sub.risk}
       </p>

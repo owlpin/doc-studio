@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 
 export type Result = { ok: boolean; message: string };
 
-export type SettingsTab = "model" | "credits" | "subscriptions" | "about";
+export type SettingsTab = "model" | "credits" | "about";
 
 /** Formats Doc Studio credits (neurons are whole numbers; a paid chat can leave the balance slightly negative). */
 export const formatCredits = (n: number) => Math.round(n).toLocaleString("zh-CN");

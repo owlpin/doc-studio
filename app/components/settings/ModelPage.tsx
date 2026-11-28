@@ -1,55 +1,26 @@
-import { ChevronRight, Coins, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
+import { ChevronRight, Coins, ExternalLink, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { bridge, type ModelOption, type SettingsView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { BrowserSignIn, cleanIpcError, formatCredits, Notice, type OwlpinCredits, type Result, type SettingsTab, useBrowserSignIn } from "./shared";
+import { SubscriptionCard } from "./SubscriptionCard";
 
+/** Every model source in one list: 云鸮小助 first, then the third-party subscriptions. */
 export function ModelPage(props: {
   view: SettingsView;
   credits: OwlpinCredits;
   onChanged: (v?: SettingsView) => void;
   onGoto: (tab: SettingsTab) => void;
 }) {
-  const { view, onGoto } = props;
-  const signedInSubs = view.subscriptions.filter((s) => s.signedIn);
+  const { view, onChanged } = props;
   return (
     <>
       <OwlpinCard {...props} />
-
-      <section className="space-y-2">
-        <div className="text-xs font-medium text-muted-foreground">或使用已有订阅</div>
-        {signedInSubs.length === 0 ? (
-          <button
-            type="button"
-            className="flex w-full items-center gap-2 rounded-lg border border-dashed px-4 py-3 text-left text-sm text-muted-foreground hover:bg-muted/40 hover:text-foreground"
-            onClick={() => onGoto("subscriptions")}
-          >
-            登录 {view.subscriptions.map((s) => s.label).join(" / ")} 订阅后，也可以用它们写文档
-            <ChevronRight className="ml-auto size-4 shrink-0" />
-          </button>
-        ) : (
-          <div className="divide-y rounded-lg border">
-            {signedInSubs.map((sub) => (
-              <button
-                key={sub.id}
-                type="button"
-                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm hover:bg-muted/40"
-                onClick={() => onGoto("subscriptions")}
-              >
-                <span className="font-medium">{sub.label}</span>
-                {view.active === sub.id && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
-                <span className="min-w-0 truncate text-xs text-muted-foreground">{sub.account ?? "已登录"}</span>
-                <span className="ml-auto flex shrink-0 items-center text-xs text-muted-foreground">
-                  设置
-                  <ChevronRight className="size-4" />
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
-      </section>
+      {view.subscriptions.map((sub) => (
+        <SubscriptionCard key={sub.id} sub={sub} active={view.active === sub.id} onChanged={onChanged} />
+      ))}
     </>
   );
 }
@@ -132,14 +103,17 @@ function OwlpinCard({
   return (
     <section className={cn("space-y-3 rounded-lg border p-4", active && !o.expired && "border-primary/50 bg-primary/[0.03]")}>
       <div className="flex items-center gap-2">
-        <div className="font-medium">云鸮小助账号</div>
+        <div className="font-medium">云鸮小助</div>
         {active && !o.expired && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
         {o.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{o.name || o.email}</span>}
-        {o.signedIn && !o.expired && (
-          <Badge variant="secondary" className="ml-auto h-5 px-1.5 text-[10px]">
-            {o.paid ? "积分" : "免费"}
-          </Badge>
-        )}
+        <a
+          href="https://owlpin.cn"
+          target="_blank"
+          rel="noreferrer"
+          className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+        >
+          官网 <ExternalLink className="size-3" />
+        </a>
       </div>
 
       {signedOut ? (

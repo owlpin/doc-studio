@@ -1,4 +1,4 @@
-import { Bot, Coins, Info, Plug, type LucideIcon } from "lucide-react";
+import { Bot, Coins, Info, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -8,14 +8,12 @@ import { AboutPage } from "./settings/AboutPage";
 import { CreditsPage } from "./settings/CreditsPage";
 import { ModelPage } from "./settings/ModelPage";
 import { type SettingsTab, useOwlpinCredits } from "./settings/shared";
-import { SubscriptionsPage } from "./settings/SubscriptionsPage";
 
 export type { SettingsTab };
 
 const TABS: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "model", label: "模型", icon: Bot },
   { id: "credits", label: "积分", icon: Coins },
-  { id: "subscriptions", label: "订阅", icon: Plug },
   { id: "about", label: "关于", icon: Info },
 ];
 
@@ -59,7 +57,6 @@ export function SettingsDialog({
       <span className="text-destructive">{view.activeError}</span>
     ),
     credits: "付费模型按用量扣除 Doc Studio 积分，可用兑换码充值。",
-    subscriptions: "使用已有的第三方订阅作为模型来源。",
     about: "版本、更新与本机数据位置。",
   };
 
@@ -111,8 +108,6 @@ export function SettingsDialog({
                   <ModelPage view={view} credits={credits} onChanged={onChanged} onGoto={setTab} />
                 ) : id === "credits" ? (
                   <CreditsPage credits={credits} onGoto={setTab} />
-                ) : id === "subscriptions" ? (
-                  <SubscriptionsPage view={view} onChanged={onChanged} />
                 ) : (
                   <AboutPage view={view} />
                 )}
