@@ -238,3 +238,37 @@ describe("tools", () => {
     expect(text.value).not.toContain("```");
   });
 });
+
+describe("excel_write merge and split", () => {
+  it("merging several files can name each row's source and flags columns only some have", async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const extra = path.join(dir, "二月.xlsx");
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("销售").addRows([["区域", "销量", "客户"], ["华东", 3, "甲"]]);
+    await wb.xlsx.writeFile(extra);
+    const febId = (await new DocumentStore().importFile(extra)).id;
+
+    const { out, model } = await run(write, {
+      name: "合并",
+      sheets: [{ name: "全部", sourceColumn: "来源", sources: [{ docId }, { docId: febId }] }],
+    });
+    const { out: data } = await run(readRange, { docId: out.newDocId, sheet: "全部", range: "A1:H7" });
+    expect(data.rows[0].slice(0, 3)).toEqual(["来源", "日期", "区域"]);
+    expect(data.rows[1][0]).toBe("销售明细");
+    expect(data.rows[6].slice(0, 3)).toEqual(["二月", null, "华东"]);
+    expect(model.value).toMatch(/「日期」「产品」「单价」「金额」「客户」只在部分来源中有/);
+  });
+
+  it("split into files writes one workbook per value", async () => {
+    const { out, model } = await run(write, { name: "按产品.xlsx", split: { docId, column: "产品", into: "files" } });
+    expect(out.files.map((f: any) => [f.name, f.rows])).toEqual([
+      ["按产品-A 型.xlsx", 2],
+      ["按产品-B 型.xlsx", 2],
+      ["按产品-C 型.xlsx", 1],
+    ]);
+    expect(out.newDocId).toBeUndefined();
+    expect(model.value).toContain("已拆分为 3 个文件");
+    const { out: first } = await run(inspect, { docId: out.files[0].docId });
+    expect(first.sheetNames).toEqual(["A 型"]);
+  });
+});

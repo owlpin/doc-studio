@@ -172,6 +172,15 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
         </div>
       );
     case "excel_write":
+      // Split into files: one row per file; otherwise the workbook and what each sheet holds.
+      if (out.files)
+        return (
+          <div className="space-y-1">
+            {(out.files as { docId: string; name: string; rows: number }[]).map((f) => (
+              <DocResult key={f.docId} docId={f.docId} name={f.name} extra={`${f.rows} 行`} />
+            ))}
+          </div>
+        );
       return (
         <div className="space-y-2">
           <ul className="list-disc space-y-0.5 pl-4">
