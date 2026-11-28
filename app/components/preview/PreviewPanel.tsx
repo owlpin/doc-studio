@@ -77,7 +77,8 @@ function PreviewPanelImpl({
   const [sheet, setSheet] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState(false);
+  /** The document an accept/reject/undo/save is running on: busy only while that one is shown. */
+  const [busyDoc, setBusyDoc] = useState<string | null>(null);
   const clientApp = useClientApp(doc);
   const [saving, setSaving] = useState(false);
   const gridBox = useRef<HTMLDivElement>(null);
@@ -127,6 +128,11 @@ function PreviewPanelImpl({
     setPreview((p) => (p && p.docId === docId ? p : null));
     void load();
   }, [load, docId]);
+  // The latest load: an action that finishes after the user switched documents must reload the
+  // document now shown, not the one it started on (whose preview would then be thrown away).
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const busy = busyDoc !== null && busyDoc === docId;
 
   // Agent edits and accept/reject from elsewhere arrive as draft-file changes.
   useEffect(() => bridge?.drafts.onChanged((id) => id === docId && void load()), [docId, load]);
@@ -144,18 +150,18 @@ function PreviewPanelImpl({
 
   const mutate = useCallback(
     async (fn: () => Promise<unknown>, done?: string) => {
-      setBusy(true);
+      setBusyDoc(docId ?? null);
       try {
         await fn();
         if (done) flash(done);
       } catch (e) {
         flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
       } finally {
-        setBusy(false);
-        await load();
+        setBusyDoc(null);
+        await loadRef.current();
       }
     },
-    [flash, load],
+    [flash, docId],
   );
 
   const onSheetSelection = useCallback(
@@ -194,7 +200,7 @@ function PreviewPanelImpl({
 
   async function commit() {
     if (!doc || !bridge) return;
-    setBusy(true);
+    setBusyDoc(doc.id);
     setSaving(true);
     try {
       const { meta, warnings } = await bridge.drafts.commit(doc.id);
@@ -203,7 +209,7 @@ function PreviewPanelImpl({
     } catch (e) {
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
     } finally {
-      setBusy(false);
+      setBusyDoc(null);
       setSaving(false);
     }
   }

@@ -37,10 +37,32 @@ const eveCwd = app.isPackaged ? path.join(app.getPath("userData"), "eve-runtime"
 let eve: EveServer | null = null;
 let eveStarting: Promise<EveServer> | null = null;
 
-function launchEve() {
+/** Recent unexpected exits of the eve server, to stop restarting one that keeps crashing. */
+const eveCrashes: number[] = [];
+
+function launchEve(): Promise<EveServer> {
   // Subscriptions are read by the agent itself (agent/lib/subscriptions), so no restart on change.
-  eveStarting = startEve({ projectRoot, cwd: eveCwd, env: { DOC_STUDIO_WORKSPACE: workspace } });
+  eveStarting = startEve({ projectRoot, cwd: eveCwd, env: { DOC_STUDIO_WORKSPACE: workspace }, onExit: onEveCrash });
   return eveStarting.then((s) => (eve = s));
+}
+
+/** The server died after starting (out of memory, an uncaught error): start a new one. */
+function onEveCrash(code: number) {
+  console.error(`[doc-studio] eve server exited unexpectedly (code ${code})`);
+  eve = null;
+  const now = Date.now();
+  eveCrashes.push(now);
+  while (eveCrashes.length && now - eveCrashes[0]! > 60_000) eveCrashes.shift();
+  if (eveCrashes.length > 3) {
+    eveStarting = Promise.reject(new Error("eve server keeps crashing"));
+    eveStarting.catch(() => {});
+    if (!smoke) dialog.showErrorBox("Doc Studio 后台服务异常", "后台服务反复退出，请重启 Doc Studio。");
+    return;
+  }
+  launchEve().catch((error) => {
+    console.error("[doc-studio] failed to restart eve:", error);
+    if (!smoke) dialog.showErrorBox("Doc Studio 后台服务异常", `后台服务重启失败：${(error as Error).message}。请重启 Doc Studio。`);
+  });
 }
 
 function registerAppProtocol() {

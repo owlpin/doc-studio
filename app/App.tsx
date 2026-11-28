@@ -161,10 +161,12 @@ export function App() {
   const watchedList = useMemo(() => Object.values(watched), [watched]);
   /** Which group the panel being unmounted showed (set at render, read in its cleanup). */
   const shownGroup = useRef(groupKey);
+  /** Groups whose last document was removed: their panel's cleanup must not start following them again. */
+  const droppedGroups = useRef(new Set<string>());
   const onLeave = useCallback(
     (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => {
       const key = shownGroup.current;
-      if (!key || !left.activity) return;
+      if (!key || !left.activity || droppedGroups.current.has(key)) return;
       stops.current.get(left.sessionId)?.();
       stops.current.delete(left.sessionId);
       setWatchedActivity(left.sessionId, key, left.activity);
@@ -199,13 +201,22 @@ export function App() {
         switchSession(target.sessionId);
         return;
       }
+      if (target.groupKey === GENERAL_GROUP) {
+        selectGroupSession(target.groupKey, target.sessionId);
+        setActiveId(null);
+        return;
+      }
+      // A group is keyed by its root document, which may have been removed while versions remain.
+      const doc = docs.find((d) => d.id === target.groupKey) ?? docs.find((d) => d.rootId === target.groupKey);
+      if (!doc) return;
       selectGroupSession(target.groupKey, target.sessionId);
-      setActiveId(target.groupKey === GENERAL_GROUP ? null : target.groupKey);
+      setActiveId(doc.id);
     },
-    [groupKey, switchSession],
+    [groupKey, switchSession, docs],
   );
   const groupName = useCallback(
-    (key: string) => (key === GENERAL_GROUP ? "通用对话" : (docs.find((d) => d.id === key)?.name ?? "另一个文档")),
+    (key: string) =>
+      key === GENERAL_GROUP ? "通用对话" : ((docs.find((d) => d.id === key) ?? docs.find((d) => d.rootId === key))?.name ?? "另一个文档"),
     [docs],
   );
 
@@ -321,6 +332,7 @@ export function App() {
     await bridge.removeDoc(doc.id);
     // The group's last document: forget its conversations (they stay on the server).
     if (!docs.some((d) => d.id !== doc.id && d.rootId === doc.rootId)) {
+      droppedGroups.current.add(doc.rootId);
       dropGroup(doc.rootId);
       for (const w of Object.values(watched)) if (w.groupKey === doc.rootId) stopWatching(w.sessionId);
     }

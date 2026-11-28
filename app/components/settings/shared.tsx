@@ -59,12 +59,22 @@ export function useBrowserSignIn(id: string, onDone: () => void) {
   const poll = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const onDoneRef = useRef(onDone);
   onDoneRef.current = onDone;
-  useEffect(() => () => clearInterval(poll.current), []);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearInterval(poll.current);
+    };
+  }, []);
 
   async function start() {
     if (!bridge) return;
     setSignIn({ state: "waiting" });
     await bridge.signIn(id);
+    // Closed while starting: no one would clear a poll created now. (The sign-in itself goes on
+    // in the browser and is saved by the main process.)
+    if (!mounted.current) return;
     clearInterval(poll.current);
     poll.current = setInterval(async () => {
       const s = await bridge!.signInStatus(id);

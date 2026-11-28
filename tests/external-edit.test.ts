@@ -194,3 +194,23 @@ describe("session registry", () => {
     expect((await stat(kept)).isFile()).toBe(true);
   });
 });
+
+describe("open() races", () => {
+  it("a double open starts one session and one watcher", async () => {
+    const src = path.join(dir, "双击.xlsx");
+    await makeSalesXlsx(src);
+    const id = (await store.importFile(src)).id;
+    const opened: string[] = [];
+    const ed = editor([], opened);
+    let starts = 0;
+    const start = (ed as any).start.bind(ed);
+    (ed as any).start = (...args: unknown[]) => (starts++, start(...args));
+    await Promise.all([ed.open(id), ed.open(id), ed.restore()]);
+    expect(starts).toBe(1);
+    expect(opened).toHaveLength(2);
+    expect(opened[0]).toBe(opened[1]);
+    expect((await stat(opened[0]!)).isFile()).toBe(true);
+    expect([...(ed as any).sessions.values()].filter((s: any) => s.sourceId === id)).toHaveLength(1);
+    await ed.forget(id);
+  });
+});

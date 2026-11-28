@@ -135,6 +135,9 @@ export function useRowStore(p: RowStoreParams) {
           formulas: new Map(),
           styles: new Map(),
         };
+        // A response for an older revision must not replace rows already seeded for the current one.
+        const current = latest.current.rev;
+        if (got.rev !== current && chunks.current.get(idx)?.rev === current) return;
         chunks.current.set(idx, got);
         if (chunks.current.size > MAX_CHUNKS) {
           const far = [...chunks.current.keys()].sort((a, b) => Math.abs(b - idx) - Math.abs(a - idx));

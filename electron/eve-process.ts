@@ -48,10 +48,13 @@ export async function startEve({
   projectRoot,
   cwd,
   env = {},
+  onExit,
 }: {
   projectRoot: string;
   cwd: string;
   env?: Record<string, string>;
+  /** The server exited on its own after starting (a crash), with its exit code. */
+  onExit?: (code: number) => void;
 }): Promise<EveServer> {
   const entry = path.join(projectRoot, ".output", "server", "index.mjs");
   if (!existsSync(entry)) throw new Error(`eve build output missing: ${entry} (run \`npm run build\`)`);
@@ -82,11 +85,16 @@ export async function startEve({
     child.kill();
     throw error;
   }
+  let stopping = false;
+  child.once("exit", (code) => {
+    if (!stopping) onExit?.(code);
+  });
   return {
     baseUrl,
     token,
     stop: () =>
       new Promise<void>((resolve) => {
+        stopping = true;
         if (child.pid === undefined) return resolve();
         child.once("exit", () => resolve());
         child.kill();

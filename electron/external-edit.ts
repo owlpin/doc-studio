@@ -61,6 +61,10 @@ export class ExternalEditor {
   private readonly timing: NonNullable<ExternalEditorDeps["timing"]>;
   /** Registry writes run one at a time (sessions, open() and forget() all persist). */
   private persisting: Promise<void> = Promise.resolve();
+  /** restore() in progress: open() waits for it, so restore doesn't delete or replace a new session. */
+  private restoring: Promise<void> = Promise.resolve();
+  /** open() calls per document run one at a time (a double click must not start two sessions). */
+  private opening = new Map<string, Promise<void>>();
 
   constructor(private readonly deps: ExternalEditorDeps) {
     this.dir = path.join(deps.store.root, "open");
@@ -68,7 +72,19 @@ export class ExternalEditor {
   }
 
   /** Open a document in its default client. */
-  async open(docId: string): Promise<void> {
+  open(docId: string): Promise<void> {
+    const prev = this.opening.get(docId) ?? Promise.resolve();
+    const run = prev.catch(() => {}).then(() => this.openNow(docId));
+    const tail = run.catch(() => {});
+    this.opening.set(docId, tail);
+    void tail.then(() => {
+      if (this.opening.get(docId) === tail) this.opening.delete(docId);
+    });
+    return run;
+  }
+
+  private async openNow(docId: string): Promise<void> {
+    await this.restoring.catch(() => {});
     const meta = await this.deps.store.get(docId);
     const draftVersion = await this.deps.draftVersion(docId);
     let s = [...this.sessions.values()].find((x) => x.versionId === docId && draftVersion === null) ?? this.sessions.get(docId);
@@ -80,7 +96,12 @@ export class ExternalEditor {
   }
 
   /** Resume watching the copies of recent sessions (saves made while the app was closed are imported). */
-  async restore(): Promise<void> {
+  restore(): Promise<void> {
+    this.restoring = this.restoreNow();
+    return this.restoring;
+  }
+
+  private async restoreNow(): Promise<void> {
     let saved: Session[] = [];
     // An unreadable registry must not cost the copies: keep their folders (edits may be waiting).
     let trusted = true;
