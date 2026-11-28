@@ -1,5 +1,5 @@
-import { FileInput, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
-import { memo, useMemo } from "react";
+import { ChevronRight, FileInput, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { DraftSummary } from "@/hooks/useDocs";
@@ -12,6 +12,32 @@ import { docIcon } from "./docIcon";
 import type { BlankKind } from "./NewDocDialog";
 
 const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
+
+/** Root ids whose derived versions the user folded away (survives restarts). */
+const COLLAPSED_KEY = "doc-studio.collapsedGroups";
+function readCollapsed(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+function writeCollapsed(ids: Set<string>) {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...ids]));
+  } catch {
+    // Storage unavailable: folding just won't persist.
+  }
+}
+
+type Draft = { changes: number; pending: number };
+/** One dot for a folded group: its own draft plus every hidden version's. */
+function sumDrafts(list: (Draft | undefined)[]): Draft | undefined {
+  const present = list.filter((d): d is Draft => !!d);
+  if (present.length === 0) return undefined;
+  return present.reduce((a, d) => ({ changes: a.changes + d.changes, pending: a.pending + d.pending }), { changes: 0, pending: 0 });
+}
 
 type Props = {
   docs: DocMeta[];
@@ -37,6 +63,32 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
     return roots.map((root) => ({ root, children: docs.filter((d) => d.rootId === root.id && d.id !== root.id) })).reverse(); // newest imports first
   }, [docs]);
+
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const setGroupOpen = (rootId: string, open: boolean) =>
+    setCollapsed((prev) => {
+      if (prev.has(rootId) !== open) return prev;
+      const next = new Set(prev);
+      if (open) next.delete(rootId);
+      else next.add(rootId);
+      writeCollapsed(next);
+      return next;
+    });
+
+  // Unfold a group when the open document is one of its hidden versions, or when it gains a new version.
+  // Only on a change, so folding the open document's own group sticks.
+  const seen = useRef<{ children: Map<string, number>; activeId: string | null } | null>(null);
+  useEffect(() => {
+    const prev = seen.current;
+    const children = new Map<string, number>();
+    for (const g of groups) {
+      children.set(g.root.id, g.children.length);
+      const grew = prev !== null && g.children.length > (prev.children.get(g.root.id) ?? 0);
+      const openedHere = activeId !== prev?.activeId && g.children.some((c) => c.id === activeId);
+      if (grew || openedHere) setGroupOpen(g.root.id, true);
+    }
+    seen.current = { children, activeId };
+  }, [groups, activeId]);
 
   return (
     <aside className="flex min-w-0 flex-1 flex-col bg-muted/60">
@@ -102,36 +154,40 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
             ))}
           </div>
         )}
-        {groups.map(({ root, children }) => (
-          <div key={root.id} className="mb-1">
-            <DocRow
-              doc={root}
-              draft={drafts[root.id]}
-              active={root.id === activeId}
-              activity={activity?.[root.rootId]}
-              onSelect={onSelect}
-              onRemove={onRemove}
-              onOpenExternal={onOpenExternal}
-            />
-            {children.length > 0 && (
-              <div className="ml-3 border-l pl-1.5">
-                {children.map((d) => (
-                  <DocRow
-                    key={d.id}
-                    doc={d}
-                    draft={drafts[d.id]}
-                    active={d.id === activeId}
-                    onSelect={onSelect}
-                    onRemove={onRemove}
-                    onOpenExternal={onOpenExternal}
-                    onCompare={onCompare && compareParent(d, docs) ? () => onCompare(d, compareParent(d, docs)!) : undefined}
-                    child
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
+        {groups.map(({ root, children }) => {
+          const open = children.length > 0 && !collapsed.has(root.id);
+          return (
+            <div key={root.id} className="mb-1">
+              <DocRow
+                doc={root}
+                draft={children.length > 0 && !open ? sumDrafts([root, ...children].map((d) => drafts[d.id])) : drafts[root.id]}
+                active={root.id === activeId}
+                activity={activity?.[root.rootId]}
+                onSelect={onSelect}
+                onRemove={onRemove}
+                onOpenExternal={onOpenExternal}
+                fold={children.length > 0 ? { open, count: children.length, toggle: () => setGroupOpen(root.id, !open) } : null}
+              />
+              {open && (
+                <div className="ml-8 border-l pl-1.5">
+                  {children.map((d) => (
+                    <DocRow
+                      key={d.id}
+                      doc={d}
+                      draft={drafts[d.id]}
+                      active={d.id === activeId}
+                      onSelect={onSelect}
+                      onRemove={onRemove}
+                      onOpenExternal={onOpenExternal}
+                      onCompare={onCompare && compareParent(d, docs) ? () => onCompare(d, compareParent(d, docs)!) : undefined}
+                      child
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       <div className="flex items-center gap-1 border-t p-2">
@@ -162,6 +218,7 @@ function DocRow({
   onCompare,
   draft,
   activity,
+  fold,
 }: {
   doc: DocMeta;
   draft?: { changes: number; pending: number };
@@ -173,6 +230,8 @@ function DocRow({
   onRemove: (doc: DocMeta) => void;
   onOpenExternal: (docId: string) => void;
   onCompare?: () => void;
+  /** Root rows only: null when it has no versions to fold, so the icon still lines up. */
+  fold?: { open: boolean; count: number; toggle: () => void } | null;
 }) {
   const { Icon, color } = docIcon(doc.format);
   const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
@@ -192,10 +251,35 @@ function DocRow({
       className={cn("group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/5", active && "bg-foreground/[0.07]")}
       title={summary ?? doc.name}
     >
+      {fold !== undefined && (
+        <span className="-mr-1 -ml-1 flex size-5 shrink-0 items-center justify-center">
+          {fold && (
+            <button
+              type="button"
+              aria-label={fold.open ? "收起版本" : "展开版本"}
+              aria-expanded={fold.open}
+              title={fold.open ? "收起版本" : `展开 ${fold.count} 个版本`}
+              onClick={(e) => {
+                e.stopPropagation();
+                fold.toggle();
+              }}
+              onDoubleClick={(e) => e.stopPropagation()}
+              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+            >
+              <ChevronRight className={cn("size-3.5 transition-transform", fold.open && "rotate-90")} />
+            </button>
+          )}
+        </span>
+      )}
       <Icon className={cn("mt-0.5 size-4 shrink-0", color, child && "size-3.5")} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className={cn("truncate", child && "text-xs")}>{doc.name}</span>
+          {fold && !fold.open && (
+            <span className="shrink-0 rounded bg-foreground/[0.06] px-1 text-[10px] leading-4 text-muted-foreground" title={`${fold.count} 个版本已收起`}>
+              {fold.count} 个版本
+            </span>
+          )}
           {draft && (
             <span
               className={cn("size-1.5 shrink-0 rounded-full", draft.pending ? "bg-amber-500" : "bg-sky-500")}
