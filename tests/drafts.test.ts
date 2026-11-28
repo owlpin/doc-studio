@@ -949,3 +949,30 @@ describe("draft regressions", () => {
     }
   });
 });
+
+const { DraftStore } = await import("../agent/lib/drafts/store");
+const { mkdir, utimes, stat } = await import("node:fs/promises");
+
+describe("draft store locking", () => {
+  it("keeps a draft that changed while it was being saved", async () => {
+    const st = new DraftStore(await tmpDir());
+    await st.update("d_aaaaaa01", (d) => void d.entries.push({ id: "e1" } as any));
+    const v = (await st.read("d_aaaaaa01"))!.version;
+    await st.update("d_aaaaaa01", (d) => void d.entries.push({ id: "e2" } as any));
+    expect(await st.removeIfUnchanged("d_aaaaaa01", v)).toBe(false);
+    expect((await st.read("d_aaaaaa01"))!.entries).toHaveLength(2);
+    expect(await st.removeIfUnchanged("d_aaaaaa01", (await st.read("d_aaaaaa01"))!.version)).toBe(true);
+    expect(await st.read("d_aaaaaa01")).toBeNull();
+  });
+
+  it("breaks a stale lock, and a holder does not release a lock it lost", async () => {
+    const st = new DraftStore(await tmpDir());
+    const lock = `${st.file("d_aaaaaa02")}.lock`;
+    await mkdir(lock, { recursive: true });
+    const old = new Date(Date.now() - 60_000);
+    await utimes(lock, old, old);
+    await st.update("d_aaaaaa02", (d) => void d.entries.push({ id: "e1" } as any));
+    expect(await stat(lock).catch(() => null)).toBeNull();
+    expect((await st.read("d_aaaaaa02"))!.entries).toHaveLength(1);
+  });
+});

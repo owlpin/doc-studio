@@ -195,7 +195,9 @@ export class WordDraftService {
         await writeDocx({ base: m.path, initial: m.initial, final: m.applied, outPath });
       },
     });
-    await this.drafts.remove(docId);
+    // Changes made while the file was being written aren't in it: keep the draft for those.
+    if (!(await this.drafts.removeIfUnchanged(docId, m.draft?.version)))
+      warnings.push("保存期间草稿又有了新的修改，草稿已保留，请检查后再保存一次");
     return { meta, warnings };
   }
 

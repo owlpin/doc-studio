@@ -1,10 +1,13 @@
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { DraftFile, DraftOp } from "./ops";
 
 const ID_PATTERN = /^d_[a-z0-9]{6,32}$/;
 const LOCK_STALE_MS = 15_000;
 const LOCK_TIMEOUT_MS = 10_000;
+/** A held lock is touched this often, so a long operation is never mistaken for a stale lock. */
+const LOCK_HEARTBEAT_MS = 3_000;
 /** Parsed drafts kept per process (a draft with large cell writes can be tens of MB of JSON). */
 const KEEP_PARSED = 8;
 
@@ -74,7 +77,7 @@ export class DraftStore<Op = DraftOp> {
       if (draft.entries.length === 0 && draft.redo.length === 0) {
         await rm(file, { force: true });
       } else {
-        const tmp = `${file}.${process.pid}.tmp`;
+        const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
         await writeFile(tmp, JSON.stringify(draft));
         await rename(tmp, file);
       }
@@ -84,6 +87,19 @@ export class DraftStore<Op = DraftOp> {
 
   async remove(docId: string): Promise<void> {
     await this.withLock(docId, () => rm(this.file(docId), { force: true }));
+  }
+
+  /**
+   * Remove the draft only if it is still at `version` (what a save was written from). Returns
+   * false and keeps the draft when it changed meanwhile, so changes made during a save survive.
+   */
+  async removeIfUnchanged(docId: string, version: number | undefined): Promise<boolean> {
+    return this.withLock(docId, async () => {
+      const current = await this.parse(this.file(docId));
+      if (current && current.version !== version) return false;
+      await rm(this.file(docId), { force: true });
+      return true;
+    });
   }
 
   /** docId -> counts, for the document list's "unsaved" markers. */
@@ -108,26 +124,60 @@ export class DraftStore<Op = DraftOp> {
   private async withLock<T>(docId: string, fn: () => Promise<T>): Promise<T> {
     await mkdir(this.dir, { recursive: true });
     const lock = `${this.file(docId)}.lock`;
+    const owner = path.join(lock, "owner");
+    const token = `${process.pid}:${randomBytes(6).toString("hex")}`;
     const started = Date.now();
     for (;;) {
       try {
         await mkdir(lock);
+        await writeFile(owner, token);
         break;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-        const age = await stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
+        const age = await lockAge(lock);
         if (age > LOCK_STALE_MS) {
-          await rm(lock, { recursive: true, force: true });
+          await breakStaleLock(lock);
           continue;
         }
         if (Date.now() - started > LOCK_TIMEOUT_MS) throw new Error("草稿正被另一个操作占用，请稍后重试");
         await new Promise((r) => setTimeout(r, 25));
       }
     }
+    const heartbeat = setInterval(() => {
+      const now = new Date();
+      void utimes(lock, now, now).catch(() => {});
+    }, LOCK_HEARTBEAT_MS);
+    heartbeat.unref?.();
     try {
       return await fn();
     } finally {
-      await rm(lock, { recursive: true, force: true });
+      clearInterval(heartbeat);
+      // Only release our own lock: if it was taken over, the new holder's lock stays.
+      const held = await readFile(owner, "utf8").catch(() => "");
+      if (held === token) await rm(lock, { recursive: true, force: true });
     }
   }
+}
+
+async function lockAge(lock: string): Promise<number> {
+  return stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
+}
+
+/**
+ * Move a stale lock aside (rename is atomic: of several waiters only one gets it), then delete
+ * it. If what was moved turns out to be fresh (another waiter re-created the lock in between),
+ * put it back.
+ */
+async function breakStaleLock(lock: string) {
+  const grave = `${lock}.${randomBytes(4).toString("hex")}.stale`;
+  try {
+    await rename(lock, grave);
+  } catch {
+    return; // already gone or taken by another waiter
+  }
+  if ((await lockAge(grave)) > LOCK_STALE_MS) {
+    await rm(grave, { recursive: true, force: true });
+    return;
+  }
+  await rename(grave, lock).catch(() => rm(grave, { recursive: true, force: true }));
 }
