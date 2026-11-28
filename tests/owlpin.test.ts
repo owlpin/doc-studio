@@ -179,6 +179,40 @@ describe("paid models and Doc Studio credits", () => {
     expect(readSubscriptions().owlpin).toBeUndefined();
   });
 
+  it("reads the last three months of credit history, newest first", async () => {
+    const calls = mockFetch(() =>
+      json({
+        docs: [
+          { id: "t3", createdAt: "2026-11-27T10:00:00.000Z", delta: -13, reason: "chat", model: PAID, inputTokens: 617, outputTokens: 7, partial: false },
+          { id: "t2", createdAt: "2026-11-27T09:00:00.000Z", delta: -1, reason: "chat", model: PAID, inputTokens: 20, outputTokens: null, partial: true },
+          { id: "t1", createdAt: "2026-11-26T10:00:00.000Z", delta: 50_000, reason: "redeem", model: null },
+          { id: "bad", createdAt: "2026-11-26T09:00:00.000Z", delta: 1, reason: "unknown" },
+        ],
+        hasNextPage: true,
+        page: 2,
+        since: "2026-08-29T10:00:00.000Z",
+      }),
+    );
+    expect(await account.creditHistory(2)).toEqual({
+      entries: [
+        { id: "t3", at: "2026-11-27T10:00:00.000Z", delta: -13, reason: "chat", model: "llama-4-scout-17b-16e-instruct", inputTokens: 617, outputTokens: 7, partial: false },
+        { id: "t2", at: "2026-11-27T09:00:00.000Z", delta: -1, reason: "chat", model: "llama-4-scout-17b-16e-instruct", inputTokens: 20, partial: true },
+        { id: "t1", at: "2026-11-26T10:00:00.000Z", delta: 50_000, reason: "redeem", partial: false },
+      ],
+      hasNextPage: true,
+      page: 2,
+      since: "2026-08-29T10:00:00.000Z",
+    });
+    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/neuron-transactions/mine?page=2&limit=30", method: "GET" });
+    expect(calls[0].headers.get("authorization")).toBe("JWT jwt-1");
+  });
+
+  it("asks for the first page by default", async () => {
+    const calls = mockFetch(() => json({ docs: [], hasNextPage: false, page: 1 }));
+    expect(await account.creditHistory()).toEqual({ entries: [], hasNextPage: false, page: 1 });
+    expect(calls[0].url).toBe("https://owlpin.test/api/neuron-transactions/mine?page=1&limit=30");
+  });
+
   it("needs a signed-in, unexpired account", async () => {
     writeSubscriptions({ model: {}, auth: {} });
     await expect(account.balance()).rejects.toThrow(/请先登录/);

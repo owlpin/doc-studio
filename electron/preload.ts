@@ -73,6 +73,7 @@ const bridge: DocStudioBridge = {
     models: () => ipcRenderer.invoke("owlpin:models"),
     balance: () => ipcRenderer.invoke("owlpin:balance"),
     redeem: (code) => ipcRenderer.invoke("owlpin:redeem", code),
+    history: (page) => ipcRenderer.invoke("owlpin:history", page),
   },
 };
 

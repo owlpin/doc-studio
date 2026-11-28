@@ -1,10 +1,10 @@
-import { CheckCircle2, Coins, ExternalLink, Loader2, LogIn, LogOut, PlugZap, RefreshCw, TriangleAlert, XCircle } from "lucide-react";
+import { CheckCircle2, ChevronDown, Coins, ExternalLink, Loader2, LogIn, LogOut, PlugZap, RefreshCw, TriangleAlert, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { bridge, type ModelOption, type OwlpinBalance, type SettingsView, type SignInState, type SubscriptionView, type UsageView } from "@/lib/bridge";
+import { bridge, type CreditEntry, type ModelOption, type OwlpinBalance, type SettingsView, type SignInState, type SubscriptionView, type UsageView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
 type Result = { ok: boolean; message: string };
@@ -491,6 +491,7 @@ function CreditsPanel(props: {
   disabled: boolean;
 }) {
   const { balance, busy, error } = props;
+  const [showHistory, setShowHistory] = useState(false);
   return (
     <div className="space-y-2 rounded-md bg-muted/40 px-3 py-2 text-xs">
       <div className="flex items-center gap-2">
@@ -499,11 +500,22 @@ function CreditsPanel(props: {
         <span className={cn("tabular-nums", balance && balance.neurons <= 0 && "text-destructive")}>
           {balance ? formatCredits(balance.neurons) : busy ? "读取中…" : "—"}
         </span>
-        <button type="button" className="ml-auto text-muted-foreground hover:text-foreground" title="刷新积分" onClick={props.onRefresh}>
+        <button
+          type="button"
+          className="ml-auto inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground"
+          aria-expanded={showHistory}
+          onClick={() => setShowHistory((v) => !v)}
+        >
+          明细
+          <ChevronDown className={cn("size-3 transition-transform", showHistory && "rotate-180")} />
+        </button>
+        <button type="button" className="text-muted-foreground hover:text-foreground" title="刷新积分" onClick={props.onRefresh}>
           <RefreshCw className={cn("size-3", busy && "animate-spin")} />
         </button>
       </div>
       {error && <div className="break-all text-muted-foreground">{error}</div>}
+      {/* the balance changes after a redeem or a refresh: reload the history with it */}
+      {showHistory && <CreditHistoryList refreshKey={balance?.neurons} />}
       <form
         className="flex items-center gap-2"
         onSubmit={(e) => {
@@ -524,6 +536,97 @@ function CreditsPanel(props: {
           {props.redeeming && <Loader2 className="animate-spin" />} 兑换
         </Button>
       </form>
+    </div>
+  );
+}
+
+const REASON_LABEL: Record<CreditEntry["reason"], string> = { chat: "对话", redeem: "兑换", admin_adjust: "调整" };
+
+/** `MM-DD HH:mm`, with the year when it isn't this year. */
+function formatEntryTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const day = `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return d.getFullYear() === new Date().getFullYear() ? day : `${d.getFullYear()}-${day}`;
+}
+
+/** The last three months of credit changes: paid chats (with model and tokens), redeemed codes, adjustments. */
+function CreditHistoryList({ refreshKey }: { refreshKey: unknown }) {
+  const [entries, setEntries] = useState<CreditEntry[] | null>(null);
+  const [page, setPage] = useState(1);
+  const [hasNext, setHasNext] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const load = useCallback(async (p: number) => {
+    if (!bridge) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const h = await bridge.owlpin.history(p);
+      setEntries((prev) => (p === 1 || !prev ? h.entries : [...prev, ...h.entries]));
+      setPage(h.page);
+      setHasNext(h.hasNextPage);
+    } catch (e) {
+      setError(cleanIpcError(e));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load(1);
+  }, [load, refreshKey]);
+
+  return (
+    <div className="space-y-1 border-t pt-2">
+      <div className="text-muted-foreground">最近三个月</div>
+      {error && <div className="break-all text-destructive">{error}</div>}
+      {entries === null ? (
+        !error && <div className="text-muted-foreground">读取中…</div>
+      ) : entries.length === 0 ? (
+        <div className="text-muted-foreground">最近三个月没有积分记录</div>
+      ) : (
+        <ul className="max-h-64 divide-y overflow-y-auto">
+          {entries.map((e) => (
+            <li key={e.id} className="flex items-start gap-2 py-1.5">
+              <span className="w-[6.5rem] shrink-0 tabular-nums text-muted-foreground">{formatEntryTime(e.at)}</span>
+              <div className="min-w-0 flex-1">
+                <div className="truncate">
+                  {REASON_LABEL[e.reason]}
+                  {e.model && <span className="text-muted-foreground"> · {e.model}</span>}
+                </div>
+                {e.reason === "chat" && (e.inputTokens !== undefined || e.outputTokens !== undefined) && (
+                  <div className="text-[11px] text-muted-foreground">
+                    输入 {formatCredits(e.inputTokens ?? 0)} · 输出 {formatCredits(e.outputTokens ?? 0)} tokens
+                    {e.partial && " · 中途断开，按已用量计"}
+                  </div>
+                )}
+              </div>
+              <span
+                className={cn(
+                  "shrink-0 tabular-nums",
+                  e.delta < 0 ? "text-destructive" : "text-emerald-700 dark:text-emerald-400",
+                )}
+              >
+                {e.delta > 0 ? "+" : ""}
+                {formatCredits(e.delta)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {hasNext && (
+        <button
+          type="button"
+          className="w-full py-1 text-muted-foreground hover:text-foreground disabled:opacity-50"
+          disabled={loading}
+          onClick={() => void load(page + 1)}
+        >
+          {loading ? "读取中…" : "加载更多"}
+        </button>
+      )}
     </div>
   );
 }

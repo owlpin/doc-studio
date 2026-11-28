@@ -103,6 +103,24 @@ export type OwlpinView = {
 /** Doc Studio credits: 1 credit = 1 Cloudflare Workers AI neuron; can be slightly negative after a paid chat. */
 export type OwlpinBalance = { neurons: number };
 
+/** One Doc Studio credit change (the last three months are listed). */
+export type CreditEntry = {
+  id: string;
+  /** ISO time */
+  at: string;
+  /** positive: redeemed / adjusted; negative: a paid chat */
+  delta: number;
+  reason: "chat" | "redeem" | "admin_adjust";
+  /** the paid model's short name (chats only) */
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  /** the chat was cut short; charged for what had been used */
+  partial: boolean;
+};
+
+export type CreditHistory = { entries: CreditEntry[]; hasNextPage: boolean; page: number; since?: string };
+
 export type RedeemResult =
   /** A Doc Studio credit code: `balance` is the new Doc Studio balance. */
   | { kind: "neurons"; added: number; balance: number }
@@ -197,5 +215,7 @@ export type DocStudioBridge = {
     models(): Promise<ModelOption[]>;
     balance(): Promise<OwlpinBalance>;
     redeem(code: string): Promise<RedeemResult>;
+    /** The last three months of credit changes, newest first, 30 per page. */
+    history(page: number): Promise<CreditHistory>;
   };
 };

@@ -286,6 +286,51 @@ export async function redeem(code: string): Promise<RedeemResult> {
   return { kind: "credits", added, balance: Number(data.credits) || 0 };
 }
 
+export type CreditEntry = {
+  id: string;
+  /** ISO time */
+  at: string;
+  /** positive: redeemed / adjusted; negative: a paid chat */
+  delta: number;
+  reason: "chat" | "redeem" | "admin_adjust";
+  /** the paid model's short name (chats only) */
+  model?: string;
+  inputTokens?: number;
+  outputTokens?: number;
+  /** the chat was cut short; charged for what had been used */
+  partial: boolean;
+};
+
+export type CreditHistory = { entries: CreditEntry[]; hasNextPage: boolean; page: number; /** ISO time the history starts at (about 3 months ago) */ since?: string };
+
+const REASONS = new Set<CreditEntry["reason"]>(["chat", "redeem", "admin_adjust"]);
+
+/** The last three months of Doc Studio credit changes, newest first (paid chats, redeemed codes, adjustments). */
+export async function creditHistory(page = 1): Promise<CreditHistory> {
+  const p = Math.max(1, Math.floor(page) || 1);
+  const data = await callSignedIn(`/neuron-transactions/mine?page=${p}&limit=30`, { method: "GET" });
+  const docs = Array.isArray(data.docs) ? (data.docs as Record<string, unknown>[]) : [];
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const entries = docs
+    .filter((d) => typeof d.id === "string" && typeof d.createdAt === "string" && REASONS.has(d.reason as CreditEntry["reason"]))
+    .map((d) => ({
+      id: d.id as string,
+      at: d.createdAt as string,
+      delta: Number(d.delta) || 0,
+      reason: d.reason as CreditEntry["reason"],
+      ...(typeof d.model === "string" && d.model ? { model: owlpinModelName(d.model) } : {}),
+      ...(num(d.inputTokens) !== undefined ? { inputTokens: num(d.inputTokens) } : {}),
+      ...(num(d.outputTokens) !== undefined ? { outputTokens: num(d.outputTokens) } : {}),
+      partial: d.partial === true,
+    }));
+  return {
+    entries,
+    hasNextPage: data.hasNextPage === true,
+    page: Number(data.page) || p,
+    ...(typeof data.since === "string" ? { since: data.since } : {}),
+  };
+}
+
 const RENEW_WITHIN_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
