@@ -17,7 +17,7 @@ export function CreditsPage({ credits, onGoto }: { credits: OwlpinCredits; onGot
     return (
       <div className="flex flex-col items-center gap-3 rounded-lg border border-dashed px-6 py-10 text-center">
         <Coins className="size-6 text-muted-foreground" />
-        <p className="text-sm text-muted-foreground">登录 Owlpin 账号后可查看和兑换积分</p>
+        <p className="text-sm text-muted-foreground">登录云鸮小助账号后可查看和兑换积分</p>
         <Button size="sm" onClick={() => onGoto("model")}>
           去登录
         </Button>

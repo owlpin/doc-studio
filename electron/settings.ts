@@ -127,7 +127,7 @@ export async function models(id: string, fresh = false): Promise<ModelOption[]> 
 export function setActive(id: string, model: string) {
   if (id === "owlpin") {
     const auth = readSubscriptions().owlpin;
-    if (!auth || owlpinExpired(auth)) throw new Error("请先登录 Owlpin 账号");
+    if (!auth || owlpinExpired(auth)) throw new Error("请先登录云鸮小助账号");
     updateSubscriptions((s) => {
       s.active = "owlpin";
       // the free model is stored as "unset"

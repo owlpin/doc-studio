@@ -299,7 +299,7 @@ describe("Owlpin sign-in in the browser", () => {
     const { writeFileSync } = await import("node:fs");
     writeFileSync(process.env.DOC_STUDIO_SUBSCRIPTIONS!, JSON.stringify({ active: "owlpin", owlpin: { token: "x", exp: 1 } }));
     expect(readSubscriptions().owlpin).toBeUndefined();
-    await expect(resolveActive()).rejects.toThrow(/登录 Owlpin 账号/);
+    await expect(resolveActive()).rejects.toThrow(/登录云鸮小助账号/);
   });
 
   it("logs out and clears the source", () => {

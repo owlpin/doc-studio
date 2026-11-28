@@ -132,7 +132,7 @@ function OwlpinCard({
   return (
     <section className={cn("space-y-3 rounded-lg border p-4", active && !o.expired && "border-primary/50 bg-primary/[0.03]")}>
       <div className="flex items-center gap-2">
-        <div className="font-medium">Owlpin 账号</div>
+        <div className="font-medium">云鸮小助账号</div>
         {active && !o.expired && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
         {o.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{o.name || o.email}</span>}
         {o.signedIn && !o.expired && (
@@ -145,7 +145,7 @@ function OwlpinCard({
       {signedOut ? (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            {o.expired ? "登录已过期，请重新登录。" : "在浏览器中登录或注册 Owlpin 账号。"}
+            {o.expired ? "登录已过期，请重新登录。" : "在浏览器中登录或注册云鸮小助账号。"}
           </p>
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">

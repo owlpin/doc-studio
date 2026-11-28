@@ -27,7 +27,7 @@ async function call(path: string, init: { body?: Json; method?: "GET" | "POST"; 
       signal: AbortSignal.timeout(30_000),
     });
   } catch (e) {
-    throw new Error(`无法连接 Owlpin 服务器：${(e as Error).message}`);
+    throw new Error(`无法连接云鸮小助服务器：${(e as Error).message}`);
   }
   const data = (await res.json().catch(() => ({}))) as Json;
   if (!res.ok) throw new OwlpinError(res.status, errorMessage(res.status, data));
@@ -49,7 +49,7 @@ export function errorMessage(status: number, data: Json): string {
   const builtin = (data.errors as { message?: unknown }[] | undefined)?.[0]?.message;
   const message = typeof custom === "string" ? custom : typeof builtin === "string" ? builtin : "";
   if (status === 429) return message || "操作太频繁，请稍后再试";
-  if (status === 401 && !message) return "Owlpin 登录已失效，请重新登录";
+  if (status === 401 && !message) return "云鸮小助账号登录已失效，请重新登录";
   return message || `请求失败（HTTP ${status}）`;
 }
 
@@ -200,7 +200,7 @@ async function exchangeCode(code: string, redirectUri: string, verifier: string)
       signal: AbortSignal.timeout(30_000),
     });
   } catch (e) {
-    throw new Error(`无法连接 Owlpin 服务器：${(e as Error).message}`);
+    throw new Error(`无法连接云鸮小助服务器：${(e as Error).message}`);
   }
   const data = (await res.json().catch(() => ({}))) as Json;
   if (!res.ok) {
@@ -231,8 +231,8 @@ export function logout() {
 /** The signed-in account's token, or why there is none. */
 function currentToken(): string {
   const auth = readSubscriptions().owlpin;
-  if (!auth) throw new Error("请先登录 Owlpin 账号");
-  if (owlpinExpired(auth)) throw new Error("Owlpin 账号登录已过期，请重新登录");
+  if (!auth) throw new Error("请先登录云鸮小助账号");
+  if (owlpinExpired(auth)) throw new Error("云鸮小助账号登录已过期，请重新登录");
   return auth.token;
 }
 
@@ -249,7 +249,7 @@ async function callSignedIn(path: string, init: { body?: Json; method?: "GET" | 
           if (s.active === "owlpin") s.active = undefined;
         }
       });
-      throw new Error("Owlpin 账号登录已失效，请重新登录");
+      throw new Error("云鸮小助账号登录已失效，请重新登录");
     }
     throw e;
   }
