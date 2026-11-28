@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { copyFile, mkdtemp, open, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 /**
  * Legacy Word (.doc, binary) to .docx, using whatever this computer has, best first:
@@ -42,7 +43,8 @@ function libreOffice(): string | undefined {
 
 async function viaLibreOffice(soffice: string, src: string, outPath: string, tmp: string) {
   // A private profile, so a LibreOffice window the user has open doesn't swallow the request.
-  const profile = `file:///${path.join(tmp, "profile").replace(/\\/g, "/").replace(/^\/+/, "")}`;
+  // Percent-encoded, so a temp path with spaces or Chinese (a Windows user name) still works.
+  const profile = pathToFileURL(path.join(tmp, "profile")).href;
   const outDir = path.join(tmp, "out");
   await run(soffice, [`-env:UserInstallation=${profile}`, "--headless", "--convert-to", "docx", "--outdir", outDir, src]);
   const produced = (await readdir(outDir)).find((f) => f.toLowerCase().endsWith(".docx"));

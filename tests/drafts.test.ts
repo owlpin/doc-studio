@@ -47,6 +47,13 @@ describe("shiftFormula", () => {
     expect(shiftFormula("LOG10(A1)", "S", true, "row", 0, 1)).toBe("LOG10(A2)"); // function names untouched
     expect(shiftFormula("SUM(明细!B2:B4)+B2", "明细", false, "row", 2, 1)).toBe("SUM(明细!B2:B5)+B2");
     expect(shiftFormula("'My S'!A3", "My S", false, "row", 0, 1)).toBe("'My S'!A4");
+    // Whole columns and rows.
+    expect(shiftFormula("SUM(C:C)", "S", true, "col", 1, 1)).toBe("SUM(D:D)");
+    expect(shiftFormula("SUM($B:$D)+A1", "S", true, "col", 2, -1)).toBe("SUM($B:$C)+A1");
+    expect(shiftFormula("SUM(C:C)", "S", true, "col", 2, -1)).toBe("SUM(#REF!)");
+    expect(shiftFormula("SUM(明细!2:5)", "明细", false, "row", 0, 2)).toBe("SUM(明细!4:7)");
+    expect(shiftFormula("SUM(C:C)", "S", true, "row", 0, 3)).toBe("SUM(C:C)");
+    expect(shiftFormula('"C:C"&COUNTA(A:A)', "S", true, "col", 0, 1)).toBe('"C:C"&COUNTA(B:B)');
   });
 
   it("translates relative references when a formula cell moves", () => {

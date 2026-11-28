@@ -120,6 +120,15 @@ describe("6. report_generate validates before saving", () => {
     ).rejects.toThrow(/需要是 \.xlsx/);
     expect((await store().list()).length).toBe(before);
   });
+
+  it("refuses to append to a workbook with unsaved changes", async () => {
+    const { drafts } = await import("../agent/lib/excel-context");
+    const docId = await importRows("草稿中.xlsx", { S: [["a"], [1]] });
+    await drafts().addEntry(docId, { author: "user", label: "x", ops: [{ kind: "setCells", sheet: "S", cells: [{ r: 1, c: 0, v: 2 }] }] });
+    const before = (await store().list()).length;
+    await expect(run(report, { title: "R", sections: [{ heading: "h", markdown: "x" }], appendToDocId: docId })).rejects.toThrow(/未保存的修改/);
+    expect((await store().list()).length).toBe(before);
+  });
 });
 
 describe("9. report sheet keeps negative numbers", () => {

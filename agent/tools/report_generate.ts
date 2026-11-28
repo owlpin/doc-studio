@@ -3,7 +3,7 @@ import { writeFile } from "node:fs/promises";
 import { z } from "zod";
 import type { ChartData } from "../lib/chart-spec";
 import { derivedName } from "../lib/document-store";
-import { loadSheet, store, toMarkdownTable } from "../lib/excel-context";
+import { drafts, loadSheet, store, toMarkdownTable } from "../lib/excel-context";
 import { buildChart, chartSpecSchema, chartToTable } from "../lib/formats/excel/chart";
 import type { Cell } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
@@ -75,6 +75,9 @@ export default defineTool({
       appendBase = await s.get(appendToDocId);
       if (appendBase.format !== "excel" || !["xlsx", "xlsm"].includes(appendBase.ext))
         throw new Error(`appendToDocId 需要是 .xlsx 工作簿（「${appendBase.name}」是 .${appendBase.ext}）`);
+      // The copy is made from the saved file: unsaved draft changes would silently be missing.
+      if ((await drafts().drafts.read(appendBase.id))?.entries.length)
+        throw new Error(`「${appendBase.name}」有未保存的修改，请先保存为新版本，再把报告追加进工作簿。`);
       sheetRows = [[title], []];
       if (summary) sheetRows.push([summary], []);
       sections.forEach((sec, i) => {
@@ -118,7 +121,8 @@ export default defineTool({
     let workbookDocId: string | undefined;
     if (appendBase) {
       const base = appendBase;
-      const wb = await s.create({
+      const wb = await s
+        .create({
         name: derivedName(base.name, "含报告"),
         ext: "xlsx",
         parentIds: [base.id],
@@ -140,7 +144,12 @@ export default defineTool({
               },
             },
           ]),
-      });
+        })
+        .catch(async (error: unknown) => {
+          // Don't leave the report behind: a retry would create a second one.
+          await s.remove(report.id).catch(() => {});
+          throw error;
+        });
       workbookDocId = wb.id;
     }
 

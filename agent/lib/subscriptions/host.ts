@@ -51,6 +51,8 @@ function hooksFor(id: SubscriptionId): Promise<PluginHooks> {
             // A plugin saves a renewed sign-in here (its own id is the subscription id).
             async set({ body }) {
               updateSubscriptions((s) => {
+                // Signed out (in Settings) while the renewal was in flight: don't bring it back.
+                if (!s.auth[id]) return;
                 s.auth[id] = { ...(body as AuthRecord), type: "oauth" };
               });
             },

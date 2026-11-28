@@ -2,7 +2,7 @@ import { call } from "eve/events";
 import { defineHook } from "eve/hooks";
 import { store } from "../lib/context";
 
-const WRITING_TOOLS = new Set(["excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup", "excel_pivot", "excel_save_version", "excel_write", "report_generate", "word_edit", "word_format", "word_save_version", "word_create"]);
+const WRITING_TOOLS = new Set(["excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup", "excel_pivot", "excel_save_version", "excel_write", "excel_chart", "report_generate", "word_edit", "word_format", "word_save_version", "word_create"]);
 
 /** Append every document-producing tool call to <workspace>/audit.jsonl. */
 export default defineHook({
@@ -18,7 +18,13 @@ export default defineHook({
           tool: observed.name,
           state: observed.state,
           input: observed.input,
-          producedDocIds: [output.newDocId, output.docId, output.workbookDocId].filter(Boolean),
+          producedDocIds: [
+            output.newDocId,
+            output.docId,
+            output.workbookDocId,
+            // excel_write split into files
+            ...(Array.isArray(output.files) ? output.files.map((f) => (f as { docId?: string })?.docId) : []),
+          ].filter(Boolean),
         });
       } catch (error) {
         // Auditing must never fail the user's turn.

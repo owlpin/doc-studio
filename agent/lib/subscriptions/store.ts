@@ -33,17 +33,19 @@ export type SubscriptionsFile = {
   owlpinModel?: string;
 };
 
-let cache: { file: string; mtimeMs: number; value: SubscriptionsFile } | undefined;
+let cache: { file: string; stamp: string; value: SubscriptionsFile } | undefined;
 
 export function readSubscriptions(file = subscriptionsFile()): SubscriptionsFile {
   try {
-    const { mtimeMs } = statSync(file);
-    if (cache && cache.file === file && cache.mtimeMs === mtimeMs) return cache.value;
+    // Both processes rename a new file into place: inode + size + mtime identify a version.
+    const st = statSync(file);
+    const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+    if (cache && cache.file === file && cache.stamp === stamp) return cache.value;
     const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<SubscriptionsFile>;
     const value: SubscriptionsFile = { active: raw.active, model: raw.model ?? {}, auth: raw.auth ?? {} };
     if (isOwlpinAuth(raw.owlpin)) value.owlpin = raw.owlpin;
     if (typeof raw.owlpinModel === "string" && raw.owlpinModel) value.owlpinModel = raw.owlpinModel;
-    cache = { file, mtimeMs, value };
+    cache = { file, stamp, value };
     return value;
   } catch {
     return { model: {}, auth: {} };
@@ -66,6 +68,7 @@ export function writeSubscriptions(value: SubscriptionsFile, file = subscription
 
 /** Read-modify-write. Both processes write rarely (sign-in, model choice, token renewal). */
 export function updateSubscriptions(fn: (s: SubscriptionsFile) => void, file = subscriptionsFile()) {
+  cache = undefined; // read what is on disk now, not a cached copy
   const s = structuredClone(readSubscriptions(file));
   fn(s);
   writeSubscriptions(s, file);

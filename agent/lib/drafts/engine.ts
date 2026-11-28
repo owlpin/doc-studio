@@ -688,6 +688,42 @@ function rewriteRefs(f: string, fn: (ref: Ref, text: string) => string): string 
   return out;
 }
 
+const WHOLE_RE =
+  /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(?:(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})|(\$?)(\d+):(\$?)(\d+))/y;
+
+type WholeRef = { sheet: string | undefined; axis: "row" | "col"; a: number; b: number; abs: [boolean, boolean] };
+
+/** Rewrite whole-column (A:C) and whole-row (2:5) references; string literals are left alone. */
+function rewriteWholeRefs(f: string, fn: (ref: WholeRef, text: string) => string): string {
+  let out = "";
+  let i = 0;
+  while (i < f.length) {
+    const ch = f[i]!;
+    if (ch === '"') {
+      const end = f.indexOf('"', i + 1);
+      const stop = end < 0 ? f.length : end + 1;
+      out += f.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    const prev = i > 0 ? f[i - 1]! : "";
+    WHOLE_RE.lastIndex = i;
+    const m = /[\w.$:]/.test(prev) ? null : WHOLE_RE.exec(f);
+    if (!m || /[\w(:!]/.test(f[WHOLE_RE.lastIndex] ?? "")) {
+      out += ch;
+      i++;
+      continue;
+    }
+    const [text, prefix, d1, c1, d2, c2, d3, r1, d4, r2] = m;
+    const ref: WholeRef = c1
+      ? { sheet: sheetOf(prefix), axis: "col", a: colIndex(c1), b: colIndex(c2!), abs: [d1 === "$", d2 === "$"] }
+      : { sheet: sheetOf(prefix), axis: "row", a: Number(r1) - 1, b: Number(r2) - 1, abs: [d3 === "$", d4 === "$"] };
+    out += fn(ref, text);
+    i += text.length;
+  }
+  return out;
+}
+
 function formatRef(prefix: string | undefined, ref: Ref): string {
   const pre = prefix ? `${prefix}!` : "";
   const cell = (p: { c: number; r: number }, cd: boolean, rd: boolean) => `${cd ? "$" : ""}${colLetter(p.c)}${rd ? "$" : ""}${p.r + 1}`;
@@ -706,6 +742,16 @@ function prefixOf(text: string): string | undefined {
  */
 export function shiftFormula(f: string, target: string, inTarget: boolean, axis: "row" | "col", at: number, delta: number): string {
   const lower = target.toLowerCase();
+  // Whole columns (C:C) and whole rows (2:5) follow column / row inserts and deletes too.
+  f = rewriteWholeRefs(f, (w, text) => {
+    const applies = w.sheet === undefined ? inTarget : w.sheet.toLowerCase() === lower;
+    if (!applies || w.axis !== axis) return text;
+    const prefix = prefixOf(text);
+    const span = shiftSpan(w.a, w.b, at, delta);
+    if (!span) return `${prefix ? `${prefix}!` : ""}#REF!`;
+    const part = (n: number, abs: boolean) => `${abs ? "$" : ""}${axis === "col" ? colLetter(n) : n + 1}`;
+    return `${prefix ? `${prefix}!` : ""}${part(span[0], w.abs[0])}:${part(span[1], w.abs[1])}`;
+  });
   return rewriteRefs(f, (ref, text) => {
     const applies = ref.sheet === undefined ? inTarget : ref.sheet.toLowerCase() === lower;
     if (!applies) return text;
