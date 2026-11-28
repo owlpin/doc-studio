@@ -17,6 +17,7 @@ const transform = (await import("../agent/tools/excel_transform")).default;
 const write = (await import("../agent/tools/excel_write")).default;
 const chart = (await import("../agent/tools/excel_chart")).default;
 const report = (await import("../agent/tools/report_generate")).default;
+const wordInspect = (await import("../agent/tools/word_inspect")).default;
 
 type AnyTool = { execute: (input: any, ctx: any) => any; toModelOutput?: (out: any, ctx?: any) => any; inputSchema: any };
 const ctx = { abortSignal: new AbortController().signal } as any;
@@ -124,11 +125,45 @@ describe("tools", () => {
       ],
       appendToDocId: docId,
     });
-    expect(out.markdown).toContain("```chart");
+    expect(out.format).toBe("docx");
     expect(out.charts).toHaveLength(1);
     const { out: wb } = await run(inspect, { docId: out.workbookDocId });
     expect(wb.sheetNames).toEqual(["销售", "说明", "报告"]);
     const docs = await new DocumentStore().list();
+    const meta = docs.find((d) => d.id === out.docId)!;
+    expect(meta.format).toBe("word");
+    expect(meta.name).toBe("一月销售报告.docx");
+
+    // The Word report reads back: title, 摘要, the section, the chart caption and its data table.
+    const { model: text } = await run(wordInspect, { docId: out.docId });
+    expect(text.value).toContain("一月销售报告");
+    expect(text.value).toContain("摘要");
+    expect(text.value).toContain("华北贡献最大");
+    expect(text.value).toContain("华北最高。");
+    expect(text.value).toContain("图 1　区域占比");
+    expect(text.value).toContain("| **区域** | **销量（合计）** |");
+    expect(text.value).toContain("| 华北 | 1200 |");
+  });
+
+  it("report_generate format md keeps the Markdown report with chart blocks", async () => {
+    const { out } = await run(report, {
+      title: "Markdown 报告",
+      format: "md",
+      sections: [{ heading: "区域", markdown: "见图。", chart: { docId, type: "bar", title: "区域", x: "区域", y: [{ column: "销量" }] } }],
+    });
+    expect(out.markdown).toContain("```chart");
+    const docs = await new DocumentStore().list();
     expect(docs.find((d) => d.id === out.docId)?.format).toBe("report");
+  });
+
+  it("report_generate turns ordinary Markdown into Word content", async () => {
+    const { out } = await run(report, {
+      title: "格式",
+      sections: [{ heading: "细节", markdown: "### 小标题\n---\n参见 [官网](https://example.com) 和 `代码`。\n```\nraw\n```\n⟦不是占位符⟧" }],
+    });
+    const { model: text } = await run(wordInspect, { docId: out.docId });
+    expect(text.value).toContain("参见 官网（https://example.com） 和 代码。");
+    expect(text.value).toContain("【不是占位符】");
+    expect(text.value).not.toContain("```");
   });
 });

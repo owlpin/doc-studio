@@ -8,6 +8,8 @@ import { buildChart, chartSpecSchema, chartToTable } from "../lib/formats/excel/
 import type { Cell } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { writeAppendingSheets } from "../lib/formats/excel/write";
+import { createDocx } from "../lib/formats/word/create";
+import { toRestrictedMarkdown } from "../lib/formats/word/markdown";
 import { stripMarkdownMarker } from "../lib/markdown-text";
 
 const sectionSchema = z.object({
@@ -22,15 +24,17 @@ const sectionSchema = z.object({
 export default defineTool({
   label: { start: ({ title }) => `生成报告：${title}` },
   description:
-    "把分析结论整理成一份 Markdown 报告文档（可含图表与数据表），保存到工作区供用户预览和另存为。" +
+    "把分析结论整理成一份报告文档（可含图表与数据表），保存到工作区供用户预览和另存为。" +
+    "默认生成 Word 文档（.docx），用户可以直接发送；format 为 md 时生成 Markdown。" +
     "可选 appendToDocId：同时生成一个在原工作簿末尾追加「报告」工作表的新版本。",
   inputSchema: z.object({
     title: z.string(),
     summary: z.string().optional().describe("开头的要点摘要"),
     sections: z.array(sectionSchema).min(1),
     appendToDocId: docIdSchema.optional(),
+    format: z.enum(["docx", "md"]).optional().describe("报告格式：docx（默认，Word 文档）或 md（Markdown）"),
   }),
-  async execute({ title, summary, sections, appendToDocId }) {
+  async execute({ title, summary, sections, appendToDocId, format = "docx" }) {
     const s = store();
     const charts: (ChartData | null)[] = [];
     const parents = new Set<string>();
@@ -86,13 +90,17 @@ export default defineTool({
       });
     }
 
+    const baseName = title.replace(/[\\/:*?"<>|]/g, "_");
     const report = await s.create({
-      name: `${title.replace(/[\\/:*?"<>|]/g, "_")}.md`,
-      ext: "md",
+      name: `${baseName}.${format}`,
+      ext: format,
       parentIds: [...parents],
       tool: "report_generate",
       summary: `报告：${title}`,
-      write: (out) => writeFile(out, markdown, "utf8"),
+      write: async (out) => {
+        if (format === "md") await writeFile(out, markdown, "utf8");
+        else await createDocx({ title, markdown: wordReportMarkdown({ summary, sections, charts }), outPath: out });
+      },
     });
 
     let workbookDocId: string | undefined;
@@ -124,7 +132,7 @@ export default defineTool({
       workbookDocId = wb.id;
     }
 
-    return { docId: report.id, name: report.name, markdown, charts: charts.filter((c): c is ChartData => c !== null), workbookDocId };
+    return { docId: report.id, name: report.name, format, markdown, charts: charts.filter((c): c is ChartData => c !== null), workbookDocId };
   },
   toModelOutput(out) {
     return {
@@ -135,3 +143,33 @@ export default defineTool({
     };
   },
 });
+
+/**
+ * The report body for Word: a 摘要 section, then one Heading 1 per section (headings inside a
+ * section move down a level), each chart as a caption plus its data table, and a generated-by note.
+ * Charts go in as tables for now; the Markdown report renders them as charts.
+ */
+function wordReportMarkdown({
+  summary,
+  sections,
+  charts,
+}: {
+  summary?: string;
+  sections: { heading: string; markdown: string }[];
+  charts: (ChartData | null)[];
+}): string {
+  const md: string[] = [];
+  const points = summary?.split("\n").map((l) => stripMarkdownMarker(l)).filter(Boolean) ?? [];
+  if (points.length) md.push("# 摘要", ...points.map((p) => `- ${p}`));
+  let figure = 0;
+  sections.forEach((sec, i) => {
+    md.push(`# ${sec.heading.trim()}`, toRestrictedMarkdown(sec.markdown.trim(), { headingShift: 1 }));
+    const chart = charts[i];
+    if (chart) {
+      const t = chartToTable(chart);
+      md.push(`**图 ${++figure}　${chart.title || sec.heading.trim()}**`, toMarkdownTable(t.columns, t.rows));
+    }
+  });
+  md.push(`*由 Doc Studio 生成于 ${new Date().toLocaleString("zh-CN")}*`);
+  return md.join("\n");
+}

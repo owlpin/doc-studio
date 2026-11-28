@@ -187,6 +187,8 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
         <div className="space-y-2">
           <DocResult docId={out.docId} name={out.name} extra={`${(out.charts as unknown[]).length} 张图表`} />
           {out.workbookDocId && <DocResult docId={out.workbookDocId} name="含「报告」工作表的工作簿" />}
+          {/* The Word report holds each chart's data as a table; show the charts themselves here. */}
+          {out.format === "docx" && (out.charts as ChartData[]).map((c, i) => <LazyChart key={i} chart={c} />)}
         </div>
       );
     case "word_inspect":

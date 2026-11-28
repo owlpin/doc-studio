@@ -26,6 +26,31 @@ export function markdownToBlocks(markdown: string, prefix: string): Block[] {
   return blocks;
 }
 
+/**
+ * Bring ordinary Markdown (as a model writes it for a report) into the restricted form above:
+ * code fences and horizontal rules dropped, images dropped, links and inline code kept as text,
+ * headings shifted down `headingShift` levels (capped at 6), and `⟦⟧` (reserved for placeholders)
+ * swapped for 【】 so new content never trips the placeholder check.
+ */
+export function toRestrictedMarkdown(markdown: string, { headingShift = 0 } = {}): string {
+  const out: string[] = [];
+  for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    let line = raw;
+    if (/^\s*(```|~~~)/.test(line)) continue;
+    if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) continue;
+    line = line
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+      .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, text: string, url: string) => (text === url ? url : `${text}（${url}）`))
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/⟦/g, "【")
+      .replace(/⟧/g, "】");
+    const h = /^(\s*)(#{1,6})(\s+.*)$/.exec(line);
+    if (h) line = `${"#".repeat(Math.min(6, h[2]!.length + headingShift))}${h[3]}`;
+    out.push(line);
+  }
+  return out.join("\n");
+}
+
 function paragraph(line: string, id: string): Para {
   let text = line;
   let role: Role = "p";
