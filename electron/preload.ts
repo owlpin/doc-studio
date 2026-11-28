@@ -12,6 +12,7 @@ const bridge: DocStudioBridge = {
   compare: (spec, sheet) => ipcRenderer.invoke("docs:compare", spec, sheet),
   compareRows: (side, sheet, from, to) => ipcRenderer.invoke("docs:compareRows", side, sheet, from, to),
   saveAs: (docId, sheet) => ipcRenderer.invoke("docs:saveAs", docId, sheet),
+  printReady: (error) => ipcRenderer.send("print:ready", error ?? null),
   removeDoc: (docId) => ipcRenderer.invoke("docs:remove", docId),
   openExternal: (docId) => ipcRenderer.invoke("docs:openExternal", docId),
   createBlank: (kind, name) => ipcRenderer.invoke("docs:createBlank", kind, name),

@@ -237,7 +237,7 @@ export function App() {
         void bridge
           ?.saveAs(id, sheet)
           .then((p) => p && flash(`已保存到 ${p}`))
-          .catch((e: Error) => flash(e.message)),
+          .catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
       openExternal: (id) =>
         void bridge?.openExternal(id).catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
       docs,

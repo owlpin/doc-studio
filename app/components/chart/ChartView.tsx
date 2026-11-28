@@ -11,7 +11,10 @@ export default function ChartView({ chart, height = 300 }: { chart: ChartData; h
   useEffect(() => {
     if (!el.current) return;
     const inst = echarts.init(el.current, dark ? "dark" : undefined, { renderer: "canvas" });
-    inst.setOption(chartOption(chart));
+    // Print view (PDF export): draw at once and flag it, so the page is printed with charts complete.
+    const printing = document.documentElement.dataset.print === "1";
+    if (printing) inst.on("finished", () => el.current?.setAttribute("data-chart-ready", ""));
+    inst.setOption(printing ? { ...chartOption(chart), animation: false } : chartOption(chart));
     const ro = new ResizeObserver(() => inst.resize());
     ro.observe(el.current);
     return () => {

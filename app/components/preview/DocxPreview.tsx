@@ -34,6 +34,8 @@ export type DocxPreviewProps = {
   header?: ReactNode;
   /** Text the user selected: the blocks it spans and the text itself. */
   onSelect?: (sel: { from: string; to: string; text: string } | null) => void;
+  /** Print layout (PDF export): just the page content, margins come from @page. */
+  print?: boolean;
 };
 
 function blockIdOf(node: Node | null): string | undefined {
@@ -42,7 +44,7 @@ function blockIdOf(node: Node | null): string | undefined {
 }
 
 /** A read-only, Word-like rendering of the block model. */
-export default function DocxPreview({ blocks, images, decorate, header, onSelect }: DocxPreviewProps) {
+export default function DocxPreview({ blocks, images, decorate, header, onSelect, print }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
   const report = () => {
     if (!onSelect) return;
@@ -56,9 +58,12 @@ export default function DocxPreview({ blocks, images, decorate, header, onSelect
     onSelect(ia <= ib ? { from: a, to: b, text } : { from: b, to: a, text });
   };
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto bg-muted/40 px-4 py-6">
+    <div className={print ? undefined : "min-h-0 flex-1 overflow-y-auto bg-muted/40 px-4 py-6"}>
       <article
-        className="mx-auto max-w-[760px] rounded-sm bg-background px-14 py-12 text-[15px] leading-7 text-foreground shadow-sm ring-1 ring-border/60 select-text"
+        className={cn(
+          "text-[15px] leading-7 text-foreground select-text",
+          !print && "mx-auto max-w-[760px] rounded-sm bg-background px-14 py-12 shadow-sm ring-1 ring-border/60",
+        )}
         data-word-doc
         onMouseUp={report}
         onKeyUp={report}

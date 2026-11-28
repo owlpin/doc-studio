@@ -6,6 +6,7 @@ import { APP_NAME, workspaceRoot } from "../agent/lib/paths";
 import { startEve, type EveServer } from "./eve-process";
 import { registerIpc, watchDocs } from "./ipc";
 import { installMenu } from "./menu";
+import { exportPdf } from "./pdf-export";
 
 app.setName(APP_NAME);
 
@@ -154,7 +155,7 @@ async function runSmoke(win: BrowserWindow) {
 app.whenReady().then(async () => {
   // Packaged builds get the icon from electron-builder; in dev, replace Electron's default Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(path.join(projectRoot, "resources", "icon.png"));
-  registerIpc({ store, isDev: Boolean(devUrl) });
+  registerIpc({ store, isDev: Boolean(devUrl), appUrl: devUrl ?? "app://doc-studio/" });
   installMenu({ isDev: Boolean(devUrl) });
   await watchDocs(store);
   if (!devUrl) {
@@ -166,6 +167,17 @@ app.whenReady().then(async () => {
       if (!smoke) dialog.showErrorBox("Doc Studio 无法启动", `后台服务启动失败：${(error as Error).message}`);
       app.exit(1);
     });
+  }
+  // DOC_STUDIO_EXPORT_PDF=<docId>:<out.pdf>: export one document as PDF and exit (checks the print pipeline).
+  const exportSpec = process.env.DOC_STUDIO_EXPORT_PDF;
+  if (exportSpec) {
+    const [docId, ...rest] = exportSpec.split(":");
+    const code = await exportPdf({ appUrl: devUrl ?? "app://doc-studio/", docId: docId!, outPath: rest.join(":") }).then(
+      () => 0,
+      (error: unknown) => (console.error("[doc-studio] PDF export failed:", error), 1),
+    );
+    app.exit(code);
+    return;
   }
   createWindow();
   app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());

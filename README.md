@@ -74,6 +74,8 @@ npm run dist:win:public  # 公开发布用：Windows x64 + 32 位安装包
 调试辅助：
 - `DOC_STUDIO_WORKSPACE=<dir>`：指定工作区目录（默认 `~/Library/Application Support/Doc Studio/workspace`）；`DOC_STUDIO_SUBSCRIPTIONS=<file>`：指定订阅登录文件；`DOC_STUDIO_OWLPIN_API=<url>`：Owlpin 后端地址（默认 `https://payload.owlpin.cn`，本地联调用 `http://localhost:6543`）。
 - `DOC_STUDIO_HASH='#doc=<docId>'`：启动时打开某个文档；配合 `DOC_STUDIO_SMOKE_SHOT=<png>` 在冒烟测试中截图。
+- `DOC_STUDIO_EXPORT_PDF=<docId>:<out.pdf>`：把 Word 文档或报告导出为 PDF 后退出（检查打印视图 `#print=<docId>` 与 `printToPDF`）。
+- `DOC_STUDIO_CHART_IMAGES=0`：Word 报告不插入图表图片（改为数据表）；`DOC_STUDIO_CHART_FONT=<字体文件>`：指定渲染图表图片用的中文字体。
 - `npx esbuild scripts/seed-workspace.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/scripts/seed-workspace.mjs && node dist/scripts/seed-workspace.mjs <dir>/ws`：用真实工具生成示例工作区。
 
 ### 实现备注

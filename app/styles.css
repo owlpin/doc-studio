@@ -102,3 +102,19 @@
   .markdown td { @apply border px-2 py-1; }
   .markdown hr { @apply my-4; }
 }
+
+/* Print view (PDF export): no app chrome, nothing split awkwardly (page size and margins: pdf-export.ts). */
+html[data-print="1"],
+html[data-print="1"] body {
+  background: #fff;
+  height: auto;
+  overflow: visible;
+}
+@layer components {
+  .print-page .markdown { @apply text-[15px] leading-7; }
+  .print-page .markdown h1 { @apply mb-5 text-center text-2xl font-bold; }
+  .print-page .markdown h2 { @apply mt-6 text-xl font-bold; }
+  .print-page .markdown table { @apply table w-full overflow-visible text-sm; }
+  .print-page h1, .print-page h2, .print-page h3, .print-page h4 { break-after: avoid; }
+  .print-page table, .print-page tr, .print-page img, .print-page [data-chart-ready] { break-inside: avoid; }
+}

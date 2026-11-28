@@ -11,8 +11,9 @@ import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
 import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
+import { exportPdf } from "./pdf-export"; // static: preload.cjs is resolved next to main.mjs
 
-export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
+export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Origin the renderer is served from (print views load it too). */ appUrl: string }) {
   const { store } = opts;
   // Parsing, replaying and saving spreadsheets is CPU-heavy: it runs in a worker thread.
   const drafts = new DraftsClient(store.root);
@@ -105,11 +106,12 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
   ipcMain.handle("docs:saveAs", async (e, docId: string, sheet?: string) => {
     const meta = await store.get(docId);
     const win = BrowserWindow.fromWebContents(e.sender)!;
+    const pdf = { name: "PDF", extensions: ["pdf"] };
     const filters =
       meta.format === "report"
-        ? [{ name: "Markdown", extensions: ["md"] }]
+        ? [{ name: "Markdown", extensions: ["md"] }, pdf]
         : meta.format === "word"
-          ? [{ name: "Word 文档", extensions: ["docx"] }]
+          ? [{ name: "Word 文档", extensions: ["docx"] }, pdf]
           : [
             // Keep the document's own format: .xlsm bytes saved as .xlsx won't open in Excel.
             { name: "Excel 工作簿", extensions: [["xls", "xlsm", "csv"].includes(meta.ext) ? meta.ext : "xlsx"] },
@@ -119,7 +121,10 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean }) {
     if (res.canceled || !res.filePath) return null;
     const src = store.filePath(meta);
     const wantCsv = path.extname(res.filePath).toLowerCase() === ".csv" && meta.ext !== "csv";
-    if (wantCsv) {
+    const wantPdf = path.extname(res.filePath).toLowerCase() === ".pdf" && (meta.format === "word" || meta.format === "report");
+    if (wantPdf) {
+      await exportPdf({ appUrl: opts.appUrl, docId, outPath: res.filePath });
+    } else if (wantCsv) {
       await writeFile(res.filePath, await drafts.call("sheetCsv", docId, sheet), "utf8");
     } else {
       await copyFile(src, res.filePath);
