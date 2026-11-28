@@ -10,6 +10,7 @@ import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientAp
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { docIcon } from "../docs/docIcon";
 import { colLetter } from "./rangeLabel";
+import { RecipeMenu } from "./RecipeMenu";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -256,6 +257,15 @@ function PreviewPanelImpl({
               <Columns2 className={cn(split && "text-primary")} />
             </IconButton>
           )}
+          {excel && !versus && (
+            <RecipeMenu
+              docId={doc.id}
+              sheet={excel.sheet}
+              disabled={busy || pending.length > 0}
+              onApplied={() => void load()}
+              flash={flash}
+            />
+          )}
           {(doc.format === "word" || doc.format === "excel") && versions.length > 0 && (
             <CompareMenu
               versions={versions}
@@ -410,7 +420,7 @@ function PreviewPanelImpl({
   );
 }
 
-/** Draft bar "⋯" menu. Its one item, 存为配方, keeps the current steps for reuse (also reachable via the AI). */
+/** Draft bar "⋯" menu. Its one item, 存为配方, keeps the current steps for reuse (applied from the toolbar's 配方 menu or via the AI). */
 function DraftMore({ disabled, onSaveRecipe }: { disabled: boolean; onSaveRecipe: (name: string) => Promise<boolean> }) {
   const [open, setOpen] = useState<null | "menu" | "recipe">(null);
   const [name, setName] = useState("");
@@ -446,7 +456,7 @@ function DraftMore({ disabled, onSaveRecipe }: { disabled: boolean; onSaveRecipe
       {open === "recipe" && (
         <div className="absolute top-8 right-0 z-50 flex w-64 flex-col gap-2 rounded-md border bg-popover p-2.5 text-xs text-popover-foreground shadow-md">
           <div className="font-medium">把这次的处理步骤存成配方</div>
-          <div className="text-muted-foreground">下次拿到同样结构的表，对 AI 说「用这个配方处理」即可一键套用。</div>
+          <div className="text-muted-foreground">下次拿到同样结构的表，在工具栏的「配方」里一键套用，或对 AI 说「用这个配方处理」。</div>
           <input
             autoFocus
             value={name}

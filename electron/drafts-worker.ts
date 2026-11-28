@@ -4,7 +4,7 @@
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { DocumentStore } from "../agent/lib/document-store";
-import { RecipeStore, recipeFromDraft } from "../agent/lib/drafts/recipes";
+import { applyRecipe, RecipeStore, recipeFromDraft } from "../agent/lib/drafts/recipes";
 import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
@@ -40,6 +40,13 @@ const api = {
     const { steps, skipped, source } = await recipeFromDraft(drafts, docId);
     const r = await recipes.save({ name: name.trim(), source, steps });
     return { name: r.name, steps: r.steps.length, skipped };
+  },
+  recipeList: () => recipes.list(),
+  recipeRename: (id: string, name: string) => recipes.rename(id, name),
+  recipeDelete: (id: string) => recipes.remove(id),
+  recipeApply: async (docId: string, id: string, sheet?: string) => {
+    const r = await applyRecipe(drafts, recipes, docId, id, sheet);
+    return { name: r.recipe.name, status: r.entry.status, notes: r.notes };
   },
   wordPreview: (docId: string) => word.preview(docId),
   /** Side-by-side comparison (Word: whole document; Excel: one sheet). */

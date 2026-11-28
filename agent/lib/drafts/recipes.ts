@@ -152,6 +152,19 @@ export class RecipeStore {
   async remove(id: string): Promise<void> {
     await rm(this.file(id), { force: true });
   }
+
+  /** Rename a recipe; names stay unique. */
+  async rename(id: string, name: string): Promise<RecipeInfo> {
+    const next = name.trim().slice(0, 40);
+    if (!next) throw new Error("配方名称不能为空");
+    const r = JSON.parse(await readFile(this.file(id), "utf8")) as Recipe;
+    if ((await this.list()).some((o) => o.id !== id && o.name === next)) throw new Error(`已有名为「${next}」的配方`);
+    const file = this.file(id);
+    const tmp = `${file}.${process.pid}.tmp`;
+    await writeFile(tmp, JSON.stringify({ ...r, name: next }, null, 2));
+    await rename(tmp, file);
+    return (await this.list()).find((o) => o.id === id)!;
+  }
 }
 
 /** Header name of column `col` in a sheet (for portable steps). */
@@ -272,4 +285,13 @@ export function recipeOps(recipe: Recipe, state: DraftState, sheet?: string): { 
     ops.push(op);
   }
   return { ops, notes };
+}
+
+/** Apply a saved recipe to a document's draft (the AI tool and the recipe menu both use this). */
+export async function applyRecipe(service: DraftService, store: RecipeStore, docId: string, recipe: string, sheet?: string) {
+  const r = await store.get(recipe);
+  const m = await service.load(docId);
+  const { ops, notes } = recipeOps(r, m.current, sheet);
+  const result = await service.addEntry(docId, { author: "agent", label: `套用配方「${r.name}」`, ops });
+  return { recipe: r, name: m.meta.name, notes, ...result };
 }

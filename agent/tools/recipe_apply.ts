@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { drafts, recipes } from "../lib/excel-context";
 import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
-import { recipeOps } from "../lib/drafts/recipes";
+import { applyRecipe } from "../lib/drafts/recipes";
 import { docIdSchema } from "../lib/formats/excel/schemas";
 
 export default defineTool({
@@ -16,13 +16,10 @@ export default defineTool({
     sheet: z.string().optional(),
   }),
   async execute({ docId, recipe, sheet }) {
-    const r = await recipes().get(recipe);
-    const m = await drafts().load(docId);
-    const { ops, notes } = recipeOps(r, m.current, sheet);
-    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label: `套用配方「${r.name}」`, ops });
+    const { recipe: r, name, entry, logs, diffs, notes } = await applyRecipe(drafts(), recipes(), docId, recipe, sheet);
     return {
       docId,
-      name: m.meta.name,
+      name,
       recipe: r.name,
       entryId: entry.id,
       status: entry.status,

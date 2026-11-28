@@ -179,10 +179,15 @@ export type DocStudioBridge = {
   clientApp(docId: string): Promise<{ name: string | null; icon: string | null } | null>;
   onExternalImported(cb: (info: ExternalImport) => void): () => void;
   onExternalError(cb: (message: string) => void): () => void;
-  /** Reusable step lists captured from drafts (applied and managed through the AI). */
+  /** Reusable step lists captured from drafts (applied from the recipe menu or through the AI). */
   recipes: {
     /** Capture the document's accepted draft steps under `name` (same name replaces). */
     save(docId: string, name: string): Promise<{ name: string; steps: number; skipped: number }>;
+    list(): Promise<RecipeInfo[]>;
+    rename(id: string, name: string): Promise<RecipeInfo>;
+    remove(id: string): Promise<void>;
+    /** Apply to the document's draft (big changes wait for review); `notes` are steps that didn't fit. */
+    apply(docId: string, id: string, sheet?: string): Promise<{ name: string; status: "applied" | "pending"; notes: string[] }>;
   };
   drafts: {
     undo(docId: string): Promise<void>;
