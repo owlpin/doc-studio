@@ -60,6 +60,7 @@ export default function CompareView({
     [setView],
   );
 
+  useEffect(() => bridge?.onMenuCommand((cmd) => cmd === "toggleMaximize" && setMaximized((m) => !m)), []);
   useEffect(() => {
     if (!maximized) return;
     const onKey = (e: KeyboardEvent) => {

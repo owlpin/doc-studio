@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
+import { isMac, MOD } from "@/lib/keys";
 import { cn } from "@/lib/utils";
 import { DropdownMenu } from "radix-ui";
 import type { Activity } from "@/lib/background-sessions";
@@ -11,7 +12,7 @@ import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { docIcon } from "./docIcon";
 import type { BlankKind } from "./NewDocDialog";
 
-const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
+const NEW_DOC_KEY = isMac ? "⇧⌘N" : "Ctrl+Shift+N";
 
 /** Root ids whose derived versions the user folded away (survives restarts). */
 const COLLAPSED_KEY = "doc-studio.collapsedGroups";
@@ -64,6 +65,19 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
     return roots.map((root) => ({ root, children: docs.filter((d) => d.rootId === root.id && d.id !== root.id) })).reverse(); // newest imports first
   }, [docs]);
 
+  // Menu ⌘O / ⇧⌘N. "New" opens the format menu below rather than guessing a format.
+  const [newOpen, setNewOpen] = useState(false);
+  const importRef = useRef(onImport);
+  importRef.current = onImport;
+  useEffect(
+    () =>
+      bridge?.onMenuCommand((cmd) => {
+        if (cmd === "import") importRef.current();
+        else if (cmd === "newDoc") setNewOpen(true);
+      }),
+    [],
+  );
+
   const [collapsed, setCollapsed] = useState(readCollapsed);
   const setGroupOpen = (rootId: string, open: boolean) =>
     setCollapsed((prev) => {
@@ -101,9 +115,9 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                 <FileInput />
               </Button>
             </TooltipTrigger>
-            <TooltipContent>导入文件（也可拖入窗口）</TooltipContent>
+            <TooltipContent>导入文件（{MOD}O，也可拖入窗口）</TooltipContent>
           </Tooltip>
-          <DropdownMenu.Root>
+          <DropdownMenu.Root open={newOpen} onOpenChange={setNewOpen}>
             <Tooltip>
               <TooltipTrigger asChild>
                 <DropdownMenu.Trigger asChild>
@@ -112,7 +126,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                   </Button>
                 </DropdownMenu.Trigger>
               </TooltipTrigger>
-              <TooltipContent>新建文档</TooltipContent>
+              <TooltipContent>新建文档（{NEW_DOC_KEY}）</TooltipContent>
             </Tooltip>
             <DropdownMenu.Portal>
               <DropdownMenu.Content

@@ -4,7 +4,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { bridge, type DocMeta, type DocPreview } from "@/lib/bridge";
+import { bridge, type DocMeta, type DocPreview, type MenuCommand } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
 import { BLANK_PROMPTS } from "@/lib/blank";
@@ -42,6 +42,7 @@ export type WordSelection = { from: string; to: string; text: string };
 export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection } | { docId: string; word: WordSelection };
 
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
+const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -218,18 +219,34 @@ function PreviewPanelImpl({
 
   // Shortcuts: the menu's ⌘S / ⇧⌘S, and ⌘↩ / ⌘⌫ to accept / reject the AI's proposal. The handlers
   // read the latest render through a ref so the listeners subscribe once.
-  const shortcuts = useRef({ save: () => {}, saveAs: () => {}, reviewing: false, accept: () => {}, reject: () => {} });
+  const shortcuts = useRef<{ menu: (cmd: MenuCommand) => void; reviewing: boolean; accept: () => void; reject: () => void }>({
+    menu: () => {},
+    reviewing: false,
+    accept: () => {},
+    reject: () => {},
+  });
   shortcuts.current = {
-    save: () => {
-      if (!doc || busy) return;
-      if (mode === "draft") void commit();
-      else if (mode === "review") flash("先接受或拒绝 AI 提议的修改");
-      else flash("没有未保存的修改");
-    },
-    saveAs: () => {
+    menu: (cmd) => {
       if (!doc) return;
-      if (mode === "clean") onSave(doc.id, excel?.sheet);
-      else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "有未保存的修改：先保存为新版本再导出");
+      if (cmd === "save") {
+        if (busy) return;
+        if (mode === "draft") void commit();
+        else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "没有未保存的修改");
+      } else if (cmd === "saveAs") {
+        if (mode === "clean") onSave(doc.id, excel?.sheet);
+        else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "有未保存的修改：先保存为新版本再导出");
+      } else if (cmd === "discard") {
+        if (busy) return;
+        if (mode === "draft") discard();
+        else flash(mode === "review" ? "AI 提议的修改请用「拒绝」" : "没有未保存的修改");
+      } else if (cmd === "openExternal") {
+        onOpenExternal(doc.id);
+      } else if (cmd === "toggleSplit") {
+        // A version comparison is always side by side.
+        if (versus) return;
+        if (drafted && mode !== "clean") setSplit(!split);
+        else flash("没有修改可以对比");
+      }
     },
     reviewing: mode === "review",
     accept: () => !busy && accept(),
@@ -237,10 +254,7 @@ function PreviewPanelImpl({
   };
   useEffect(
     () =>
-      bridge?.onMenuCommand((cmd) => {
-        if (cmd === "save") shortcuts.current.save();
-        else if (cmd === "saveAs") shortcuts.current.saveAs();
-      }),
+      bridge?.onMenuCommand((cmd) => shortcuts.current.menu(cmd)),
     [],
   );
   useEffect(() => {
@@ -300,7 +314,7 @@ function PreviewPanelImpl({
             </>
           )}
           {drafted && mode !== "clean" && !versus && (
-            <IconButton label={split ? "切换为内联视图" : "左右并排对比修改"} onClick={() => setSplit(!split)}>
+            <IconButton label={`${split ? "切换为内联视图" : "左右并排对比修改"}（${MOD}\\）`} onClick={() => setSplit(!split)}>
               <Columns2 className={cn(split && "text-primary")} />
             </IconButton>
           )}
@@ -314,7 +328,7 @@ function PreviewPanelImpl({
             />
           )}
           <IconButton
-            label={`${clientAppLabel(clientApp)}${unsaved ? "（含未保存的 AI 修改）" : ""} · 在其中保存后自动导入为新版本`}
+            label={`${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）${unsaved ? "，含未保存的 AI 修改" : ""} · 在其中保存后自动导入为新版本`}
             onClick={() => onOpenExternal(doc.id)}
           >
             <ClientAppIcon app={clientApp} />

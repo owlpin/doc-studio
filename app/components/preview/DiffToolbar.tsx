@@ -1,10 +1,10 @@
 import { ChevronDown, ChevronUp, Maximize2, Minimize2, Rows3, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { bridge } from "@/lib/bridge";
+import { isMac } from "@/lib/keys";
 
-const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
 const ALT = isMac ? "⌥" : "Alt+";
+const MAX_KEY = isMac ? "⇧⌘F" : "Ctrl+Shift+F";
 
 /** Bar above a side-by-side comparison: what changed, change navigation, back to inline / close. */
 export function DiffToolbar({
@@ -56,7 +56,7 @@ export function DiffToolbar({
         </Button>
       </Tip>
       {onToggleMax && (
-        <Tip label={maximized ? "还原（Esc）" : "放大对比，占满窗口"}>
+        <Tip label={maximized ? `还原（Esc 或 ${MAX_KEY}）` : `放大对比，占满窗口（${MAX_KEY}）`}>
           <Button variant="ghost" size="icon-xs" onClick={onToggleMax} aria-label={maximized ? "还原" : "放大对比"}>
             {maximized ? <Minimize2 /> : <Maximize2 />}
           </Button>

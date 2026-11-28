@@ -23,9 +23,15 @@ export function installMenu({ isDev }: { isDev: boolean }) {
   const isMac = process.platform === "darwin";
   const settingsItem: MenuItemConstructorOptions = { id: "settings", label: "设置…", accelerator: "CmdOrCtrl+,", click: openSettings };
   // The renderer decides what each does for the document shown (and says so when it can't).
-  const saveItems: MenuItemConstructorOptions[] = [
+  const fileItems: MenuItemConstructorOptions[] = [
+    { label: "新建文档…", accelerator: "Shift+CmdOrCtrl+N", click: () => sendCommand("newDoc") },
+    { label: "导入文件…", accelerator: "CmdOrCtrl+O", click: () => sendCommand("import") },
+    { type: "separator" },
     { label: "保存为新版本", accelerator: "CmdOrCtrl+S", click: () => sendCommand("save") },
     { label: "另存为…", accelerator: "Shift+CmdOrCtrl+S", click: () => sendCommand("saveAs") },
+    { label: "放弃未保存的修改…", click: () => sendCommand("discard") },
+    { type: "separator" },
+    { label: "在外部程序中打开", accelerator: "Shift+CmdOrCtrl+O", click: () => sendCommand("openExternal") },
   ];
 
   const template: MenuItemConstructorOptions[] = [
@@ -47,12 +53,12 @@ export function installMenu({ isDev }: { isDev: boolean }) {
               { role: "quit", label: `退出 ${app.name}` },
             ],
           } satisfies MenuItemConstructorOptions,
-          { label: "文件", submenu: saveItems } satisfies MenuItemConstructorOptions,
+          { label: "文件", submenu: fileItems } satisfies MenuItemConstructorOptions,
         ]
       : [
           {
             label: "文件",
-            submenu: [...saveItems, { type: "separator" }, settingsItem, { type: "separator" }, { role: "quit", label: "退出" }],
+            submenu: [...fileItems, { type: "separator" }, settingsItem, { type: "separator" }, { role: "quit", label: "退出" }],
           } satisfies MenuItemConstructorOptions,
         ]),
     {
@@ -75,6 +81,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
       submenu: [
         { label: "新会话", accelerator: "CmdOrCtrl+N", click: () => sendCommand("newSession") },
         { label: "输入消息", accelerator: "CmdOrCtrl+L", click: () => sendCommand("focusChat") },
+        { label: "历史对话…", accelerator: "Shift+CmdOrCtrl+H", click: () => sendCommand("history") },
       ],
     },
     {
@@ -83,6 +90,9 @@ export function installMenu({ isDev }: { isDev: boolean }) {
         ...(isDev
           ? ([{ role: "reload", label: "重新加载" }, { role: "toggleDevTools", label: "开发者工具" }, { type: "separator" }] as MenuItemConstructorOptions[])
           : []),
+        { label: "切换内联 / 并排对比", accelerator: "CmdOrCtrl+\\", click: () => sendCommand("toggleSplit") },
+        { label: "放大 / 还原对比视图", accelerator: "Shift+CmdOrCtrl+F", click: () => sendCommand("toggleMaximize") },
+        { type: "separator" },
         { role: "resetZoom", label: "实际大小" },
         { role: "zoomIn", label: "放大" },
         { role: "zoomOut", label: "缩小" },

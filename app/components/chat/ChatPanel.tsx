@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { MOD } from "@/lib/keys";
+import { isMac, MOD } from "@/lib/keys";
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
@@ -20,7 +20,6 @@ import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntr
 import { pendingIndicator } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
 
-const isMac = bridge ? bridge.platform === "darwin" : /mac/i.test(navigator.platform);
 
 const STATUS_LABEL = {
   idle: "空闲",
@@ -71,6 +70,8 @@ export type ChatSelection = {
   title?: string;
   word: boolean;
 };
+
+const HISTORY_KEY = isMac ? "⇧⌘H" : "Ctrl+Shift+H";
 
 export type ChatPanelHandle = {
   /** Put the caret in the chat box (optionally with `text`). */
@@ -735,8 +736,17 @@ function HistoryMenu({
   onDelete: (sessionId: string) => void;
 }) {
   const [list, setList] = useState<SessionEntry[]>([]);
+  const [open, setOpen] = useState(false);
+  const toggle = (next: boolean) => {
+    if (next) setList(listGroupSessions(groupKey).list);
+    setOpen(next);
+  };
+  // Menu ⇧⌘H; the latest groupKey through a ref, so the listener subscribes once.
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
+  useEffect(() => bridge?.onMenuCommand((cmd) => cmd === "history" && toggleRef.current(true)), []);
   return (
-    <DropdownMenu.Root onOpenChange={(open) => open && setList(listGroupSessions(groupKey).list)}>
+    <DropdownMenu.Root open={open} onOpenChange={toggle}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenu.Trigger asChild>
@@ -745,7 +755,7 @@ function HistoryMenu({
             </Button>
           </DropdownMenu.Trigger>
         </TooltipTrigger>
-        <TooltipContent>历史对话</TooltipContent>
+        <TooltipContent>历史对话（{HISTORY_KEY}）</TooltipContent>
       </Tooltip>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
