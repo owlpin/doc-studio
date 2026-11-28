@@ -1,7 +1,7 @@
 import type { ChartData, ChartType } from "../../chart-spec";
 import { colLetter } from "./a1";
 import type { Cell } from "./read";
-import { parseXml, serialize, xmldom } from "../word/xml";
+import { NS as PKG_NS, openXlsx, REL, relsPathOf } from "./package";
 
 /**
  * Native Excel charts. ExcelJS can't create charts, so this adds the DrawingML parts to an
@@ -32,26 +32,15 @@ export type NativeChart = {
 };
 
 const NS = {
-  main: "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
-  r: "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
-  pkg: "http://schemas.openxmlformats.org/package/2006/relationships",
+  ...PKG_NS,
   c: "http://schemas.openxmlformats.org/drawingml/2006/chart",
   a: "http://schemas.openxmlformats.org/drawingml/2006/main",
   xdr: "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing",
 };
-const REL = {
-  drawing: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing",
-  chart: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart",
-};
-const CT = {
+export const CT = {
   chart: "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
   drawing: "application/vnd.openxmlformats-officedocument.drawing+xml",
 };
-
-/** Worksheet children that must come after <drawing> (ECMA-376 CT_Worksheet order). */
-const AFTER_DRAWING = new Set([
-  "legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects", "controls", "webPublishItems", "tableParts", "extLst",
-]);
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -194,107 +183,44 @@ const relsXml = (rels: { id: string; type: string; target: string }[]) =>
   rels.map((r) => `<Relationship Id="${r.id}" Type="${r.type}" Target="${r.target}"/>`).join("") +
   `</Relationships>`;
 
-const relsPathOf = (part: string) => `${part.replace(/[^/]+$/, "")}_rels/${part.split("/").pop()}.rels`;
-
 /** Add the charts to an .xlsx. Charts on the same sheet share one drawing. */
 export async function addNativeCharts(xlsx: Buffer, charts: NativeChart[]): Promise<Buffer> {
   if (!charts.length) return xlsx;
-  const JSZip = (await import("jszip")).default;
-  const x = await xmldom();
-  const parse = (s: string) => parseXml(x, s);
-  const ser = (d: Node) => serialize(x, d);
-  const zip = await JSZip.loadAsync(xlsx);
-  const read = async (p: string) => {
-    const f = zip.file(p);
-    if (!f) throw new Error(`工作簿缺少 ${p}`);
-    return f.async("string");
-  };
-
-  // Sheet name -> worksheet part.
-  const wb = parse(await read("xl/workbook.xml"));
-  const wbRels = parse(await read("xl/_rels/workbook.xml.rels"));
-  const targets = new Map<string, string>();
-  for (const r of Array.from(wbRels.getElementsByTagName("Relationship") as unknown as ArrayLike<Element>)) {
-    const t = r.getAttribute("Target") ?? "";
-    targets.set(r.getAttribute("Id") ?? "", t.startsWith("/") ? t.slice(1) : `xl/${t}`);
-  }
-  const sheetPart = new Map<string, string>();
-  for (const s of Array.from(wb.getElementsByTagNameNS(NS.main, "sheet") as unknown as ArrayLike<Element>)) {
-    const part = targets.get(s.getAttributeNS(NS.r, "id") ?? "");
-    if (part) sheetPart.set(s.getAttribute("name") ?? "", part);
-  }
-
-  const used = (prefix: string) => {
-    let n = 1;
-    while (zip.file(`${prefix}${n}.xml`)) n++;
-    return n;
-  };
-  let chartNo = used("xl/charts/chart");
-  let drawingNo = used("xl/drawings/drawing");
-  const overrides: { part: string; type: string }[] = [];
+  const pkg = await openXlsx(xlsx);
+  const sheets = await pkg.sheets();
+  const parts: { part: string; type: string }[] = [];
+  const taken = new Set<string>();
 
   const bySheet = new Map<string, NativeChart[]>();
   for (const ch of charts) bySheet.set(ch.sheet, [...(bySheet.get(ch.sheet) ?? []), ch]);
 
   for (const [sheet, list] of bySheet) {
-    const part = sheetPart.get(sheet);
-    if (!part) throw new Error(`工作表「${sheet}」不存在`);
-    const ws = parse(await read(part));
-    const root = ws.documentElement;
-    if (root.getElementsByTagNameNS(NS.main, "drawing").length) throw new Error(`工作表「${sheet}」已有绘图对象，不能再插入图表`);
+    const s = sheets.get(sheet);
+    if (!s || s.chartsheet) throw new Error(`工作表「${sheet}」不存在`);
+    if (await pkg.drawingOf(s.part)) throw new Error(`工作表「${sheet}」已有绘图对象，不能再插入图表`);
 
-    const drawingPart = `xl/drawings/drawing${drawingNo++}.xml`;
+    const drawingPart = pkg.freeName("xl/drawings/drawing", ".xml", taken);
+    taken.add(drawingPart);
     const anchors: string[] = [];
     const drawingRels: { id: string; type: string; target: string }[] = [];
     list.forEach((ch, i) => {
-      const chartPart = `xl/charts/chart${chartNo++}.xml`;
-      zip.file(chartPart, chartXml(ch));
-      overrides.push({ part: chartPart, type: CT.chart });
+      const chartPart = pkg.freeName("xl/charts/chart", ".xml", taken);
+      taken.add(chartPart);
+      pkg.zip.file(chartPart, chartXml(ch));
+      parts.push({ part: chartPart, type: CT.chart });
       const rid = `rId${i + 1}`;
       drawingRels.push({ id: rid, type: REL.chart, target: `../charts/${chartPart.split("/").pop()}` });
       anchors.push(anchorXml(ch, i + 1, rid));
     });
-    zip.file(
+    pkg.zip.file(
       drawingPart,
       `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<xdr:wsDr xmlns:xdr="${NS.xdr}" xmlns:a="${NS.a}" xmlns:r="${NS.r}">${anchors.join("")}</xdr:wsDr>`,
     );
-    zip.file(relsPathOf(drawingPart), relsXml(drawingRels));
-    overrides.push({ part: drawingPart, type: CT.drawing });
-
-    // Sheet -> drawing relationship.
-    const sheetRelsPath = relsPathOf(part);
-    const sheetRels = parse((await zip.file(sheetRelsPath)?.async("string")) ?? `<Relationships xmlns="${NS.pkg}"/>`);
-    const ids = new Set(Array.from(sheetRels.getElementsByTagName("Relationship") as unknown as ArrayLike<Element>).map((r) => r.getAttribute("Id")));
-    let k = ids.size + 1;
-    while (ids.has(`rId${k}`)) k++;
-    const rel = sheetRels.createElementNS(NS.pkg, "Relationship");
-    rel.setAttribute("Id", `rId${k}`);
-    rel.setAttribute("Type", REL.drawing);
-    rel.setAttribute("Target", `../drawings/${drawingPart.split("/").pop()}`);
-    sheetRels.documentElement.appendChild(rel);
-    zip.file(sheetRelsPath, ser(sheetRels));
-
-    // <drawing r:id> in schema order.
-    if (!root.getAttribute("xmlns:r")) root.setAttribute("xmlns:r", NS.r);
-    const drawing = ws.createElementNS(NS.main, "drawing");
-    drawing.setAttributeNS(NS.r, "r:id", `rId${k}`);
-    let before: Node | null = null;
-    for (let n = root.firstChild; n; n = n.nextSibling)
-      if (n.nodeType === 1 && AFTER_DRAWING.has((n as Element).localName)) {
-        before = n;
-        break;
-      }
-    root.insertBefore(drawing, before);
-    zip.file(part, ser(ws));
+    pkg.zip.file(relsPathOf(drawingPart), relsXml(drawingRels));
+    parts.push({ part: drawingPart, type: CT.drawing });
+    await pkg.attachDrawing(s.part, drawingPart);
   }
 
-  const ct = parse(await read("[Content_Types].xml"));
-  for (const o of overrides) {
-    const el = ct.createElementNS(ct.documentElement.namespaceURI, "Override");
-    el.setAttribute("PartName", `/${o.part}`);
-    el.setAttribute("ContentType", o.type);
-    ct.documentElement.appendChild(el);
-  }
-  zip.file("[Content_Types].xml", ser(ct));
-  return zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
+  await pkg.addContentTypes(parts);
+  return pkg.save();
 }

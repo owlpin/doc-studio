@@ -1,3 +1,4 @@
+import { carryOverCharts, type SheetFate } from "../formats/excel/carry-charts";
 import { isExcelError } from "../formats/excel/expr";
 import type { Cell } from "../formats/excel/read";
 import { gridToCsv, safeSheetName, toDate } from "../formats/excel/write";
@@ -80,6 +81,7 @@ export async function writeDraft(opts: {
   const source = new Map((patching ? wb.worksheets : []).map((ws) => [ws.name, ws]));
   const used = new Set<Worksheet>();
   const placed: { ws: Worksheet; name: string }[] = [];
+  const fates: SheetFate[] = [];
   let tmp = 0;
   for (const fs of final.sheets) {
     const origin = fs.sheetOrigin ? source.get(fs.sheetOrigin) : undefined;
@@ -107,6 +109,7 @@ export async function writeDraft(opts: {
       fs.colCount === bs.colCount &&
       fs.rowOrigin.every((o, i) => o === i) &&
       fs.colOrigin.every((o, i) => o === i);
+    if (ws === origin) fates.push({ from: fs.sheetOrigin!, to: safeSheetName(fs.name), restructured: !identity });
     if (identity) patchCells(ws, bs, fs, writeValue);
     else warnings.push(...rebuildSheet(ws, bs, fs, writeValue));
     applyStyles(ws, fs);
@@ -121,6 +124,14 @@ export async function writeDraft(opts: {
   });
   if (wroteFormula) wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
   await wb.xlsx.writeFile(outPath);
+  if (patching) {
+    // ExcelJS drops charts: carry them over from the base file.
+    const { readFile, writeFile } = await import("node:fs/promises");
+    const written = await readFile(outPath);
+    const carried = await carryOverCharts({ base: await readFile(opts.basePath), out: written, sheets: fates });
+    if (carried.out !== written) await writeFile(outPath, carried.out);
+    warnings.push(...carried.warnings);
+  }
   return warnings;
 }
 

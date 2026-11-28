@@ -854,3 +854,96 @@ describe("draft service + writer", () => {
     await service.discard(feb);
   });
 });
+
+const { addNativeCharts, rangeRef } = await import("../agent/lib/formats/excel/native-chart");
+const { renameInFormulas } = await import("../agent/lib/formats/excel/carry-charts");
+const JSZip = (await import("jszip")).default;
+
+describe("charts survive saving a draft", () => {
+  /** The sales workbook with a bar chart on 销售 and a pie chart on 说明, both plotting 销售!B3:D7. */
+  async function importWithCharts(name: string) {
+    const src = path.join(dir, name);
+    await makeSalesXlsx(src);
+    const cats = { ref: rangeRef("销售", 1, 3, 7), values: ["华东", "华南", "华南", "华北", "华东"] };
+    const series = [{ name: "销量", nameRef: rangeRef("销售", 3, 2), ref: rangeRef("销售", 3, 3, 7), values: [10, 5, 5, null, null] }];
+    const buf = await addNativeCharts(await readFile(src), [
+      { sheet: "销售", type: "bar", title: "销量", categories: cats, series, at: { col: 7, row: 1 } },
+      { sheet: "说明", type: "pie", title: "占比", categories: cats, series, at: { col: 2, row: 1 } },
+    ]);
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(src, buf);
+    return (await new DocumentStore().importFile(src)).id;
+  }
+
+  async function savedZip(docId: string) {
+    const s = new DocumentStore();
+    return JSZip.loadAsync(await readFile(s.filePath(await s.get(docId))));
+  }
+
+  async function chartsBySheet(zip: import("jszip")) {
+    const out: Record<string, string[]> = {};
+    const wb = await zip.file("xl/workbook.xml")!.async("string");
+    const rels = await zip.file("xl/_rels/workbook.xml.rels")!.async("string");
+    for (const [, name, rid] of wb.matchAll(/<sheet [^>]*name="([^"]+)"[^>]*r:id="([^"]+)"/g)) {
+      const target = new RegExp(`Id="${rid}"[^>]*Target="([^"]+)"`).exec(rels)?.[1] ?? new RegExp(`Target="([^"]+)"[^>]*Id="${rid}"`).exec(rels)![1];
+      const part = `xl/${target!.replace(/^\/?xl\//, "")}`;
+      const sheetRels = await zip.file(part.replace(/([^/]+)$/, "_rels/$1.rels"))?.async("string");
+      const drawing = sheetRels && /Target="\.\.\/drawings\/([^"]+)"/.exec(sheetRels)?.[1];
+      if (!drawing) continue;
+      expect(await zip.file(part)!.async("string")).toMatch(/<drawing r:id=/);
+      const dRels = await zip.file(`xl/drawings/_rels/${drawing}.rels`)!.async("string");
+      out[name!] = await Promise.all([...dRels.matchAll(/Target="\.\.\/charts\/([^"]+)"/g)].map(([, c]) => zip.file(`xl/charts/${c}`)!.async("string")));
+    }
+    return out;
+  }
+
+  it("a plain edit keeps every chart", async () => {
+    const docId = await importWithCharts("图表1.xlsx");
+    await run(edit, { docId, sheet: "销售", actions: [{ type: "set", range: "E3", values: 25 }] });
+    const { meta, warnings } = await drafts().commit(docId);
+    expect(warnings).toEqual([]);
+    const zip = await savedZip(meta.id);
+    const charts = await chartsBySheet(zip);
+    expect(Object.keys(charts).sort()).toEqual(["说明", "销售"]);
+    expect(charts["销售"]![0]).toContain("<c:barChart>");
+    expect(charts["说明"]![0]).toContain("<c:doughnutChart>");
+    const types = await zip.file("[Content_Types].xml")!.async("string");
+    expect(types.match(/drawingml\.chart\+xml/g)).toHaveLength(2);
+    expect((await openSaved(meta.id)).getWorksheet("销售")!.getCell("E3").value).toBe(25);
+  });
+
+  it("renaming a sheet renames it in chart formulas; moved rows ask for a check", async () => {
+    const docId = await importWithCharts("图表2.xlsx");
+    await run(sheetsTool, { docId, actions: [{ type: "rename", sheet: "销售", name: "销售明细" }] });
+    await drafts().accept(docId).catch(() => {});
+    let r = await drafts().commit(docId);
+    let charts = await chartsBySheet(await savedZip(r.meta.id));
+    expect(charts["销售明细"]![0]).toContain("<c:f>'销售明细'!$B$3:$B$7</c:f>");
+    expect(charts["说明"]![0]).toContain("<c:f>'销售明细'!$D$3:$D$7</c:f>");
+    expect(r.warnings).toEqual([]);
+
+    await run(edit, { docId: r.meta.id, sheet: "销售明细", actions: [{ type: "insertRows", before: 3, count: 1 }] });
+    await drafts().accept(r.meta.id).catch(() => {});
+    r = await drafts().commit(r.meta.id);
+    charts = await chartsBySheet(await savedZip(r.meta.id));
+    expect(Object.keys(charts).sort()).toEqual(["说明", "销售明细"]);
+    expect(r.warnings.join("\n")).toMatch(/「销售明细」的行列有变化，请在 Excel 中核对图表的数据范围/);
+  });
+
+  it("deleting the data sheet warns about the charts that pointed at it", async () => {
+    const docId = await importWithCharts("图表3.xlsx");
+    await run(sheetsTool, { docId, actions: [{ type: "delete", sheet: "销售" }] });
+    await drafts().accept(docId).catch(() => {});
+    const { meta, warnings } = await drafts().commit(docId);
+    const charts = await chartsBySheet(await savedZip(meta.id));
+    expect(Object.keys(charts)).toEqual(["说明"]);
+    expect(warnings.join("\n")).toMatch(/引用了已删除的工作表「销售」/);
+  });
+
+  it("renameInFormulas handles quoted and bare names", () => {
+    const xml = "<c:f>'A b'!$A$1:$A$3</c:f><c:f>Sheet1!$B$1</c:f><c:f>(Sheet1!$A$1,Sheet10!$A$1)</c:f>";
+    expect(renameInFormulas(xml, new Map([["A b", "C's"], ["Sheet1", "数据"]]))).toBe(
+      "<c:f>'C''s'!$A$1:$A$3</c:f><c:f>'数据'!$B$1</c:f><c:f>('数据'!$A$1,Sheet10!$A$1)</c:f>",
+    );
+  });
+});
