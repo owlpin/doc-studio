@@ -1,37 +1,16 @@
-import { OWLPIN_CLIENT, OWLPIN_OAUTH_CLIENT_ID, owlpinApiBase, owlpinExpired } from "../agent/lib/owlpin";
+import { OWLPIN_OAUTH_CLIENT_ID, OWLPIN_SCOPE, owlpinApiBase } from "../agent/lib/owlpin";
 import { readSubscriptions, updateSubscriptions, type OwlpinAuth } from "../agent/lib/subscriptions/store";
 
 /**
- * Owlpin account sign-in, from the main process: in the browser, on cn-owlpin-payload's
- * /oauth/doc-studio page (see startBrowserLogin). The JWT goes into the subscriptions file,
- * where the agent picks it up on its next model call.
+ * Owlpin account sign-in, from the main process, against Owlpin Gateway (cn-owlpin-gateway): OAuth 2.1 in the
+ * browser (see startBrowserLogin) for an access token (about an hour) and a refresh token. Both go into the
+ * subscriptions file, where the agent picks up the access token on its next model call.
+ *
+ * Only this process refreshes, one refresh at a time (see refreshIfNeeded): the gateway rotates the refresh
+ * token on every use and treats a replayed old one as theft, revoking the whole session.
  */
 
 type Json = Record<string, unknown>;
-
-async function call(path: string, init: { body?: Json; method?: "GET" | "POST"; token?: string } = {}): Promise<Json> {
-  const method = init.method ?? "POST";
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    "Accept-Language": "zh-CN",
-    "X-Owlpin-Client": OWLPIN_CLIENT,
-  };
-  if (init.token) headers.Authorization = `JWT ${init.token}`;
-  let res: Response;
-  try {
-    res = await fetch(`${owlpinApiBase()}/api${path}`, {
-      method,
-      headers,
-      ...(method === "POST" ? { body: JSON.stringify(init.body ?? {}) } : {}),
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch (e) {
-    throw new Error(`无法连接云鸮小助服务器：${(e as Error).message}`);
-  }
-  const data = (await res.json().catch(() => ({}))) as Json;
-  if (!res.ok) throw new OwlpinError(res.status, errorMessage(res.status, data));
-  return data;
-}
 
 export class OwlpinError extends Error {
   constructor(
@@ -42,27 +21,63 @@ export class OwlpinError extends Error {
   }
 }
 
-/** `{error:{message}}` from the custom endpoints, `{errors:[{message}]}` from Payload's built-in ones. */
+/**
+ * The gateway answers in English: OpenAI-style `{ error: { message, code } }` from /v1, RFC 6749
+ * `{ error, error_description }` from /oauth. The common cases get a Chinese message.
+ */
 export function errorMessage(status: number, data: Json): string {
-  const custom = (data.error as { message?: unknown } | undefined)?.message;
-  const builtin = (data.errors as { message?: unknown }[] | undefined)?.[0]?.message;
-  const message = typeof custom === "string" ? custom : typeof builtin === "string" ? builtin : "";
-  if (status === 429) return message || "操作太频繁，请稍后再试";
-  if (status === 401 && !message) return "云鸮小助账号登录已失效，请重新登录";
+  const err = data.error;
+  const code = typeof err === "string" ? err : typeof (err as Json | undefined)?.code === "string" ? ((err as Json).code as string) : "";
+  const message =
+    typeof data.error_description === "string" ? data.error_description : typeof (err as Json | undefined)?.message === "string" ? ((err as Json).message as string) : "";
+  if (status === 429) return "操作太频繁，请稍后再试";
+  if (status === 401 || code === "invalid_grant" || code === "invalid_token") return "云鸮小助账号登录已失效，请重新登录";
+  if (code === "insufficient_quota") return "积分不足，请充值后再试";
   return message || `请求失败（HTTP ${status}）`;
 }
 
-function toAuth(data: Json, token = data.token): OwlpinAuth {
-  const user = (data.user ?? {}) as { id?: unknown; email?: unknown; name?: unknown };
-  if (typeof token !== "string" || !token || typeof data.exp !== "number") throw new Error("服务器返回的登录信息不完整");
+async function request(path: string, init: RequestInit): Promise<Json> {
+  let res: Response;
+  try {
+    res = await fetch(`${owlpinApiBase()}${path}`, { ...init, signal: AbortSignal.timeout(30_000) });
+  } catch (e) {
+    throw new Error(`无法连接云鸮小助服务器：${(e as Error).message}`);
+  }
+  const data = (await res.json().catch(() => ({}))) as Json;
+  if (!res.ok) throw new OwlpinError(res.status, errorMessage(res.status, data));
+  return data;
+}
+
+/** POST /oauth/token (form-encoded, public client: no secret, the client id in the body). */
+function tokenRequest(params: Record<string, string>): Promise<Json> {
+  return request("/oauth/token", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ ...params, client_id: OWLPIN_OAUTH_CLIENT_ID }).toString(),
+  });
+}
+
+type Tokens = Pick<OwlpinAuth, "access" | "refresh" | "expires">;
+
+function toTokens(data: Json, now = Date.now()): Tokens {
+  const { access_token: access, refresh_token: refresh, expires_in: expiresIn } = data;
+  if (typeof access !== "string" || !access || typeof refresh !== "string" || !refresh || typeof expiresIn !== "number") {
+    throw new Error("服务器返回的登录信息不完整");
+  }
+  return { access, refresh, expires: now + expiresIn * 1000 };
+}
+
+export type OwlpinAccount = { id: string; email: string; /** micro-credits */ balance: number; /** for display, e.g. "1,234.5" */ credits: string };
+
+/** GET /v1/account with an access token. */
+async function fetchAccount(access: string): Promise<OwlpinAccount> {
+  const data = await request("/v1/account", { headers: { Authorization: `Bearer ${access}` } });
+  const user = (data.user ?? {}) as Json;
   return {
-    token,
-    exp: data.exp,
-    user: {
-      id: String(user.id ?? ""),
-      email: typeof user.email === "string" ? user.email : "",
-      ...(typeof user.name === "string" && user.name ? { name: user.name } : {}),
-    },
+    id: String(user.id ?? ""),
+    email: typeof user.email === "string" ? user.email : "",
+    balance: Number(data.balance) || 0,
+    credits: typeof data.credits === "string" ? data.credits : "0",
   };
 }
 
@@ -74,13 +89,13 @@ function save(auth: OwlpinAuth) {
   });
 }
 
-/** The stored user, updated with whatever the server sent (missing or empty fields keep their old value). */
-function mergeUser(old: OwlpinAuth["user"], fresh: OwlpinAuth["user"]): OwlpinAuth["user"] {
-  return {
-    id: fresh.id || old.id,
-    email: fresh.email || old.email,
-    ...((fresh.name ?? old.name) ? { name: fresh.name || old.name } : {}),
-  };
+/** Removes the sign-in, unless the user has signed in again meanwhile (another refresh token). */
+function forget(refresh: string) {
+  updateSubscriptions((s) => {
+    if (s.owlpin?.refresh !== refresh) return;
+    delete s.owlpin;
+    if (s.active === "owlpin") s.active = undefined;
+  });
 }
 
 /** How long the browser sign-in waits for the user before giving up. */
@@ -98,9 +113,9 @@ export type BrowserLogin = {
 const base64url = (b: Buffer) => b.toString("base64url");
 
 /**
- * Sign-in in the browser (OAuth 2.1 authorization code + PKCE, RFC 8252 loopback redirect):
- * a one-off server on 127.0.0.1 receives the code from payload's /oauth/doc-studio page, which
- * is exchanged for the user's JWT. Signs a new email up on the way (the page handles that).
+ * Sign-in in the browser (OAuth 2.1 authorization code + PKCE, RFC 8252 loopback redirect): a one-off server on
+ * 127.0.0.1 receives the code from the gateway's /oauth/authorize page, which is exchanged for tokens. The
+ * gateway signs a new email up on the way (email code login), and asks the user to approve Doc Studio.
  */
 export async function startBrowserLogin(opts: { timeoutMs?: number } = {}): Promise<BrowserLogin> {
   const { createHash, randomBytes } = await import("node:crypto");
@@ -159,12 +174,12 @@ export async function startBrowserLogin(opts: { timeoutMs?: number } = {}): Prom
     then();
   }
 
-  const url = new URL(`${owlpinApiBase()}/oauth/doc-studio`);
+  const url = new URL(`${owlpinApiBase()}/oauth/authorize`);
   for (const [k, v] of Object.entries({
     response_type: "code",
     client_id: OWLPIN_OAUTH_CLIENT_ID,
     redirect_uri: redirectUri,
-    scope: "account",
+    scope: OWLPIN_SCOPE,
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -182,34 +197,12 @@ export async function startBrowserLogin(opts: { timeoutMs?: number } = {}): Prom
   };
 }
 
-/** Swaps the authorization code for the user's JWT and saves the sign-in. */
+/** Swaps the authorization code for tokens, reads who signed in, and saves the sign-in. */
 async function exchangeCode(code: string, redirectUri: string, verifier: string): Promise<OwlpinAuth> {
-  let res: Response;
-  try {
-    res = await fetch(`${owlpinApiBase()}/api/oauth/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", "X-Owlpin-Client": OWLPIN_CLIENT },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        code,
-        redirect_uri: redirectUri,
-        client_id: OWLPIN_OAUTH_CLIENT_ID,
-        code_verifier: verifier,
-      }).toString(),
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch (e) {
-    throw new Error(`无法连接云鸮小助服务器：${(e as Error).message}`);
-  }
-  const data = (await res.json().catch(() => ({}))) as Json;
-  if (!res.ok) {
-    const oauth = typeof data.error_description === "string" ? data.error_description : typeof data.error === "string" ? data.error : "";
-    throw new OwlpinError(res.status, oauth || errorMessage(res.status, data));
-  }
-  const auth = toAuth(data, data.token ?? data.access_token);
+  const tokens = toTokens(await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier }));
+  const account = await fetchAccount(tokens.access);
+  const auth: OwlpinAuth = { ...tokens, user: { id: account.id, email: account.email } };
   save(auth);
-  // a new account's trial starts on its first pass check; the settings page reads it again anyway
-  void passStatus().catch(() => {});
   return auth;
 }
 
@@ -221,106 +214,90 @@ function page(title: string, body: string): string {
 </head><body><main><h1>${esc(title)}</h1><p>${esc(body)}</p></main></body></html>`;
 }
 
-export function logout() {
-  updateSubscriptions((s) => {
-    delete s.owlpin;
-    if (s.active === "owlpin") s.active = undefined;
-  });
-}
-
-/** The signed-in account's token, or why there is none. */
-function currentToken(): string {
+/**
+ * Signs out: revokes the refresh token at the gateway (which ends the session's access token too), then
+ * forgets it locally. A failed revoke (offline) still signs out locally.
+ */
+export async function logout(): Promise<void> {
   const auth = readSubscriptions().owlpin;
-  if (!auth) throw new Error("请先登录云鸮小助账号");
-  if (owlpinExpired(auth)) throw new Error("云鸮小助账号登录已过期，请重新登录");
-  return auth.token;
+  if (!auth) return;
+  forget(auth.refresh);
+  await request("/oauth/revoke", {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token: auth.refresh, token_type_hint: "refresh_token", client_id: OWLPIN_OAUTH_CLIENT_ID }).toString(),
+  }).catch(() => {});
 }
 
-/** An authenticated call; a 401 / 403 means the server no longer accepts the sign-in, so it is dropped. */
-async function callSignedIn(path: string, init: { body?: Json; method?: "GET" | "POST" } = {}): Promise<Json> {
-  const token = currentToken();
-  try {
-    return await call(path, { ...init, token });
-  } catch (e) {
-    if (e instanceof OwlpinError && (e.status === 401 || e.status === 403)) {
-      updateSubscriptions((s) => {
-        if (s.owlpin?.token === token) {
-          delete s.owlpin;
-          if (s.active === "owlpin") s.active = undefined;
-        }
-      });
-      throw new Error("云鸮小助账号登录已失效，请重新登录");
-    }
-    throw e;
+/** Refresh once the access token has less than this left (the periodic check runs every few minutes). */
+export const REFRESH_WITHIN_MS = 15 * 60 * 1000;
+
+export type RefreshResult = "none" | "renewed" | "signed-out";
+
+let inFlight: Promise<RefreshResult> | null = null;
+
+/**
+ * Refreshes the access token when it lapses within REFRESH_WITHIN_MS (or always, with `force`). Calls made while
+ * one runs share it: the gateway rotates the refresh token, so two refreshes with the same one would look like a
+ * replay and revoke the session. A rejected refresh (invalid_grant: revoked, expired, replayed) signs out;
+ * network failures leave the sign-in for the next try.
+ */
+export function refreshIfNeeded(opts: { force?: boolean; now?: number } = {}): Promise<RefreshResult> {
+  if (!inFlight) {
+    inFlight = runRefresh(opts).finally(() => {
+      inFlight = null;
+    });
   }
+  return inFlight;
 }
 
-export type PassStatus = {
-  /** ISO time the pass ends; null = never had one. */
-  passUntil: string | null;
-  active: boolean;
-  /** This call just started the new-account free trial. */
-  trialStarted: boolean;
-};
-
-/**
- * The Doc Studio pass (周卡 / 月卡). The first call for an account that never had one starts its free trial,
- * so it is also made right after signing in and at startup.
- */
-export async function passStatus(): Promise<PassStatus> {
-  const data = await callSignedIn("/llm/v1/pass", { method: "GET" });
-  const passUntil = typeof data.passUntil === "string" && data.passUntil ? data.passUntil : null;
-  return { passUntil, active: data.active === true, trialStarted: data.trialStarted === true };
-}
-
-export type RedeemResult =
-  /** A Doc Studio pass code: `added` days, the pass now ends at `passUntil` (ISO). */
-  | { kind: "pass"; added: number; passUntil: string }
-  /** An Ast (app generation) credit code: redeemed into the Ast account, not a Doc Studio pass. */
-  | { kind: "credits"; added: number; balance: number };
-
-/** Redeems a code. Invalid / used codes fail with the server's message (无效或已使用的兑换码). */
-export async function redeem(code: string): Promise<RedeemResult> {
-  const trimmed = code.trim();
-  if (!trimmed) throw new Error("请输入兑换码");
-  const data = await callSignedIn("/credit-codes/redeem", { body: { code: trimmed } });
-  const added = Number(data.added) || 0;
-  if (data.kind === "pass") return { kind: "pass", added, passUntil: typeof data.passUntil === "string" ? data.passUntil : "" };
-  return { kind: "credits", added, balance: Number(data.credits) || 0 };
-}
-
-const RENEW_WITHIN_MS = 7 * 24 * 60 * 60 * 1000;
-
-/**
- * At startup: renew a token that lapses within a week (Payload's refresh-token re-signs it);
- * drop a sign-in the server no longer accepts. Network failures leave it as it is.
- */
-export async function refreshIfNeeded(now = Date.now()): Promise<"none" | "renewed" | "signed-out"> {
+async function runRefresh({ force = false, now = Date.now() }: { force?: boolean; now?: number }): Promise<RefreshResult> {
   const auth = readSubscriptions().owlpin;
   if (!auth) return "none";
-  if (owlpinExpired(auth, now)) {
-    // too late to renew: the user signs in again (the settings show it as expired)
-    return "none";
-  }
-  if (auth.exp * 1000 - now > RENEW_WITHIN_MS) return "none";
+  if (!force && auth.expires - now > REFRESH_WITHIN_MS) return "none";
+  let tokens: Tokens;
   try {
-    const data = await call("/users/refresh-token", { token: auth.token });
-    const renewed = toAuth(data, data.refreshedToken ?? data.token);
-    updateSubscriptions((s) => {
-      // the user may have signed out or in again meanwhile
-      if (s.owlpin?.token === auth.token) s.owlpin = { ...renewed, user: mergeUser(auth.user, renewed.user) };
-    });
-    return "renewed";
+    tokens = toTokens(await tokenRequest({ grant_type: "refresh_token", refresh_token: auth.refresh }));
   } catch (e) {
-    if (e instanceof OwlpinError && (e.status === 401 || e.status === 403)) {
-      updateSubscriptions((s) => {
-        if (s.owlpin?.token === auth.token) {
-          delete s.owlpin;
-          if (s.active === "owlpin") s.active = undefined;
-        }
-      });
+    if (e instanceof OwlpinError && (e.status === 400 || e.status === 401)) {
+      forget(auth.refresh);
       return "signed-out";
     }
     return "none";
   }
+  updateSubscriptions((s) => {
+    // the user may have signed out or in again meanwhile
+    if (s.owlpin?.refresh === auth.refresh) s.owlpin = { ...s.owlpin, ...tokens };
+  });
+  return "renewed";
+}
+
+/** A usable access token, refreshing first when it is about to lapse. */
+async function currentAccess(): Promise<string> {
+  if (!readSubscriptions().owlpin) throw new Error("请先登录云鸮小助账号");
+  if ((await refreshIfNeeded()) === "signed-out") throw new Error("云鸮小助账号登录已失效，请重新登录");
+  const auth = readSubscriptions().owlpin;
+  if (!auth) throw new Error("请先登录云鸮小助账号");
+  return auth.access;
+}
+
+/**
+ * The signed-in account's credit balance (GET /v1/account). A 401 (the access token was revoked or rotated
+ * elsewhere) forces one refresh and retries; keeps the stored email in step with the account.
+ */
+export async function balance(): Promise<OwlpinAccount> {
+  let access = await currentAccess();
+  let account: OwlpinAccount;
+  try {
+    account = await fetchAccount(access);
+  } catch (e) {
+    if (!(e instanceof OwlpinError && e.status === 401)) throw e;
+    if ((await refreshIfNeeded({ force: true })) !== "renewed") throw new Error("云鸮小助账号登录已失效，请重新登录");
+    access = await currentAccess();
+    account = await fetchAccount(access);
+  }
+  updateSubscriptions((s) => {
+    if (s.owlpin && account.email && s.owlpin.user.email !== account.email) s.owlpin = { ...s.owlpin, user: { id: account.id, email: account.email } };
+  });
+  return account;
 }

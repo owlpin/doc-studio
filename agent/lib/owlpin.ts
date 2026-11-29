@@ -1,50 +1,100 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import type { OwlpinAuth } from "./subscriptions/store";
+import { readSubscriptions, type OwlpinAuth } from "./subscriptions/store";
 import { timedFetch } from "./timed-fetch";
 
 /**
- * The Owlpin account (cn-owlpin-payload). Signed-in users chat with GLM-4.7-Flash through the OpenAI-compatible
- * proxy (`/api/llm/v1/chat/completions`, served in China by cn-owlpin-chat) while their Doc Studio pass
- * (周卡 / 月卡, redeemed from codes; new accounts get a short trial) is active: `/api/llm/v1/pass`. The backend
- * holds the model keys; the app only ever sends the user's JWT.
+ * The Owlpin account, served by Owlpin Gateway (cn-owlpin-gateway): users sign in with OAuth in the browser,
+ * then chat through its OpenAI-compatible API (`/v1/chat/completions`), paying with credits. The app sends
+ * model `auto`: the gateway picks the model (whichever its admin marked as the default), so the app only ever
+ * shows "Auto". The gateway holds the upstream keys; the app only ever sends the user's access token.
  */
 
-/** Backend base URL. Override with DOC_STUDIO_OWLPIN_API (e.g. http://localhost:6543 in development). */
+/** Gateway base URL. Override with DOC_STUDIO_OWLPIN_API (e.g. http://localhost:3100 in development). */
 export function owlpinApiBase(): string {
-  return (process.env.DOC_STUDIO_OWLPIN_API?.trim() || "https://payload.owlpin.cn").replace(/\/+$/, "");
+  return (process.env.DOC_STUDIO_OWLPIN_API?.trim() || "https://gateway.owlpin.cn").replace(/\/+$/, "");
 }
 
-/** Sent with every request so the backend can tell where a sign-up or call came from. */
-export const OWLPIN_CLIENT = "doc-studio";
-
-/** The OAuth client the backend registers for this app (its browser sign-in page is /oauth/doc-studio). */
+/** The OAuth client the gateway registers for this app. */
 export const OWLPIN_OAUTH_CLIENT_ID = "doc-studio";
+
+/** `model` scope calls the model, `account` reads the credit balance. */
+export const OWLPIN_SCOPE = "model account";
 
 export const OWLPIN_LABEL = "云鸮小助账号";
 
 /**
- * The Owlpin account's model. The chat service picks the real model (GLM-4.7-Flash first, a relay's model when it's
- * busy) and ignores `id`, so the app only ever shows "Auto".
+ * The Owlpin account's model. `auto` lets the gateway choose; its default models have at least this context
+ * window (the gateway's docs require 128K), which is what compaction plans for.
  */
-export const OWLPIN_MODEL = { id: "glm-4.7-flash", name: "Auto", contextWindow: 128_000 } as const;
-
-/** Treat a sign-in as expired a minute early, so a request doesn't start with a token about to lapse. */
-export function owlpinExpired(auth: Pick<OwlpinAuth, "exp">, now = Date.now()): boolean {
-  return !auth.exp || auth.exp * 1000 - 60_000 <= now;
-}
+export const OWLPIN_MODEL = { id: "auto", name: "Auto", contextWindow: 128_000 } as const;
 
 /**
- * An AI SDK model through the Owlpin proxy, authenticated as the signed-in user. `Accept-Language` makes the
- * proxy's errors (402 no active pass, 429 busy, …) come back in Chinese; the AI SDK surfaces their `error.message`.
+ * A sign-in that can no longer be used. The access token itself expires every hour and the main process
+ * refreshes it; only a missing refresh token means the user must sign in again (a refresh the gateway rejects
+ * removes the record altogether).
  */
+export function owlpinExpired(auth: Pick<OwlpinAuth, "refresh">): boolean {
+  return !auth.refresh;
+}
+
+/** Waiting for the main process to refresh: how long, and how often the file is re-read. */
+const REFRESH_WAIT_MS = 5_000;
+const REFRESH_POLL_MS = 250;
+
+/** The gateway holds the response until the model's first words, and may try a few upstreams before that. */
+const OWLPIN_FIRST_BYTE_MS = 180_000;
+
+/**
+ * Sends the current access token and, on a 401, waits briefly for the main process to put a refreshed one in
+ * the subscriptions file, then retries once. This process never refreshes itself: refresh tokens rotate, and
+ * two processes refreshing at once would replay one and get the whole session revoked.
+ */
+export function owlpinFetch(
+  initial: OwlpinAuth,
+  base: typeof fetch = fetch,
+  { waitMs = REFRESH_WAIT_MS, pollMs = REFRESH_POLL_MS }: { waitMs?: number; pollMs?: number } = {},
+): typeof fetch {
+  let access = initial.access;
+  const send = (input: Parameters<typeof fetch>[0], init: RequestInit | undefined, token: string) => {
+    const headers = new Headers(init?.headers);
+    headers.set("Authorization", `Bearer ${token}`);
+    return base(input, { ...init, headers });
+  };
+  return async (input, init) => {
+    // An access token that already lapsed (the machine slept, say): give the main process a moment first.
+    const current = readSubscriptions().owlpin;
+    if (current?.access && current.access !== access) access = current.access;
+    else if (current && current.expires <= Date.now()) access = (await newerAccess(access, waitMs, pollMs)) ?? access;
+
+    const res = await send(input, init, access);
+    if (res.status !== 401) return res;
+    const fresh = await newerAccess(access, waitMs, pollMs);
+    if (!fresh) return res;
+    await res.body?.cancel().catch(() => {});
+    access = fresh;
+    return send(input, init, fresh);
+  };
+}
+
+/** A different access token than `old` once the main process has written one, or null after `waitMs`. */
+async function newerAccess(old: string, waitMs: number, pollMs: number): Promise<string | null> {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    const auth = readSubscriptions().owlpin;
+    if (auth?.access && auth.access !== old) return auth.access;
+    if (!auth || Date.now() >= deadline) return null;
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
+/** An AI SDK model through Owlpin Gateway, authenticated as the signed-in user. */
 export async function createOwlpinModel(auth: OwlpinAuth): Promise<LanguageModelV4> {
   const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
   // The provider name is our own, so eve attaches no vendor tools (web_search) to it.
   return createOpenAICompatible({
     name: "owlpin",
-    baseURL: `${owlpinApiBase()}/api/llm/v1`,
-    headers: { Authorization: `JWT ${auth.token}`, "X-Owlpin-Client": OWLPIN_CLIENT, "Accept-Language": "zh-CN" },
+    baseURL: `${owlpinApiBase()}/v1`,
     includeUsage: true,
-    fetch: timedFetch(),
+    fetch: timedFetch(owlpinFetch(auth), { firstByteMs: OWLPIN_FIRST_BYTE_MS }),
   })(OWLPIN_MODEL.id) as LanguageModelV4;
 }

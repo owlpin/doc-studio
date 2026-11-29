@@ -83,8 +83,7 @@ const bridge: DocStudioBridge = {
   usage: (id) => ipcRenderer.invoke("settings:usage", id),
   owlpin: {
     logout: () => ipcRenderer.invoke("owlpin:logout"),
-    pass: () => ipcRenderer.invoke("owlpin:pass"),
-    redeem: (code) => ipcRenderer.invoke("owlpin:redeem", code),
+    balance: () => ipcRenderer.invoke("owlpin:balance"),
   },
 };
 

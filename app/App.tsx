@@ -55,8 +55,6 @@ export function App() {
   );
   /** No model is usable yet (nothing signed in, or the sign-in lapsed): prompt to sign in. */
   const [needsModel, setNeedsModel] = useState(false);
-  /** The Owlpin account is in use: its model runs one task per user at a time. */
-  const [singleTask, setSingleTask] = useState(false);
   const modelCheck = useRef(0);
   const refreshModelState = useCallback(() => {
     if (!bridge) return;
@@ -67,7 +65,6 @@ export function App() {
         if (n !== modelCheck.current) return;
         // By sign-in state, not by whether a model resolved: a signed-in user offline is not asked to sign in.
         setNeedsModel(!(v.owlpin.signedIn && !v.owlpin.expired) && !v.subscriptions.some((s) => s.signedIn));
-        setSingleTask(v.active === "owlpin");
       })
       .catch(() => {});
   }, []);
@@ -189,7 +186,6 @@ export function App() {
     });
   }, []);
   const activity = useMemo(() => groupActivity(Object.values(watched)), [watched]);
-  const watchedList = useMemo(() => Object.values(watched), [watched]);
   /** Which group the panel being unmounted showed (set at render, read in its cleanup). */
   const shownGroup = useRef(groupKey);
   /** Groups whose last document was removed: their panel's cleanup must not start following them again. */
@@ -240,31 +236,6 @@ export function App() {
     [groupKey, stopWatching],
   );
 
-  /** 「查看该对话」: show the conversation that is still working. */
-  const showConversation = useCallback(
-    (target: { sessionId: string; groupKey: string }) => {
-      if (target.groupKey === groupKey) {
-        switchSession(target.sessionId);
-        return;
-      }
-      if (target.groupKey === GENERAL_GROUP) {
-        selectGroupSession(target.groupKey, target.sessionId);
-        setActiveId(null);
-        return;
-      }
-      // A group is keyed by its root document, which may have been removed while versions remain.
-      const doc = docs.find((d) => d.id === target.groupKey) ?? docs.find((d) => d.rootId === target.groupKey);
-      if (!doc) return;
-      selectGroupSession(target.groupKey, target.sessionId);
-      setActiveId(doc.id);
-    },
-    [groupKey, switchSession, docs],
-  );
-  const groupName = useCallback(
-    (key: string) =>
-      key === GENERAL_GROUP ? "通用对话" : ((docs.find((d) => d.id === key) ?? docs.find((d) => d.rootId === key))?.name ?? "另一个文档"),
-    [docs],
-  );
 
   const openFromChat = useCallback((docId: string, sessionId: string | undefined) => {
     carryRef.current = sessionId ? { docId, sessionId } : null;
@@ -351,10 +322,6 @@ export function App() {
   const onImport = useCallback(() => void importDialog(), [importDialog]);
   const openSettings = useCallback(() => {
     setSettingsTab("model");
-    setSettingsOpen(true);
-  }, []);
-  const openPass = useCallback(() => {
-    setSettingsTab("pass");
     setSettingsOpen(true);
   }, []);
   const onCompare = useCallback((doc: DocMeta, parentId: string) => {
@@ -455,16 +422,11 @@ export function App() {
                   onClearSelection={() => setSelection(null)}
                   needsModel={needsModel}
                   onOpenSettings={openSettings}
-                  onOpenPass={openPass}
                   onOpenDoc={openFromChat}
                   takePendingFocus={takePendingFocus}
                   onSwitchSession={switchSession}
                   onDeleteSession={deleteSession}
                   onLeave={onLeave}
-                  singleTask={singleTask}
-                  background={watchedList}
-                  groupName={groupName}
-                  onShowConversation={showConversation}
                 />
               )}
             </ResizablePanel>

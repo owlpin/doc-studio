@@ -168,12 +168,14 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   });
   ipcMain.handle("settings:testSubscription", (_e, id: string, model: string) => settings.testSubscription(String(id), String(model ?? "")));
   ipcMain.handle("settings:usage", (_e, id: string) => settings.usage(String(id)));
-  ipcMain.handle("owlpin:logout", () => {
-    owlpin.logout();
+  ipcMain.handle("owlpin:logout", async () => {
+    await owlpin.logout();
     return view();
   });
-  ipcMain.handle("owlpin:pass", () => owlpin.passStatus());
-  ipcMain.handle("owlpin:redeem", (_e, code: string) => owlpin.redeem(String(code ?? "")));
+  ipcMain.handle("owlpin:balance", async () => {
+    const { balance, credits } = await owlpin.balance();
+    return { balance, credits };
+  });
 }
 
 /** Notify renderers when documents are added/removed (imports or tool output from the eve server). */

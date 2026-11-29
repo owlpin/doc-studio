@@ -39,7 +39,6 @@ export async function settingsView(opts: { isDev: boolean; workspace: string; ap
       signedIn: Boolean(s.owlpin),
       expired: s.owlpin ? owlpinExpired(s.owlpin) : false,
       email: s.owlpin?.user.email,
-      name: s.owlpin?.user.name,
       model: OWLPIN_MODEL.name,
     },
     subscriptions: SUBSCRIPTIONS.map((sub) => {

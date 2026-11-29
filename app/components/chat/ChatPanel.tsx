@@ -15,11 +15,11 @@ import { isMac, MOD } from "@/lib/keys";
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
-import { type Activity, activityOf, busyElsewhere, cachedEvents, cacheEvents, type Watched } from "@/lib/background-sessions";
+import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
 import { pendingIndicator } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
-import { PASS_SHOP_URL } from "../../../electron/links";
+import { CREDITS_SHOP_URL, OWLPIN_BILLING_URL } from "../../../electron/links";
 
 
 const STATUS_LABEL = {
@@ -89,8 +89,6 @@ type Props = {
   onClearSelection: () => void;
   needsModel: boolean;
   onOpenSettings: () => void;
-  /** Settings on the pass (周卡 / 月卡) page: to redeem a code. */
-  onOpenPass: () => void;
   /** The agent produced or edited a document: open it (it may belong to another group). */
   onOpenDoc: (docId: string, sessionId: string | undefined) => void;
   /** Text to put in the chat box when it mounts (asked for while switching groups). */
@@ -101,13 +99,6 @@ type Props = {
   onDeleteSession: (sessionId: string) => void;
   /** The panel is going away (another group or conversation): what its conversation was doing. */
   onLeave: (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => void;
-  /** The Owlpin account is in use: its model runs one task per user at a time. */
-  singleTask: boolean;
-  /** Conversations followed in the background (not this one). */
-  background: readonly Watched[];
-  groupName: (groupKey: string) => string;
-  /** 「查看该对话」: show a conversation that is still working. */
-  onShowConversation: (target: { sessionId: string; groupKey: string }) => void;
   ref?: Ref<ChatPanelHandle>;
 };
 
@@ -126,16 +117,11 @@ export function ChatPanel({
   onClearSelection,
   needsModel,
   onOpenSettings,
-  onOpenPass,
   onOpenDoc,
   takePendingFocus,
   onSwitchSession,
   onDeleteSession,
   onLeave,
-  singleTask,
-  background,
-  groupName,
-  onShowConversation,
   ref,
 }: Props) {
   // The agent learns which document the user is looking at through clientContext on every turn.
@@ -332,8 +318,6 @@ export function ChatPanel({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => () => leave(), []);
 
-  /** The Owlpin model runs one task per user at a time: another conversation still working blocks sending here. */
-  const blocker = singleTask ? busyElsewhere(background, agent.session?.sessionId) : undefined;
 
   // Follow new output only while the user is at the bottom (so scrolling up to read isn't undone
   // on every token), and at most once per frame.
@@ -396,7 +380,7 @@ export function ChatPanel({
 
   function submit(text = input) {
     const t = text.trim();
-    if (!t || resuming || blocker || stuck) return;
+    if (!t || resuming || stuck) return;
     if (agent.messages.length === 0) titleRef.current = t;
     refsRef.current = resolveMentions(t, docs, picked.current);
     picked.current = new Map();
@@ -548,14 +532,14 @@ export function ChatPanel({
             <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               {readableError(agent.error.message)}
               {MODEL_BUSY.test(agent.error.message) && <span className="ml-1">可以稍后再试。</span>}
-              {PASS_REQUIRED.test(agent.error.message) ? (
+              {NO_CREDITS.test(agent.error.message) ? (
                 <>
-                  <a href={PASS_SHOP_URL} target="_blank" rel="noreferrer" className="ml-2 underline">
-                    购买周卡 / 月卡
+                  <a href={OWLPIN_BILLING_URL} target="_blank" rel="noreferrer" className="ml-2 underline">
+                    去充值
                   </a>
-                  <button type="button" className="ml-2 underline" onClick={onOpenPass}>
-                    输入兑换码
-                  </button>
+                  <a href={CREDITS_SHOP_URL} target="_blank" rel="noreferrer" className="ml-2 underline">
+                    购买兑换码
+                  </a>
                 </>
               ) : (
                 /API_KEY|API Key|model connection|login|尚未配置模型|尚未登录|已过期|已失效|请先登录|Base URL|401|403|没有这个模型/i.test(
@@ -589,22 +573,12 @@ export function ChatPanel({
                 variant="outline"
                 size="xs"
                 className="h-6 rounded-full px-2.5 text-xs font-normal"
-                disabled={resuming || Boolean(blocker)}
+                disabled={resuming}
                 onClick={() => submit(q.prompt)}
               >
                 {q.label}
               </Button>
             ))}
-          </div>
-        )}
-        {blocker && (
-          <div className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
-            云鸮小助同时只能处理一个任务，「{groupName(blocker.groupKey)}」的对话还在处理中，完成后再发送。
-            <span className="mt-1 flex gap-3">
-              <button type="button" className="underline" onClick={() => onShowConversation(blocker)}>
-                查看该对话
-              </button>
-            </span>
           </div>
         )}
         {activeDoc && (
@@ -686,7 +660,7 @@ export function ChatPanel({
               <Square className="size-3.5 fill-current" />
             </Button>
           ) : (
-            <Button type="submit" size="icon" disabled={stuck || resuming || !input.trim() || Boolean(blocker)}>
+            <Button type="submit" size="icon" disabled={stuck || resuming || !input.trim()}>
               <Send />
             </Button>
           )}
@@ -806,10 +780,25 @@ const ChatMessage = memo(function ChatMessage({ message }: { message: EveMessage
   );
 });
 
-/** The Owlpin model was rate limited (Zhipu 1305) even after the server's retries. */
-const MODEL_BUSY = /模型使用人数较多|访问量过大/;
-/** The Owlpin account has no active pass (cn-owlpin-chat answers 402 PASS_REQUIRED). */
-const PASS_REQUIRED = /PASS_REQUIRED|周卡|月卡/;
+/** The model is busy (the gateway's 429 / 503 after trying its upstreams). */
+const MODEL_BUSY = /模型使用人数较多|访问量过大|模型繁忙|暂时没有可用|服务暂时不可用/;
+/** The Owlpin account is out of credits (the gateway answers 402 insufficient_quota). */
+const NO_CREDITS = /insufficient_quota|Insufficient credits|积分不足/i;
+
+/**
+ * Owlpin Gateway answers in English (OpenAI format); the common cases get a Chinese message. Matched on the
+ * message the AI SDK surfaces (it carries the gateway's `error.message`).
+ */
+const GATEWAY_MESSAGES: [RegExp, string][] = [
+  [/Insufficient credits|insufficient_quota/i, "积分不足，请充值后再试。"],
+  [/spending limit you set for this app/i, "已达到你给 Doc Studio 设置的积分上限，可以在 Owlpin 控制台「已授权应用」里调整。"],
+  [/Too many requests, please slow down/i, "请求太频繁，请稍后再试。"],
+  [/The model is busy right now/i, "模型繁忙，请稍后再试。"],
+  [/No upstream is available|No default model is configured|Service temporarily unavailable/i, "模型服务暂时不可用，请稍后再试。"],
+  [/The upstream model service failed/i, "模型服务出错了，请重试。"],
+  [/exceeds the model's context window/i, "这次的内容太长，超出了模型能处理的长度。可以新开对话，或只选中需要的部分再试。"],
+  [/Invalid or expired access token|Missing bearer token/i, "云鸮小助账号登录已失效，请在「设置」中重新登录。"],
+];
 
 /**
  * Model errors arrive wrapped by the AI SDK's retries ("AI_RetryError: Failed after 3 attempts. Last error:
@@ -819,6 +808,6 @@ const PASS_REQUIRED = /PASS_REQUIRED|周卡|月卡/;
 const INACTIVE_SESSION = /no longer active|not resumed|SessionStranded|DevelopmentRunUnavailable/i;
 
 function readableError(message: string): string {
-  const last = message.split(/AI_APICallError:\s*/).pop()?.trim();
-  return last || message;
+  const last = message.split(/AI_APICallError:\s*/).pop()?.trim() || message;
+  return GATEWAY_MESSAGES.find(([re]) => re.test(last))?.[1] ?? last;
 }

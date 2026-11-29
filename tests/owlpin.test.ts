@@ -7,18 +7,23 @@ const dir = await tmpDir();
 process.env.DOC_STUDIO_SUBSCRIPTIONS = path.join(dir, "subscriptions.json");
 process.env.DOC_STUDIO_OWLPIN_API = "https://owlpin.test/";
 
-const { readSubscriptions, writeSubscriptions } = await import("../agent/lib/subscriptions/store");
+const { readSubscriptions, writeSubscriptions, updateSubscriptions } = await import("../agent/lib/subscriptions/store");
 const { createActiveModel, resolveActive } = await import("../agent/lib/subscriptions/host");
+const { owlpinFetch } = await import("../agent/lib/owlpin");
 const account = await import("../electron/owlpin-account");
 
 const realFetch = globalThis.fetch;
-const DAY = 24 * 60 * 60;
-const inDays = (d: number) => Math.floor(Date.now() / 1000) + d * DAY;
-const owlpin = (exp = inDays(30), token = "jwt-1") => ({ token, exp, user: { id: "7", email: "a@b.cn" } });
+const HOUR = 60 * 60 * 1000;
+const owlpin = (o: { access?: string; refresh?: string; expires?: number } = {}) => ({
+  access: o.access ?? "at-1",
+  refresh: o.refresh ?? "rt-1",
+  expires: o.expires ?? Date.now() + HOUR,
+  user: { id: "7", email: "a@b.cn" },
+});
 const workbuddy = { type: "oauth" as const, access: "acc", accountId: "团队" };
 
 type Call = { url: string; method: string; headers: Headers; body: any };
-function mockFetch(handler: (c: Call) => Response) {
+function mockFetch(handler: (c: Call) => Response | Promise<Response>) {
   const calls: Call[] = [];
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const raw = init?.body ? String(init.body) : undefined;
@@ -30,6 +35,8 @@ function mockFetch(handler: (c: Call) => Response) {
   return calls;
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const tokens = (access: string, refresh: string) => json({ access_token: access, refresh_token: refresh, token_type: "Bearer", expires_in: 3600, scope: "model account" });
+const accountBody = (email = "a@b.cn") => json({ user: { id: "7", email }, balance: 12_340_000, credits: "12.34", unit: "micro_credits" });
 
 const sseReply = (model: string) =>
   new Response(
@@ -50,7 +57,7 @@ afterEach(() => {
 describe("model source", () => {
   it("uses the Owlpin account when it is the only sign-in", async () => {
     writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
-    expect(await resolveActive()).toMatchObject({ id: "owlpin", model: "glm-4.7-flash" });
+    expect(await resolveActive()).toMatchObject({ id: "owlpin", model: "auto", contextWindow: 128_000 });
   });
 
   it("prefers the Owlpin account when nothing was chosen, and keeps an explicit subscription choice", async () => {
@@ -60,11 +67,9 @@ describe("model source", () => {
     expect(await resolveActive()).toMatchObject({ id: "workbuddy", model: "glm-5.3" });
   });
 
-  it("says the sign-in expired instead of switching to a subscription", async () => {
-    writeSubscriptions({ active: "owlpin", model: { workbuddy: "glm-5.3" }, auth: { workbuddy }, owlpin: owlpin(inDays(-1)) });
-    await expect(resolveActive()).rejects.toThrow(/已过期/);
-    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(inDays(-1)) });
-    await expect(resolveActive()).rejects.toThrow(/已过期/);
+  it("keeps an expired access token usable: the main process refreshes it", async () => {
+    writeSubscriptions({ active: "owlpin", model: {}, auth: {}, owlpin: owlpin({ expires: Date.now() - HOUR }) });
+    expect((await resolveActive()).id).toBe("owlpin");
   });
 
   it("falls back to a signed-in subscription when the chosen Owlpin account signed out", async () => {
@@ -72,53 +77,45 @@ describe("model source", () => {
     expect((await resolveActive()).id).toBe("workbuddy");
   });
 
-  it("calls the Owlpin proxy with the user's JWT", async () => {
+  it("calls the gateway with the access token and model auto", async () => {
     writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
-    const calls = mockFetch(() =>
-      new Response(
-        [
-          { id: "x", object: "chat.completion.chunk", created: 0, model: "glm-4.7-flash", choices: [{ index: 0, delta: { role: "assistant", content: "你好" } }] },
-          { id: "x", object: "chat.completion.chunk", created: 0, model: "glm-4.7-flash", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
-        ]
-          .map((c) => `data: ${JSON.stringify(c)}\n\n`)
-          .join("") + "data: [DONE]\n\n",
-        { headers: { "content-type": "text/event-stream" } },
-      ),
-    );
+    const calls = mockFetch(() => sseReply("auto"));
     const model = await createActiveModel(await resolveActive());
     // eve streams every model call
     const res = streamText({ model, prompt: "打个招呼" });
     expect(await res.text).toBe("你好");
-    expect(calls[0].url).toBe("https://owlpin.test/api/llm/v1/chat/completions");
-    expect(calls[0].headers.get("authorization")).toBe("JWT jwt-1");
-    expect(calls[0].headers.get("x-owlpin-client")).toBe("doc-studio");
-    expect(calls[0].body).toMatchObject({ model: "glm-4.7-flash", stream: true });
+    expect(calls[0].url).toBe("https://owlpin.test/v1/chat/completions");
+    expect(calls[0].headers.get("authorization")).toBe("Bearer at-1");
+    expect(calls[0].headers.get("x-owlpin-client")).toBeNull();
+    expect(calls[0].body).toMatchObject({ model: "auto", stream: true });
   });
 
-  it("asks for Chinese errors, and ignores the model Settings passes (the account has one model)", async () => {
+  it("ignores the model Settings passes (the gateway picks it)", async () => {
     writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
-    const calls = mockFetch(() => sseReply("glm-4.7-flash"));
-    await streamText({ model: await createActiveModel({ id: "owlpin", model: "" }), prompt: "hi" }).text;
-    expect(calls[0].body).toMatchObject({ model: "glm-4.7-flash" });
-    // so the proxy's errors (402 no pass, …) come back in Chinese
-    expect(calls[0].headers.get("accept-language")).toBe("zh-CN");
+    const calls = mockFetch(() => sseReply("auto"));
+    await streamText({ model: await createActiveModel({ id: "owlpin", model: "something-else" }), prompt: "hi" }).text;
+    expect(calls[0].body).toMatchObject({ model: "auto" });
   });
 
-  it("ignores a paid model left in the file by an older version", async () => {
-    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(), owlpinModel: "@cf/meta/llama-4-scout-17b-16e-instruct" } as never);
-    expect(await resolveActive()).toMatchObject({ id: "owlpin", model: "glm-4.7-flash", contextWindow: 128_000 });
+  it("treats an older version's payload JWT sign-in as signed out", async () => {
+    const { writeFileSync } = await import("node:fs");
+    writeFileSync(
+      process.env.DOC_STUDIO_SUBSCRIPTIONS!,
+      JSON.stringify({ active: "owlpin", model: {}, auth: {}, owlpin: { token: "jwt-1", exp: 2_000_000_000, user: { id: "7", email: "a@b.cn" } } }),
+    );
+    expect(readSubscriptions().owlpin).toBeUndefined();
+    await expect(resolveActive()).rejects.toThrow(/登录云鸮小助账号/);
   });
 
-  it("surfaces the proxy's message when the pass has run out", async () => {
+  it("surfaces the gateway's message and status when credits run out", async () => {
     writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
-    const message = "Doc Studio 周卡/月卡已到期或未开通，购买后在设置里兑换即可继续使用";
-    mockFetch(() => json({ error: { code: "PASS_REQUIRED", message } }, 402));
+    const message = "Insufficient credits: this request needs up to 12 credits reserved, your balance is 0 credits. Please top up.";
+    mockFetch(() => json({ error: { message, type: "insufficient_quota", code: "insufficient_quota" } }, 402));
     let error: unknown;
     const res = streamText({
       model: await createActiveModel(await resolveActive()),
       prompt: "hi",
       maxRetries: 0,
-      // streaming reports the provider's error here (eve passes it on to the chat's error box)
       onError: ({ error: e }) => {
         error = e;
       },
@@ -129,44 +126,40 @@ describe("model source", () => {
   });
 });
 
-describe("Doc Studio pass", () => {
-  beforeEach(() => writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() }));
-
-  it("reads the pass status", async () => {
-    const calls = mockFetch(() => json({ passUntil: "2026-12-02T10:00:00.000Z", active: true, trialStarted: true }));
-    expect(await account.passStatus()).toEqual({ passUntil: "2026-12-02T10:00:00.000Z", active: true, trialStarted: true });
-    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/llm/v1/pass", method: "GET", body: undefined });
-    expect(calls[0].headers.get("authorization")).toBe("JWT jwt-1");
-    expect(calls[0].headers.get("x-owlpin-client")).toBe("doc-studio");
-    mockFetch(() => json({ passUntil: null, active: false }));
-    expect(await account.passStatus()).toEqual({ passUntil: null, active: false, trialStarted: false });
+describe("the agent's fetch on a 401", () => {
+  it("waits for the main process to refresh, then retries once with the new token", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
+    const seen: string[] = [];
+    const base = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const auth = new Headers(init?.headers).get("authorization")!;
+      seen.push(auth);
+      if (auth === "Bearer at-1") {
+        // meanwhile the main process refreshes
+        updateSubscriptions((s) => {
+          s.owlpin = { ...s.owlpin!, access: "at-2", refresh: "rt-2" };
+        });
+        return new Response("{}", { status: 401 });
+      }
+      return new Response("ok");
+    }) as unknown as typeof fetch;
+    const res = await owlpinFetch(owlpin(), base, { waitMs: 500, pollMs: 10 })("https://owlpin.test/v1/chat/completions", { method: "POST" });
+    expect(res.status).toBe(200);
+    expect(seen).toEqual(["Bearer at-1", "Bearer at-2"]);
   });
 
-  it("redeems a pass code, and tells an Ast credit code apart", async () => {
-    let calls = mockFetch(() => json({ added: 30, kind: "pass", passUntil: "2027-01-01T10:00:00.000Z" }));
-    expect(await account.redeem("  OWL-AAAA-BBBB-CCCC ")).toEqual({ kind: "pass", added: 30, passUntil: "2027-01-01T10:00:00.000Z" });
-    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/credit-codes/redeem", method: "POST", body: { code: "OWL-AAAA-BBBB-CCCC" } });
-    calls = mockFetch(() => json({ added: 20, credits: 25, kind: "credits" }));
-    expect(await account.redeem("OWL-1111-2222-3333")).toEqual({ kind: "credits", added: 20, balance: 25 });
+  it("gives up after waiting when no new token arrives (never refreshes itself)", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
+    const base = vi.fn(async () => new Response("{}", { status: 401 })) as unknown as typeof fetch;
+    const res = await owlpinFetch(owlpin(), base, { waitMs: 50, pollMs: 10 })("https://owlpin.test/v1/chat/completions", { method: "POST" });
+    expect(res.status).toBe(401);
+    expect(base).toHaveBeenCalledTimes(1);
   });
 
-  it("reports the server's message for a bad code, and needs a code", async () => {
-    mockFetch(() => json({ error: { code: "BAD_USER_INPUT", message: "无效或已使用的兑换码" } }, 400));
-    await expect(account.redeem("OWL-XXXX")).rejects.toThrow("无效或已使用的兑换码");
-    await expect(account.redeem("  ")).rejects.toThrow("请输入兑换码");
-  });
-
-  it("drops a sign-in the server no longer accepts", async () => {
-    mockFetch(() => json({ error: { code: "UNAUTHENTICATED", message: "请先登录" } }, 401));
-    await expect(account.passStatus()).rejects.toThrow(/重新登录/);
-    expect(readSubscriptions().owlpin).toBeUndefined();
-  });
-
-  it("needs a signed-in, unexpired account", async () => {
-    writeSubscriptions({ model: {}, auth: {} });
-    await expect(account.passStatus()).rejects.toThrow(/请先登录/);
-    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(inDays(-1)) });
-    await expect(account.passStatus()).rejects.toThrow(/已过期/);
+  it("picks up a token the main process refreshed since the model was created", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin({ access: "at-9" }) });
+    const base = vi.fn(async () => new Response("ok")) as unknown as typeof fetch;
+    await owlpinFetch(owlpin(), base, { waitMs: 50, pollMs: 10 })("https://owlpin.test/v1/x", {});
+    expect(new Headers(vi.mocked(base).mock.calls[0][1]?.headers).get("authorization")).toBe("Bearer at-9");
   });
 });
 
@@ -180,40 +173,35 @@ describe("Owlpin sign-in in the browser", () => {
     return { login, page, q, back };
   }
 
-  it("opens the doc-studio page with PKCE and swaps the code for the JWT", async () => {
+  it("opens the gateway's authorize page with PKCE, swaps the code for tokens and reads the account", async () => {
     const { login, page, q, back } = await begin();
-    expect(page.origin + page.pathname).toBe("https://owlpin.test/oauth/doc-studio");
-    expect(q).toMatchObject({ response_type: "code", client_id: "doc-studio", scope: "account", code_challenge_method: "S256" });
+    expect(page.origin + page.pathname).toBe("https://owlpin.test/oauth/authorize");
+    expect(q).toMatchObject({ response_type: "code", client_id: "doc-studio", scope: "model account", code_challenge_method: "S256" });
     expect(q.redirect_uri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
 
-    const calls = mockFetch((c) =>
-      c.url.endsWith("/api/llm/v1/pass")
-        ? json({ passUntil: "2026-12-02T10:00:00.000Z", active: true, trialStarted: true })
-        : json({ token: "jwt-new", exp: inDays(30), user: { id: 9, email: "new@b.cn", name: "新用户" } }),
-    );
+    const calls = mockFetch((c) => (c.url.endsWith("/v1/account") ? accountBody("new@b.cn") : tokens("at-new", "rt-new")));
     const res = await back({ code: "the-code", state: q.state });
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("登录成功");
     await login.done;
 
-    expect(calls[0].url).toBe("https://owlpin.test/api/oauth/token");
-    expect(calls[0].headers.get("x-owlpin-client")).toBe("doc-studio");
+    expect(calls[0].url).toBe("https://owlpin.test/oauth/token");
     expect(calls[0].body).toMatchObject({ grant_type: "authorization_code", code: "the-code", redirect_uri: q.redirect_uri, client_id: "doc-studio" });
     const { createHash } = await import("node:crypto");
     expect(createHash("sha256").update(calls[0].body.code_verifier).digest("base64url")).toBe(q.code_challenge);
+    expect(calls[1].url).toBe("https://owlpin.test/v1/account");
+    expect(calls[1].headers.get("authorization")).toBe("Bearer at-new");
 
     const s = readSubscriptions();
-    expect(s.owlpin).toMatchObject({ token: "jwt-new", user: { id: "9", email: "new@b.cn", name: "新用户" } });
+    expect(s.owlpin).toMatchObject({ access: "at-new", refresh: "rt-new", user: { id: "7", email: "new@b.cn" } });
+    expect(s.owlpin!.expires).toBeGreaterThan(Date.now() + 50 * 60 * 1000);
     expect(s.active).toBe("owlpin");
-    // then checks the pass with the new token, which starts a new account's free trial
-    await vi.waitFor(() => expect(calls.some((c) => c.url === "https://owlpin.test/api/llm/v1/pass")).toBe(true));
-    expect(calls.find((c) => c.url.endsWith("/pass"))!.headers.get("authorization")).toBe("JWT jwt-new");
   });
 
   it("takes over from a chosen subscription: signing in asks for the Owlpin model", async () => {
     writeSubscriptions({ active: "workbuddy", model: {}, auth: { workbuddy } });
     const { login, q, back } = await begin();
-    mockFetch(() => json({ token: "jwt-2", exp: inDays(30), user: { id: 1, email: "a@b.cn" } }));
+    mockFetch((c) => (c.url.endsWith("/v1/account") ? accountBody() : tokens("at-2", "rt-2")));
     await back({ code: "c", state: q.state });
     await login.done;
     expect((await resolveActive()).id).toBe("owlpin");
@@ -221,11 +209,11 @@ describe("Owlpin sign-in in the browser", () => {
 
   it("ignores a callback with the wrong state and keeps waiting", async () => {
     const { login, q, back } = await begin();
-    const calls = mockFetch(() => json({ token: "jwt-3", exp: inDays(30), user: { id: 1, email: "a@b.cn" } }));
+    const calls = mockFetch((c) => (c.url.endsWith("/v1/account") ? accountBody() : tokens("at-3", "rt-3")));
     expect((await back({ code: "forged", state: "nope" })).status).toBe(400);
     expect(calls).toHaveLength(0);
     await back({ code: "c", state: q.state });
-    await expect(login.done).resolves.toMatchObject({ token: "jwt-3" });
+    await expect(login.done).resolves.toMatchObject({ access: "at-3" });
   });
 
   it("reports a denied sign-in and the server's error, saving nothing", async () => {
@@ -234,9 +222,9 @@ describe("Owlpin sign-in in the browser", () => {
     await expect(denied.login.done).rejects.toThrow("已取消登录");
 
     const failed = await begin();
-    mockFetch(() => json({ error: "invalid_grant", error_description: "code expired" }, 400));
+    mockFetch(() => json({ error: "invalid_request", error_description: "redirect_uri mismatch" }, 400));
     await failed.back({ code: "old", state: failed.q.state });
-    await expect(failed.login.done).rejects.toThrow("code expired");
+    await expect(failed.login.done).rejects.toThrow("redirect_uri mismatch");
     expect(readSubscriptions().owlpin).toBeUndefined();
   });
 
@@ -251,57 +239,111 @@ describe("Owlpin sign-in in the browser", () => {
     await expect(slow.back({ code: "c", state: slow.q.state })).rejects.toThrow();
   });
 
-  it("ignores a malformed Owlpin record", async () => {
-    const { writeFileSync } = await import("node:fs");
-    writeFileSync(process.env.DOC_STUDIO_SUBSCRIPTIONS!, JSON.stringify({ active: "owlpin", owlpin: { token: "x", exp: 1 } }));
-    expect(readSubscriptions().owlpin).toBeUndefined();
-    await expect(resolveActive()).rejects.toThrow(/登录云鸮小助账号/);
-  });
-
-  it("logs out and clears the source", () => {
+  it("logs out: clears the source and revokes the refresh token at the gateway", async () => {
     writeSubscriptions({ active: "owlpin", model: {}, auth: {}, owlpin: owlpin() });
-    account.logout();
+    const calls = mockFetch(() => json({}));
+    await account.logout();
     const after = readSubscriptions();
     expect(after.active).toBeUndefined();
     expect(after.owlpin).toBeUndefined();
+    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/oauth/revoke", method: "POST", body: { token: "rt-1", client_id: "doc-studio" } });
+  });
+
+  it("signs out locally even when the revoke fails", async () => {
+    writeSubscriptions({ active: "owlpin", model: {}, auth: {}, owlpin: owlpin() });
+    mockFetch(() => {
+      throw new TypeError("fetch failed");
+    });
+    await account.logout();
+    expect(readSubscriptions().owlpin).toBeUndefined();
   });
 });
 
-describe("renewal at startup", () => {
-  it("leaves a fresh token alone", async () => {
-    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(inDays(20)) });
-    const calls = mockFetch(() => json({}));
+describe("token refresh (main process)", () => {
+  it("does nothing while the access token has more than 15 minutes left", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
+    const calls = mockFetch(() => tokens("x", "y"));
     expect(await account.refreshIfNeeded()).toBe("none");
     expect(calls).toHaveLength(0);
   });
 
-  it("renews a token that lapses within a week", async () => {
-    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(inDays(3)) });
-    const calls = mockFetch(() => json({ refreshedToken: "jwt-renewed", exp: inDays(30), user: { id: 7, email: "a@b.cn" } }));
+  it("rotates both tokens when close to expiry, keeping the user", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin({ expires: Date.now() + 5 * 60 * 1000 }) });
+    const calls = mockFetch(() => tokens("at-2", "rt-2"));
     expect(await account.refreshIfNeeded()).toBe("renewed");
-    expect(calls[0].url).toBe("https://owlpin.test/api/users/refresh-token");
-    expect(calls[0].headers.get("authorization")).toBe("JWT jwt-1");
-    expect(readSubscriptions().owlpin?.token).toBe("jwt-renewed");
+    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/oauth/token", body: { grant_type: "refresh_token", refresh_token: "rt-1", client_id: "doc-studio" } });
+    expect(readSubscriptions().owlpin).toMatchObject({ access: "at-2", refresh: "rt-2", user: { email: "a@b.cn" } });
   });
 
-  it("keeps the stored account when the renewal leaves out user fields", async () => {
-    writeSubscriptions({ model: {}, auth: {}, owlpin: { ...owlpin(inDays(3)), user: { id: "7", email: "a@b.cn", name: "张三" } } });
-    mockFetch(() => json({ refreshedToken: "jwt-renewed", exp: inDays(30), user: { id: 7 } }));
-    expect(await account.refreshIfNeeded()).toBe("renewed");
-    expect(readSubscriptions().owlpin?.user).toEqual({ id: "7", email: "a@b.cn", name: "张三" });
+  it("runs concurrent refreshes once: the gateway revokes a session whose old refresh token is replayed", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin({ expires: Date.now() - 1 }) });
+    const calls = mockFetch(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+      return tokens("at-2", "rt-2");
+    });
+    const results = await Promise.all([account.refreshIfNeeded(), account.refreshIfNeeded(), account.refreshIfNeeded({ force: true })]);
+    expect(results).toEqual(["renewed", "renewed", "renewed"]);
+    expect(calls).toHaveLength(1);
   });
 
-  it("signs out when the server rejects the token, but not on a network error", async () => {
-    writeSubscriptions({ active: "owlpin", model: {}, auth: {}, owlpin: owlpin(inDays(3)) });
-    globalThis.fetch = vi.fn(async () => {
-      throw new Error("offline");
-    }) as typeof fetch;
-    expect(await account.refreshIfNeeded()).toBe("none");
-    expect(readSubscriptions().owlpin).toBeDefined();
-    mockFetch(() => json({ errors: [{ message: "Unauthorized" }] }, 401));
+  it("signs out when the gateway rejects the refresh token", async () => {
+    writeSubscriptions({ active: "owlpin", model: {}, auth: {}, owlpin: owlpin({ expires: Date.now() - 1 }) });
+    mockFetch(() => json({ error: "invalid_grant", error_description: "Refresh token is invalid" }, 400));
     expect(await account.refreshIfNeeded()).toBe("signed-out");
-    const after = readSubscriptions();
-    expect(after.active).toBeUndefined();
-    expect(after.owlpin).toBeUndefined();
+    expect(readSubscriptions().owlpin).toBeUndefined();
+    expect(readSubscriptions().active).toBeUndefined();
+  });
+
+  it("keeps the sign-in when offline", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin({ expires: Date.now() - 1 }) });
+    mockFetch(() => {
+      throw new TypeError("fetch failed");
+    });
+    expect(await account.refreshIfNeeded()).toBe("none");
+    expect(readSubscriptions().owlpin?.refresh).toBe("rt-1");
+  });
+
+  it("does not overwrite a sign-in that changed meanwhile", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin({ expires: Date.now() - 1 }) });
+    mockFetch(() => {
+      // the user signed in again while the refresh was on its way
+      updateSubscriptions((s) => {
+        s.owlpin = owlpin({ access: "other", refresh: "rt-other" });
+      });
+      return tokens("at-2", "rt-2");
+    });
+    await account.refreshIfNeeded();
+    expect(readSubscriptions().owlpin?.refresh).toBe("rt-other");
+  });
+});
+
+describe("credit balance", () => {
+  it("reads the balance with the access token", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
+    const calls = mockFetch(() => accountBody());
+    expect(await account.balance()).toMatchObject({ credits: "12.34", balance: 12_340_000, email: "a@b.cn" });
+    expect(calls[0].url).toBe("https://owlpin.test/v1/account");
+    expect(calls[0].headers.get("authorization")).toBe("Bearer at-1");
+  });
+
+  it("refreshes once on a 401 and retries", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
+    const calls = mockFetch((c) => {
+      if (c.url.endsWith("/oauth/token")) return tokens("at-2", "rt-2");
+      return c.headers.get("authorization") === "Bearer at-2" ? accountBody() : json({ error: { message: "Invalid or expired access token", code: "invalid_token" } }, 401);
+    });
+    expect((await account.balance()).credits).toBe("12.34");
+    expect(calls.map((c) => c.url.replace("https://owlpin.test", ""))).toEqual(["/v1/account", "/oauth/token", "/v1/account"]);
+  });
+
+  it("asks to sign in when there is no sign-in", async () => {
+    await expect(account.balance()).rejects.toThrow(/请先登录/);
+  });
+
+  it("translates the gateway's common errors", () => {
+    expect(account.errorMessage(402, { error: { code: "insufficient_quota", message: "Insufficient credits" } })).toBe("积分不足，请充值后再试");
+    expect(account.errorMessage(400, { error: "invalid_grant" })).toMatch(/重新登录/);
+    expect(account.errorMessage(429, {})).toMatch(/太频繁/);
+    expect(account.errorMessage(500, { error: { message: "boom" } })).toBe("boom");
   });
 });

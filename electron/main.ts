@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, net, protocol, shell } from "electron";
+import { app, BrowserWindow, dialog, Menu, net, powerMonitor, protocol, shell } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DocumentStore } from "../agent/lib/document-store";
@@ -206,17 +206,16 @@ app.whenReady().then(async () => {
   }
   createWindow();
   app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());
-  // Renew an Owlpin sign-in close to expiry: off the startup path, then every 6 hours for an app left open.
-  // Then check the pass, which starts the free trial for an account already signed in before passes existed.
+  // Keep the Owlpin access token fresh (it lasts about an hour): off the startup path, every few minutes, and
+  // right after the machine wakes up. Only this process refreshes (see owlpin-account.ts); the agent waits for it.
   if (!smoke) {
     const renew = () =>
       void import("./owlpin-account")
-        .then(async (m) => {
-          if ((await m.refreshIfNeeded()) !== "signed-out") await m.passStatus().catch(() => {});
-        })
+        .then((m) => m.refreshIfNeeded())
         .catch((error) => console.error("[doc-studio] renewing the Owlpin sign-in:", error));
     renew();
-    setInterval(renew, 6 * 60 * 60 * 1000).unref();
+    setInterval(renew, 5 * 60 * 1000).unref();
+    powerMonitor.on("resume", renew);
   }
 });
 

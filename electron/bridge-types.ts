@@ -84,31 +84,23 @@ export type SubscriptionView = {
   model?: string;
 };
 
-/** The Owlpin account: signed-in users chat with GLM-4.7-Flash while their Doc Studio pass (周卡 / 月卡) is active. */
+/** The Owlpin account (Owlpin Gateway): signed-in users chat with the gateway's "Auto" model, paying with credits. */
 export type OwlpinView = {
   signedIn: boolean;
-  /** Signed in, but the token has lapsed: sign in again. */
+  /** Signed in, but the sign-in can no longer be used: sign in again. */
   expired: boolean;
   email?: string;
-  name?: string;
   /** The model's display name. */
   model: string;
 };
 
-/** The Doc Studio pass (周卡 / 月卡). */
-export type OwlpinPass = {
-  /** ISO time the pass ends; null = never had one. */
-  passUntil: string | null;
-  active: boolean;
-  /** This check just started the new-account free trial. */
-  trialStarted: boolean;
+/** The Owlpin account's credit balance. */
+export type OwlpinBalance = {
+  /** For display, truncated to 2 decimals, e.g. "1,234.5". */
+  credits: string;
+  /** Micro-credits (1 credit = 1,000,000). */
+  balance: number;
 };
-
-export type RedeemResult =
-  /** A Doc Studio pass code: `added` days; the pass now ends at `passUntil` (ISO). */
-  | { kind: "pass"; added: number; passUntil: string }
-  /** An Ast credit code: redeemed into the Ast (app generation) account instead. */
-  | { kind: "credits"; added: number; balance: number };
 
 export type SettingsView = {
   /** The model source in effect. */
@@ -214,9 +206,8 @@ export type DocStudioBridge = {
   usage(id: string): Promise<UsageView>;
   owlpin: {
     logout(): Promise<SettingsView>;
-    /** The pass status; the first check of a new account starts its free trial. */
-    pass(): Promise<OwlpinPass>;
-    redeem(code: string): Promise<RedeemResult>;
+    /** The credit balance (refreshes the sign-in first when it is about to lapse). */
+    balance(): Promise<OwlpinBalance>;
   };
 };
 

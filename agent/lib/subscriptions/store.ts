@@ -17,8 +17,18 @@ export type AuthRecord = { type: "oauth"; access?: string; refresh?: string; exp
   unknown
 >;
 
-/** An Owlpin account sign-in (cn-owlpin-payload JWT): chats with GLM-4.7-Flash while the Doc Studio pass is active. */
-export type OwlpinAuth = { token: string; /** expiry, seconds since epoch (the API's `exp`) */ exp: number; user: { id: string; email: string; name?: string } };
+/**
+ * An Owlpin account sign-in (Owlpin Gateway OAuth): a short-lived access token (about an hour) plus a refresh
+ * token. Only the Electron main process refreshes it (refresh tokens rotate, and replaying an old one revokes
+ * the session); the eve server only reads it.
+ */
+export type OwlpinAuth = {
+  access: string;
+  refresh: string;
+  /** When `access` expires, ms since epoch. */
+  expires: number;
+  user: { id: string; email: string };
+};
 
 /** Where the agent's model comes from: the Owlpin account or a signed-in subscription. */
 export type ModelSource = SubscriptionId | "owlpin";
@@ -49,10 +59,22 @@ export function readSubscriptions(file = subscriptionsFile()): SubscriptionsFile
   }
 }
 
-/** A usable Owlpin record; anything else in the file (hand-edited, older versions) is ignored. */
+/**
+ * A usable Owlpin record; anything else in the file (hand-edited, or an older version's payload JWT sign-in)
+ * is ignored, so those users simply sign in again.
+ */
 function isOwlpinAuth(v: unknown): v is OwlpinAuth {
   const o = v as Partial<OwlpinAuth> | undefined;
-  return Boolean(o && typeof o.token === "string" && o.token && typeof o.exp === "number" && o.user && typeof o.user === "object");
+  return Boolean(
+    o &&
+      typeof o.access === "string" &&
+      o.access &&
+      typeof o.refresh === "string" &&
+      o.refresh &&
+      typeof o.expires === "number" &&
+      o.user &&
+      typeof o.user === "object",
+  );
 }
 
 export function writeSubscriptions(value: SubscriptionsFile, file = subscriptionsFile()) {

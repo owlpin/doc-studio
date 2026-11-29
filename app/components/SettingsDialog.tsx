@@ -1,4 +1,4 @@
-import { Bot, Info, type LucideIcon, Ticket } from "lucide-react";
+import { Bot, Info, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -6,14 +6,12 @@ import { bridge, type SettingsView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { AboutPage } from "./settings/AboutPage";
 import { ModelPage } from "./settings/ModelPage";
-import { PassPage } from "./settings/PassPage";
-import { type SettingsTab, useOwlpinPass } from "./settings/shared";
+import { type SettingsTab, useOwlpinBalance } from "./settings/shared";
 
 export type { SettingsTab };
 
 const TABS: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "model", label: "模型", icon: Bot },
-  { id: "pass", label: "周卡 / 月卡", icon: Ticket },
   { id: "about", label: "关于", icon: Info },
 ];
 
@@ -34,7 +32,7 @@ export function SettingsDialog({
     setTabState(t);
     setVisited((s) => (s.has(t) ? s : new Set(s).add(t)));
   }, []);
-  const pass = useOwlpinPass(view);
+  const balance = useOwlpinBalance(view);
 
   const reload = useCallback(async () => {
     if (bridge) setView(await bridge.getSettings());
@@ -56,7 +54,6 @@ export function SettingsDialog({
     ) : (
       <span className="text-destructive">{view.activeError}</span>
     ),
-    pass: "云鸮小助账号开通周卡或月卡后即可使用，新账号赠送免费试用。",
     about: "版本、更新与本机数据位置。",
   };
 
@@ -105,9 +102,7 @@ export function SettingsDialog({
                 ) : !view || !visited.has(id) ? (
                   <p className="text-sm text-muted-foreground">加载中…</p>
                 ) : id === "model" ? (
-                  <ModelPage view={view} pass={pass} onChanged={onChanged} onGoto={setTab} />
-                ) : id === "pass" ? (
-                  <PassPage pass={pass} onGoto={setTab} />
+                  <ModelPage view={view} balance={balance} onChanged={onChanged} />
                 ) : (
                   <AboutPage view={view} />
                 )}

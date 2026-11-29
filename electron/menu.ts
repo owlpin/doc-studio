@@ -1,6 +1,6 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, shell } from "electron";
 import type { MenuCommand } from "./bridge-types";
-import { FEEDBACK_URL, PASS_SHOP_URL } from "./links";
+import { CREDITS_SHOP_URL, FEEDBACK_URL, OWLPIN_BILLING_URL } from "./links";
 import { checkNow } from "./updater";
 
 /** Ask the focused window's renderer to open Settings (optionally on a page). */
@@ -122,7 +122,8 @@ export function installMenu({ isDev }: { isDev: boolean }) {
       role: "help",
       label: "帮助",
       submenu: [
-        { label: "购买周卡 / 月卡…", click: () => void shell.openExternal(PASS_SHOP_URL) },
+        { label: "充值积分…", click: () => void shell.openExternal(OWLPIN_BILLING_URL) },
+        { label: "购买积分兑换码…", click: () => void shell.openExternal(CREDITS_SHOP_URL) },
         { label: "意见反馈…", click: () => void shell.openExternal(FEEDBACK_URL) },
       ],
     },
