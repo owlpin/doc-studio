@@ -84,45 +84,29 @@ export type SubscriptionView = {
   model?: string;
 };
 
-/** The Owlpin account: signed-in users chat with the free model, or paid models billed in Doc Studio credits. */
+/** The Owlpin account: signed-in users chat with GLM-4.7-Flash while their Doc Studio pass (周卡 / 月卡) is active. */
 export type OwlpinView = {
   signedIn: boolean;
   /** Signed in, but the token has lapsed: sign in again. */
   expired: boolean;
   email?: string;
   name?: string;
-  /** The chosen model's display name. */
+  /** The model's display name. */
   model: string;
-  /** The chosen paid model's id; unset = the free model. */
-  modelId?: string;
-  /** Whether the chosen model is paid (billed in Doc Studio credits). */
-  paid: boolean;
 };
 
-/** Doc Studio credits: 1 credit = 1 Cloudflare Workers AI neuron; can be slightly negative after a paid chat. */
-export type OwlpinBalance = { neurons: number };
-
-/** One Doc Studio credit change (the last three months are listed). */
-export type CreditEntry = {
-  id: string;
-  /** ISO time */
-  at: string;
-  /** positive: redeemed / adjusted; negative: a paid chat */
-  delta: number;
-  reason: "chat" | "redeem" | "admin_adjust";
-  /** the paid model's short name (chats only) */
-  model?: string;
-  inputTokens?: number;
-  outputTokens?: number;
-  /** the chat was cut short; charged for what had been used */
-  partial: boolean;
+/** The Doc Studio pass (周卡 / 月卡). */
+export type OwlpinPass = {
+  /** ISO time the pass ends; null = never had one. */
+  passUntil: string | null;
+  active: boolean;
+  /** This check just started the new-account free trial. */
+  trialStarted: boolean;
 };
-
-export type CreditHistory = { entries: CreditEntry[]; hasNextPage: boolean; page: number; since?: string };
 
 export type RedeemResult =
-  /** A Doc Studio credit code: `balance` is the new Doc Studio balance. */
-  | { kind: "neurons"; added: number; balance: number }
+  /** A Doc Studio pass code: `added` days; the pass now ends at `passUntil` (ISO). */
+  | { kind: "pass"; added: number; passUntil: string }
   /** An Ast credit code: redeemed into the Ast (app generation) account instead. */
   | { kind: "credits"; added: number; balance: number };
 
@@ -225,17 +209,14 @@ export type DocStudioBridge = {
   listModels(id: string, fresh?: boolean): Promise<ModelOption[]>;
   /** Makes the subscription (and model) the one the agent uses from the next message. */
   setActive(id: string, model: string): Promise<SettingsView>;
-  /** `id` may be "owlpin" (`model` empty = the free model). */
+  /** `id` may be "owlpin" (its `model` is ignored: the account has one model). */
   testSubscription(id: string, model: string): Promise<TestResult>;
   usage(id: string): Promise<UsageView>;
   owlpin: {
     logout(): Promise<SettingsView>;
-    /** The free model first, then the paid ones. */
-    models(): Promise<ModelOption[]>;
-    balance(): Promise<OwlpinBalance>;
+    /** The pass status; the first check of a new account starts its free trial. */
+    pass(): Promise<OwlpinPass>;
     redeem(code: string): Promise<RedeemResult>;
-    /** The last three months of credit changes, newest first, 30 per page. */
-    history(page: number): Promise<CreditHistory>;
   };
 };
 

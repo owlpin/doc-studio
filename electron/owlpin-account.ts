@@ -1,5 +1,4 @@
-import { OWLPIN_CLIENT, OWLPIN_OAUTH_CLIENT_ID, owlpinApiBase, owlpinExpired, owlpinModelName } from "../agent/lib/owlpin";
-import type { ModelOption } from "../agent/lib/subscriptions/host";
+import { OWLPIN_CLIENT, OWLPIN_OAUTH_CLIENT_ID, owlpinApiBase, owlpinExpired } from "../agent/lib/owlpin";
 import { readSubscriptions, updateSubscriptions, type OwlpinAuth } from "../agent/lib/subscriptions/store";
 
 /**
@@ -209,6 +208,8 @@ async function exchangeCode(code: string, redirectUri: string, verifier: string)
   }
   const auth = toAuth(data, data.token ?? data.access_token);
   save(auth);
+  // a new account's trial starts on its first pass check; the settings page reads it again anyway
+  void passStatus().catch(() => {});
   return auth;
 }
 
@@ -223,7 +224,6 @@ function page(title: string, body: string): string {
 export function logout() {
   updateSubscriptions((s) => {
     delete s.owlpin;
-    delete s.owlpinModel;
     if (s.active === "owlpin") s.active = undefined;
   });
 }
@@ -255,25 +255,28 @@ async function callSignedIn(path: string, init: { body?: Json; method?: "GET" | 
   }
 }
 
-/** The paid models (Cloudflare Workers AI, billed in Doc Studio credits). The free model is not listed; the caller adds it. */
-export async function listPaidModels(): Promise<ModelOption[]> {
-  const data = await callSignedIn("/llm/v1/models", { method: "GET" });
-  const list = Array.isArray(data.data) ? (data.data as { id?: unknown }[]) : [];
-  return list
-    .filter((m): m is { id: string } => typeof m.id === "string" && m.id !== "")
-    .map((m) => ({ id: m.id, name: owlpinModelName(m.id) }));
-}
+export type PassStatus = {
+  /** ISO time the pass ends; null = never had one. */
+  passUntil: string | null;
+  active: boolean;
+  /** This call just started the new-account free trial. */
+  trialStarted: boolean;
+};
 
-/** Doc Studio credits (1 credit = 1 Workers AI neuron); can be slightly negative after a paid chat. */
-export async function balance(): Promise<{ neurons: number }> {
-  const data = await callSignedIn("/llm/v1/balance", { method: "GET" });
-  return { neurons: Number(data.neurons) || 0 };
+/**
+ * The Doc Studio pass (周卡 / 月卡). The first call for an account that never had one starts its free trial,
+ * so it is also made right after signing in and at startup.
+ */
+export async function passStatus(): Promise<PassStatus> {
+  const data = await callSignedIn("/llm/v1/pass", { method: "GET" });
+  const passUntil = typeof data.passUntil === "string" && data.passUntil ? data.passUntil : null;
+  return { passUntil, active: data.active === true, trialStarted: data.trialStarted === true };
 }
 
 export type RedeemResult =
-  /** A Doc Studio credit code: `balance` is the new Doc Studio balance. */
-  | { kind: "neurons"; added: number; balance: number }
-  /** An Ast (app generation) credit code: redeemed into the Ast account, not Doc Studio credits. */
+  /** A Doc Studio pass code: `added` days, the pass now ends at `passUntil` (ISO). */
+  | { kind: "pass"; added: number; passUntil: string }
+  /** An Ast (app generation) credit code: redeemed into the Ast account, not a Doc Studio pass. */
   | { kind: "credits"; added: number; balance: number };
 
 /** Redeems a code. Invalid / used codes fail with the server's message (无效或已使用的兑换码). */
@@ -282,53 +285,8 @@ export async function redeem(code: string): Promise<RedeemResult> {
   if (!trimmed) throw new Error("请输入兑换码");
   const data = await callSignedIn("/credit-codes/redeem", { body: { code: trimmed } });
   const added = Number(data.added) || 0;
-  if (data.kind === "neurons") return { kind: "neurons", added, balance: Number(data.neurons) || 0 };
+  if (data.kind === "pass") return { kind: "pass", added, passUntil: typeof data.passUntil === "string" ? data.passUntil : "" };
   return { kind: "credits", added, balance: Number(data.credits) || 0 };
-}
-
-export type CreditEntry = {
-  id: string;
-  /** ISO time */
-  at: string;
-  /** positive: redeemed / adjusted; negative: a paid chat */
-  delta: number;
-  reason: "chat" | "redeem" | "admin_adjust";
-  /** the paid model's short name (chats only) */
-  model?: string;
-  inputTokens?: number;
-  outputTokens?: number;
-  /** the chat was cut short; charged for what had been used */
-  partial: boolean;
-};
-
-export type CreditHistory = { entries: CreditEntry[]; hasNextPage: boolean; page: number; /** ISO time the history starts at (about 3 months ago) */ since?: string };
-
-const REASONS = new Set<CreditEntry["reason"]>(["chat", "redeem", "admin_adjust"]);
-
-/** The last three months of Doc Studio credit changes, newest first (paid chats, redeemed codes, adjustments). */
-export async function creditHistory(page = 1): Promise<CreditHistory> {
-  const p = Math.max(1, Math.floor(page) || 1);
-  const data = await callSignedIn(`/neuron-transactions/mine?page=${p}&limit=30`, { method: "GET" });
-  const docs = Array.isArray(data.docs) ? (data.docs as Record<string, unknown>[]) : [];
-  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-  const entries = docs
-    .filter((d) => typeof d.id === "string" && typeof d.createdAt === "string" && REASONS.has(d.reason as CreditEntry["reason"]))
-    .map((d) => ({
-      id: d.id as string,
-      at: d.createdAt as string,
-      delta: Number(d.delta) || 0,
-      reason: d.reason as CreditEntry["reason"],
-      ...(typeof d.model === "string" && d.model ? { model: owlpinModelName(d.model) } : {}),
-      ...(num(d.inputTokens) !== undefined ? { inputTokens: num(d.inputTokens) } : {}),
-      ...(num(d.outputTokens) !== undefined ? { outputTokens: num(d.outputTokens) } : {}),
-      partial: d.partial === true,
-    }));
-  return {
-    entries,
-    hasNextPage: data.hasNextPage === true,
-    page: Number(data.page) || p,
-    ...(typeof data.since === "string" ? { since: data.since } : {}),
-  };
 }
 
 const RENEW_WITHIN_MS = 7 * 24 * 60 * 60 * 1000;

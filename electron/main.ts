@@ -207,10 +207,13 @@ app.whenReady().then(async () => {
   createWindow();
   app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());
   // Renew an Owlpin sign-in close to expiry: off the startup path, then every 6 hours for an app left open.
+  // Then check the pass, which starts the free trial for an account already signed in before passes existed.
   if (!smoke) {
     const renew = () =>
       void import("./owlpin-account")
-        .then((m) => m.refreshIfNeeded())
+        .then(async (m) => {
+          if ((await m.refreshIfNeeded()) !== "signed-out") await m.passStatus().catch(() => {});
+        })
         .catch((error) => console.error("[doc-studio] renewing the Owlpin sign-in:", error));
     renew();
     setInterval(renew, 6 * 60 * 60 * 1000).unref();

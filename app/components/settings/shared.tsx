@@ -1,12 +1,12 @@
 import { CheckCircle2, ChevronDown, Loader2, LogIn, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { bridge, type OwlpinBalance, type SettingsView, type SignInState } from "@/lib/bridge";
+import { bridge, type OwlpinPass, type SettingsView, type SignInState } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 
 export type Result = { ok: boolean; message: string };
 
-export type SettingsTab = "model" | "credits" | "about";
+export type SettingsTab = "model" | "pass" | "about";
 
 /** A native select with its own chevron, inset from the edge (the browser's arrow hugs the border). */
 export function ModelSelect({ className, ...props }: React.ComponentProps<"select">) {
@@ -21,9 +21,6 @@ export function ModelSelect({ className, ...props }: React.ComponentProps<"selec
   );
 }
 
-/** Formats Doc Studio credits (neurons are whole numbers; a paid chat can leave the balance slightly negative). */
-export const formatCredits = (n: number) => Math.round(n).toLocaleString("zh-CN");
-
 /** "Error invoking remote method 'x': Error: msg" -> "msg" */
 export function cleanIpcError(e: unknown): string {
   return String((e as Error).message ?? e).replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
@@ -31,11 +28,11 @@ export function cleanIpcError(e: unknown): string {
 
 export const owlpinSignedIn = (view: SettingsView) => view.owlpin.signedIn && !view.owlpin.expired;
 
-/** The Owlpin credit balance, shared by the model page (one line) and the credits page. */
-export function useOwlpinCredits(view: SettingsView | null) {
+/** The Doc Studio pass (周卡 / 月卡), shared by the model page (one line) and the pass page. */
+export function useOwlpinPass(view: SettingsView | null) {
   const signedIn = view ? owlpinSignedIn(view) : false;
   const email = view?.owlpin.email;
-  const [balance, setBalance] = useState<OwlpinBalance | null>(null);
+  const [pass, setPass] = useState<OwlpinPass | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -44,7 +41,7 @@ export function useOwlpinCredits(view: SettingsView | null) {
     setBusy(true);
     setError(null);
     try {
-      setBalance(await bridge.owlpin.balance());
+      setPass(await bridge.owlpin.pass());
     } catch (e) {
       setError(cleanIpcError(e));
     } finally {
@@ -54,17 +51,44 @@ export function useOwlpinCredits(view: SettingsView | null) {
 
   useEffect(() => {
     if (!signedIn) {
-      setBalance(null);
+      setPass(null);
       setError(null);
       return;
     }
     void load();
   }, [signedIn, email, load]);
 
-  return { signedIn, balance, setBalance, busy, error, load };
+  return { signedIn, pass, setPass, busy, error, load };
 }
 
-export type OwlpinCredits = ReturnType<typeof useOwlpinCredits>;
+export type OwlpinPassState = ReturnType<typeof useOwlpinPass>;
+
+/** `2026-12-02 18:00` */
+export function formatPassTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/** What's left of an active pass: `剩 3 天` / `剩 5 小时` / `不到 1 小时`. */
+export function passRemaining(iso: string, now = Date.now()): string {
+  const ms = new Date(iso).getTime() - now;
+  if (!(ms > 0)) return "";
+  const hours = Math.floor(ms / 3_600_000);
+  if (hours >= 24) return `剩 ${Math.floor(hours / 24)} 天`;
+  return hours >= 1 ? `剩 ${hours} 小时` : "不到 1 小时";
+}
+
+/** One line for the pass: `有效期至 … （剩 3 天）`, `已于 … 到期`, `未开通`. */
+export function passSummary(pass: OwlpinPass): string {
+  if (!pass.passUntil) return "未开通";
+  if (pass.active) {
+    const left = passRemaining(pass.passUntil);
+    return `有效期至 ${formatPassTime(pass.passUntil)}${left ? `（${left}）` : ""}`;
+  }
+  return `已于 ${formatPassTime(pass.passUntil)} 到期`;
+}
 
 /** Browser sign-in for a subscription or the Owlpin account ("owlpin"): start it, poll its state, cancel it. */
 export function useBrowserSignIn(id: string, onDone: () => void) {

@@ -19,7 +19,7 @@ import { type Activity, activityOf, busyElsewhere, cachedEvents, cacheEvents, ty
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
 import { pendingIndicator } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
-import { CREDIT_SHOP_URL } from "../../../electron/links";
+import { PASS_SHOP_URL } from "../../../electron/links";
 
 
 const STATUS_LABEL = {
@@ -89,6 +89,8 @@ type Props = {
   onClearSelection: () => void;
   needsModel: boolean;
   onOpenSettings: () => void;
+  /** Settings on the pass (周卡 / 月卡) page: to redeem a code. */
+  onOpenPass: () => void;
   /** The agent produced or edited a document: open it (it may belong to another group). */
   onOpenDoc: (docId: string, sessionId: string | undefined) => void;
   /** Text to put in the chat box when it mounts (asked for while switching groups). */
@@ -99,15 +101,13 @@ type Props = {
   onDeleteSession: (sessionId: string) => void;
   /** The panel is going away (another group or conversation): what its conversation was doing. */
   onLeave: (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => void;
-  /** The free model is in use: it runs one task at a time. */
-  freeModel: boolean;
+  /** The Owlpin account is in use: its model runs one task per user at a time. */
+  singleTask: boolean;
   /** Conversations followed in the background (not this one). */
   background: readonly Watched[];
   groupName: (groupKey: string) => string;
   /** 「查看该对话」: show a conversation that is still working. */
   onShowConversation: (target: { sessionId: string; groupKey: string }) => void;
-  /** The model was switched from here (to a paid one). */
-  onModelChanged: () => void;
   ref?: Ref<ChatPanelHandle>;
 };
 
@@ -126,16 +126,16 @@ export function ChatPanel({
   onClearSelection,
   needsModel,
   onOpenSettings,
+  onOpenPass,
   onOpenDoc,
   takePendingFocus,
   onSwitchSession,
   onDeleteSession,
   onLeave,
-  freeModel,
+  singleTask,
   background,
   groupName,
   onShowConversation,
-  onModelChanged,
   ref,
 }: Props) {
   // The agent learns which document the user is looking at through clientContext on every turn.
@@ -332,8 +332,8 @@ export function ChatPanel({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => () => leave(), []);
 
-  /** The free model runs one task at a time: another conversation still working blocks sending here. */
-  const blocker = freeModel ? busyElsewhere(background, agent.session?.sessionId) : undefined;
+  /** The Owlpin model runs one task per user at a time: another conversation still working blocks sending here. */
+  const blocker = singleTask ? busyElsewhere(background, agent.session?.sessionId) : undefined;
 
   // Follow new output only while the user is at the bottom (so scrolling up to read isn't undone
   // on every token), and at most once per frame.
@@ -376,28 +376,6 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agent.messages, resuming]);
 
-  const [switchingToPaid, setSwitchingToPaid] = useState(false);
-  const [switchNotice, setSwitchNotice] = useState<string | null>(null);
-  /** The free model is busy: switch the Owlpin account to its first paid model, or open Settings when there is none. */
-  async function switchToPaid() {
-    if (!bridge) return;
-    setSwitchingToPaid(true);
-    try {
-      const paid = (await bridge.owlpin.models()).find((m) => !m.free);
-      if (!paid) {
-        onOpenSettings();
-        return;
-      }
-      await bridge.setActive("owlpin", paid.id);
-      onModelChanged();
-      setSwitchNotice(`已切换到付费模型 ${paid.name}（按用量扣 Doc Studio 积分），重新发送消息即可`);
-    } catch {
-      onOpenSettings();
-    } finally {
-      setSwitchingToPaid(false);
-    }
-  }
-
   /** A message to send again once the new conversation (started for it) is ready. */
   const [resend, setResend] = useState<string | null>(null);
   const inactive = agent.error ? INACTIVE_SESSION.test(agent.error.message) : false;
@@ -417,7 +395,6 @@ export function ChatPanel({
   }, [resend, agent.session, agent.messages.length, resuming]);
 
   function submit(text = input) {
-    setSwitchNotice(null);
     const t = text.trim();
     if (!t || resuming || blocker || stuck) return;
     if (agent.messages.length === 0) titleRef.current = t;
@@ -570,34 +547,25 @@ export function ChatPanel({
           {agent.error && !inactive && (
             <div className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">
               {readableError(agent.error.message)}
-              {FREE_MODEL_BUSY.test(agent.error.message) && (
+              {MODEL_BUSY.test(agent.error.message) && <span className="ml-1">可以稍后再试。</span>}
+              {PASS_REQUIRED.test(agent.error.message) ? (
                 <>
-                  <span className="ml-1">可以稍后再试，或改用付费模型（消耗 Doc Studio 积分）。</span>
-                  <button type="button" className="ml-2 underline disabled:opacity-50" disabled={switchingToPaid} onClick={() => void switchToPaid()}>
-                    {switchingToPaid ? "切换中…" : "切换到付费模型"}
+                  <a href={PASS_SHOP_URL} target="_blank" rel="noreferrer" className="ml-2 underline">
+                    购买周卡 / 月卡
+                  </a>
+                  <button type="button" className="ml-2 underline" onClick={onOpenPass}>
+                    输入兑换码
                   </button>
                 </>
+              ) : (
+                /API_KEY|API Key|model connection|login|尚未配置模型|尚未登录|已过期|已失效|请先登录|Base URL|401|403|没有这个模型/i.test(
+                  agent.error.message,
+                ) && (
+                  <button type="button" className="ml-2 underline" onClick={onOpenSettings}>
+                    去设置
+                  </button>
+                )
               )}
-              {/积分|402|INSUFFICIENT_NEURONS/i.test(agent.error.message) && (
-                <>
-                  <span className="ml-1">可以购买积分后在 设置 → 积分 里兑换，或切回免费模型。</span>
-                  <a href={CREDIT_SHOP_URL} target="_blank" rel="noreferrer" className="ml-2 underline">
-                    购买积分
-                  </a>
-                </>
-              )}
-              {/API_KEY|API Key|model connection|login|尚未配置模型|尚未登录|已过期|已失效|请先登录|Base URL|401|402|403|积分|没有这个模型/i.test(
-                agent.error.message,
-              ) && (
-                <button type="button" className="ml-2 underline" onClick={onOpenSettings}>
-                  去设置
-                </button>
-              )}
-            </div>
-          )}
-          {switchNotice && (
-            <div className="rounded-md border border-emerald-500/40 px-3 py-2 text-sm text-emerald-700 dark:text-emerald-400">
-              {switchNotice}
             </div>
           )}
         </div>
@@ -631,13 +599,10 @@ export function ChatPanel({
         )}
         {blocker && (
           <div className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2 text-sm text-amber-800 dark:text-amber-300">
-            免费模型同时只能处理一个任务，「{groupName(blocker.groupKey)}」的对话还在处理中，完成后再发送。
+            云鸮小助同时只能处理一个任务，「{groupName(blocker.groupKey)}」的对话还在处理中，完成后再发送。
             <span className="mt-1 flex gap-3">
               <button type="button" className="underline" onClick={() => onShowConversation(blocker)}>
                 查看该对话
-              </button>
-              <button type="button" className="underline disabled:opacity-50" disabled={switchingToPaid} onClick={() => void switchToPaid()}>
-                {switchingToPaid ? "切换中…" : "切换到付费模型"}
               </button>
             </span>
           </div>
@@ -841,8 +806,10 @@ const ChatMessage = memo(function ChatMessage({ message }: { message: EveMessage
   );
 });
 
-/** The Owlpin free model was rate limited (Zhipu 1305) even after the server's retries. */
-const FREE_MODEL_BUSY = /免费模型使用人数较多|访问量过大/;
+/** The Owlpin model was rate limited (Zhipu 1305) even after the server's retries. */
+const MODEL_BUSY = /模型使用人数较多|访问量过大/;
+/** The Owlpin account has no active pass (cn-owlpin-chat answers 402 PASS_REQUIRED). */
+const PASS_REQUIRED = /PASS_REQUIRED|周卡|月卡/;
 
 /**
  * Model errors arrive wrapped by the AI SDK's retries ("AI_RetryError: Failed after 3 attempts. Last error:

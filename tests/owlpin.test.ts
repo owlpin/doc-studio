@@ -42,8 +42,6 @@ const sseReply = (model: string) =>
     { headers: { "content-type": "text/event-stream" } },
   );
 
-const PAID = "@cf/meta/llama-4-scout-17b-16e-instruct";
-
 beforeEach(() => writeSubscriptions({ model: {}, auth: {} }));
 afterEach(() => {
   globalThis.fetch = realFetch;
@@ -97,28 +95,24 @@ describe("model source", () => {
     expect(calls[0].body).toMatchObject({ model: "glm-4.7-flash", stream: true });
   });
 
-  it("uses the paid model chosen in Settings, with the default context window", async () => {
-    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(), owlpinModel: PAID });
-    const active = await resolveActive();
-    expect(active).toMatchObject({ id: "owlpin", model: PAID, contextWindow: 128_000 });
-    const calls = mockFetch(() => sseReply(PAID));
-    expect(await streamText({ model: await createActiveModel(active), prompt: "打个招呼" }).text).toBe("你好");
-    expect(calls[0].body).toMatchObject({ model: PAID });
-    // so the proxy's errors (402 out of credits, …) come back in Chinese
-    expect(calls[0].headers.get("accept-language")).toBe("zh-CN");
-  });
-
-  it("treats an empty model as the free one (Settings testing the free model)", async () => {
+  it("asks for Chinese errors, and ignores the model Settings passes (the account has one model)", async () => {
     writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
     const calls = mockFetch(() => sseReply("glm-4.7-flash"));
     await streamText({ model: await createActiveModel({ id: "owlpin", model: "" }), prompt: "hi" }).text;
     expect(calls[0].body).toMatchObject({ model: "glm-4.7-flash" });
+    // so the proxy's errors (402 no pass, …) come back in Chinese
+    expect(calls[0].headers.get("accept-language")).toBe("zh-CN");
   });
 
-  it("surfaces the proxy's message when the user is out of credits", async () => {
-    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(), owlpinModel: PAID });
-    const message = "Doc Studio 积分用完了，兑换积分后才能继续使用付费模型";
-    mockFetch(() => json({ error: { code: "INSUFFICIENT_NEURONS", message } }, 402));
+  it("ignores a paid model left in the file by an older version", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(), owlpinModel: "@cf/meta/llama-4-scout-17b-16e-instruct" } as never);
+    expect(await resolveActive()).toMatchObject({ id: "owlpin", model: "glm-4.7-flash", contextWindow: 128_000 });
+  });
+
+  it("surfaces the proxy's message when the pass has run out", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() });
+    const message = "Doc Studio 周卡/月卡已到期或未开通，购买后在设置里兑换即可继续使用";
+    mockFetch(() => json({ error: { code: "PASS_REQUIRED", message } }, 402));
     let error: unknown;
     const res = streamText({
       model: await createActiveModel(await resolveActive()),
@@ -133,35 +127,24 @@ describe("model source", () => {
     expect((error as Error).message).toBe(message);
     expect((error as { statusCode?: number }).statusCode).toBe(402);
   });
-
-  it("keeps the chosen Owlpin model in the file and drops it on logout", async () => {
-    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(), owlpinModel: PAID });
-    expect(readSubscriptions().owlpinModel).toBe(PAID);
-    account.logout();
-    expect(readSubscriptions().owlpinModel).toBeUndefined();
-  });
 });
 
-describe("paid models and Doc Studio credits", () => {
+describe("Doc Studio pass", () => {
   beforeEach(() => writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin() }));
 
-  it("lists the paid models with short names", async () => {
-    const calls = mockFetch(() => json({ object: "list", data: [{ id: PAID, object: "model" }, { id: "" }] }));
-    expect(await account.listPaidModels()).toEqual([{ id: PAID, name: "llama-4-scout-17b-16e-instruct" }]);
-    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/llm/v1/models", method: "GET", body: undefined });
+  it("reads the pass status", async () => {
+    const calls = mockFetch(() => json({ passUntil: "2026-12-02T10:00:00.000Z", active: true, trialStarted: true }));
+    expect(await account.passStatus()).toEqual({ passUntil: "2026-12-02T10:00:00.000Z", active: true, trialStarted: true });
+    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/llm/v1/pass", method: "GET", body: undefined });
     expect(calls[0].headers.get("authorization")).toBe("JWT jwt-1");
     expect(calls[0].headers.get("x-owlpin-client")).toBe("doc-studio");
+    mockFetch(() => json({ passUntil: null, active: false }));
+    expect(await account.passStatus()).toEqual({ passUntil: null, active: false, trialStarted: false });
   });
 
-  it("reads the balance", async () => {
-    const calls = mockFetch(() => json({ neurons: -3 }));
-    expect(await account.balance()).toEqual({ neurons: -3 });
-    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/llm/v1/balance", method: "GET" });
-  });
-
-  it("redeems a Doc Studio credit code, and tells an Ast credit code apart", async () => {
-    let calls = mockFetch(() => json({ added: 50_000, kind: "neurons", neurons: 49_998 }));
-    expect(await account.redeem("  OWL-AAAA-BBBB-CCCC ")).toEqual({ kind: "neurons", added: 50_000, balance: 49_998 });
+  it("redeems a pass code, and tells an Ast credit code apart", async () => {
+    let calls = mockFetch(() => json({ added: 30, kind: "pass", passUntil: "2027-01-01T10:00:00.000Z" }));
+    expect(await account.redeem("  OWL-AAAA-BBBB-CCCC ")).toEqual({ kind: "pass", added: 30, passUntil: "2027-01-01T10:00:00.000Z" });
     expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/credit-codes/redeem", method: "POST", body: { code: "OWL-AAAA-BBBB-CCCC" } });
     calls = mockFetch(() => json({ added: 20, credits: 25, kind: "credits" }));
     expect(await account.redeem("OWL-1111-2222-3333")).toEqual({ kind: "credits", added: 20, balance: 25 });
@@ -175,49 +158,15 @@ describe("paid models and Doc Studio credits", () => {
 
   it("drops a sign-in the server no longer accepts", async () => {
     mockFetch(() => json({ error: { code: "UNAUTHENTICATED", message: "请先登录" } }, 401));
-    await expect(account.balance()).rejects.toThrow(/重新登录/);
+    await expect(account.passStatus()).rejects.toThrow(/重新登录/);
     expect(readSubscriptions().owlpin).toBeUndefined();
-  });
-
-  it("reads the last three months of credit history, newest first", async () => {
-    const calls = mockFetch(() =>
-      json({
-        docs: [
-          { id: "t3", createdAt: "2026-11-27T10:00:00.000Z", delta: -13, reason: "chat", model: PAID, inputTokens: 617, outputTokens: 7, partial: false },
-          { id: "t2", createdAt: "2026-11-27T09:00:00.000Z", delta: -1, reason: "chat", model: PAID, inputTokens: 20, outputTokens: null, partial: true },
-          { id: "t1", createdAt: "2026-11-26T10:00:00.000Z", delta: 50_000, reason: "redeem", model: null },
-          { id: "bad", createdAt: "2026-11-26T09:00:00.000Z", delta: 1, reason: "unknown" },
-        ],
-        hasNextPage: true,
-        page: 2,
-        since: "2026-08-29T10:00:00.000Z",
-      }),
-    );
-    expect(await account.creditHistory(2)).toEqual({
-      entries: [
-        { id: "t3", at: "2026-11-27T10:00:00.000Z", delta: -13, reason: "chat", model: "llama-4-scout-17b-16e-instruct", inputTokens: 617, outputTokens: 7, partial: false },
-        { id: "t2", at: "2026-11-27T09:00:00.000Z", delta: -1, reason: "chat", model: "llama-4-scout-17b-16e-instruct", inputTokens: 20, partial: true },
-        { id: "t1", at: "2026-11-26T10:00:00.000Z", delta: 50_000, reason: "redeem", partial: false },
-      ],
-      hasNextPage: true,
-      page: 2,
-      since: "2026-08-29T10:00:00.000Z",
-    });
-    expect(calls[0]).toMatchObject({ url: "https://owlpin.test/api/neuron-transactions/mine?page=2&limit=30", method: "GET" });
-    expect(calls[0].headers.get("authorization")).toBe("JWT jwt-1");
-  });
-
-  it("asks for the first page by default", async () => {
-    const calls = mockFetch(() => json({ docs: [], hasNextPage: false, page: 1 }));
-    expect(await account.creditHistory()).toEqual({ entries: [], hasNextPage: false, page: 1 });
-    expect(calls[0].url).toBe("https://owlpin.test/api/neuron-transactions/mine?page=1&limit=30");
   });
 
   it("needs a signed-in, unexpired account", async () => {
     writeSubscriptions({ model: {}, auth: {} });
-    await expect(account.balance()).rejects.toThrow(/请先登录/);
+    await expect(account.passStatus()).rejects.toThrow(/请先登录/);
     writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin(inDays(-1)) });
-    await expect(account.listPaidModels()).rejects.toThrow(/已过期/);
+    await expect(account.passStatus()).rejects.toThrow(/已过期/);
   });
 });
 
@@ -237,7 +186,11 @@ describe("Owlpin sign-in in the browser", () => {
     expect(q).toMatchObject({ response_type: "code", client_id: "doc-studio", scope: "account", code_challenge_method: "S256" });
     expect(q.redirect_uri).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/callback$/);
 
-    const calls = mockFetch(() => json({ token: "jwt-new", exp: inDays(30), user: { id: 9, email: "new@b.cn", name: "新用户" } }));
+    const calls = mockFetch((c) =>
+      c.url.endsWith("/api/llm/v1/pass")
+        ? json({ passUntil: "2026-12-02T10:00:00.000Z", active: true, trialStarted: true })
+        : json({ token: "jwt-new", exp: inDays(30), user: { id: 9, email: "new@b.cn", name: "新用户" } }),
+    );
     const res = await back({ code: "the-code", state: q.state });
     expect(res.status).toBe(200);
     expect(await res.text()).toContain("登录成功");
@@ -252,6 +205,9 @@ describe("Owlpin sign-in in the browser", () => {
     const s = readSubscriptions();
     expect(s.owlpin).toMatchObject({ token: "jwt-new", user: { id: "9", email: "new@b.cn", name: "新用户" } });
     expect(s.active).toBe("owlpin");
+    // then checks the pass with the new token, which starts a new account's free trial
+    await vi.waitFor(() => expect(calls.some((c) => c.url === "https://owlpin.test/api/llm/v1/pass")).toBe(true));
+    expect(calls.find((c) => c.url.endsWith("/pass"))!.headers.get("authorization")).toBe("JWT jwt-new");
   });
 
   it("takes over from a chosen subscription: signing in asks for the Owlpin model", async () => {

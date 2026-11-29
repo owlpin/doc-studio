@@ -55,8 +55,8 @@ export function App() {
   );
   /** No model is usable yet (nothing signed in, or the sign-in lapsed): prompt to sign in. */
   const [needsModel, setNeedsModel] = useState(false);
-  /** The free Owlpin model is in use: it runs one task at a time. */
-  const [freeModel, setFreeModel] = useState(false);
+  /** The Owlpin account is in use: its model runs one task per user at a time. */
+  const [singleTask, setSingleTask] = useState(false);
   const modelCheck = useRef(0);
   const refreshModelState = useCallback(() => {
     if (!bridge) return;
@@ -67,7 +67,7 @@ export function App() {
         if (n !== modelCheck.current) return;
         // By sign-in state, not by whether a model resolved: a signed-in user offline is not asked to sign in.
         setNeedsModel(!(v.owlpin.signedIn && !v.owlpin.expired) && !v.subscriptions.some((s) => s.signedIn));
-        setFreeModel(v.active === "owlpin" && !v.owlpin.paid);
+        setSingleTask(v.active === "owlpin");
       })
       .catch(() => {});
   }, []);
@@ -353,6 +353,10 @@ export function App() {
     setSettingsTab("model");
     setSettingsOpen(true);
   }, []);
+  const openPass = useCallback(() => {
+    setSettingsTab("pass");
+    setSettingsOpen(true);
+  }, []);
   const onCompare = useCallback((doc: DocMeta, parentId: string) => {
     setActiveId(doc.id);
     setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
@@ -451,16 +455,16 @@ export function App() {
                   onClearSelection={() => setSelection(null)}
                   needsModel={needsModel}
                   onOpenSettings={openSettings}
+                  onOpenPass={openPass}
                   onOpenDoc={openFromChat}
                   takePendingFocus={takePendingFocus}
                   onSwitchSession={switchSession}
                   onDeleteSession={deleteSession}
                   onLeave={onLeave}
-                  freeModel={freeModel}
+                  singleTask={singleTask}
                   background={watchedList}
                   groupName={groupName}
                   onShowConversation={showConversation}
-                  onModelChanged={refreshModelState}
                 />
               )}
             </ResizablePanel>

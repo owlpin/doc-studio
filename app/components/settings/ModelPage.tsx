@@ -1,17 +1,17 @@
-import { ChevronRight, Coins, ExternalLink, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { ChevronRight, ExternalLink, Loader2, LogOut, PlugZap, Ticket } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { bridge, type ModelOption, type SettingsView } from "@/lib/bridge";
+import { bridge, type SettingsView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
-import { BrowserSignIn, cleanIpcError, formatCredits, ModelSelect, Notice, type OwlpinCredits, type Result, type SettingsTab, useBrowserSignIn } from "./shared";
+import { BrowserSignIn, cleanIpcError, Notice, type OwlpinPassState, passSummary, type Result, type SettingsTab, useBrowserSignIn } from "./shared";
 import { SubscriptionCard } from "./SubscriptionCard";
-import { CREDIT_SHOP_URL } from "../../../electron/links";
+import { PASS_SHOP_URL } from "../../../electron/links";
 
 /** Every model source in one list: 云鸮小助 first, then the third-party subscriptions. */
 export function ModelPage(props: {
   view: SettingsView;
-  credits: OwlpinCredits;
+  pass: OwlpinPassState;
   onChanged: (v?: SettingsView) => void;
   onGoto: (tab: SettingsTab) => void;
 }) {
@@ -27,26 +27,23 @@ export function ModelPage(props: {
 }
 
 /**
- * The Owlpin account: signed in (and signed up) in the browser. Signed in: the free model or a paid one
- * (billed in Doc Studio credits); the balance links to the credits page.
+ * The Owlpin account: signed in (and signed up) in the browser. Signed in: GLM-4.7-Flash, usable while the
+ * Doc Studio pass (周卡 / 月卡) is active; the pass line links to the pass page.
  */
 function OwlpinCard({
   view,
-  credits,
+  pass: passState,
   onChanged,
   onGoto,
 }: {
   view: SettingsView;
-  credits: OwlpinCredits;
+  pass: OwlpinPassState;
   onChanged: (v?: SettingsView) => void;
   onGoto: (tab: SettingsTab) => void;
 }) {
   const o = view.owlpin;
   const active = view.active === "owlpin";
-  const [busy, setBusy] = useState<"test" | "use" | "logout" | "models" | null>(null);
-  const [models, setModels] = useState<ModelOption[] | null>(null);
-  // "" = the free model
-  const [model, setModel] = useState(o.modelId ?? "");
+  const [busy, setBusy] = useState<"test" | "use" | "logout" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
   // Another source took over: the "已切换…" notice no longer holds.
   useEffect(() => {
@@ -77,33 +74,8 @@ function OwlpinCard({
       onChanged(await bridge!.owlpin.logout());
     });
   const signedOut = !o.signedIn || o.expired;
-
-  useEffect(() => setModel(o.modelId ?? ""), [o.modelId]);
-
-  const loadModels = useCallback(async () => {
-    if (!bridge) return;
-    setBusy("models");
-    try {
-      setModels(await bridge.owlpin.models());
-    } catch (e) {
-      setResult({ ok: false, message: cleanIpcError(e) });
-    } finally {
-      setBusy(null);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (signedOut) {
-      setModels(null);
-      return;
-    }
-    void loadModels();
-  }, [signedOut, o.email, loadModels]);
-
-  const chosen = models?.find((m) => m.id === model);
-  const chosenName = chosen?.name ?? (model ? model : o.model);
-  const chosenPaid = Boolean(model);
-  const { balance } = credits;
+  const { pass } = passState;
+  const lapsed = pass !== null && !pass.active;
 
   return (
     <section className={cn("space-y-3 rounded-lg border p-4", active && !o.expired && "border-primary/50 bg-primary/[0.03]")}>
@@ -116,7 +88,7 @@ function OwlpinCard({
       {signedOut ? (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            {o.expired ? "登录已过期，请重新登录。" : "在浏览器中登录或注册云鸮小助账号。"}
+            {o.expired ? "登录已过期，请重新登录。" : "在浏览器中登录或注册云鸮小助账号，新账号赠送免费试用。"}
           </p>
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
@@ -131,55 +103,31 @@ function OwlpinCard({
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="space-y-1">
-            <div className="flex items-center gap-2">
-              <label htmlFor="model-owlpin" className="shrink-0 text-xs text-muted-foreground">
-                模型
-              </label>
-              <ModelSelect
-                id="model-owlpin"
-                value={model}
-                onChange={(e) => setModel(e.target.value)}
-                disabled={!models}
-              >
-                {!models && <option value={model}>{model ? chosenName : "加载中…"}</option>}
-                {models?.map((m) => (
-                  <option key={m.id} value={m.free ? "" : m.id}>
-                    {m.name}
-                    {m.free ? "（免费）" : "（消耗积分）"}
-                  </option>
-                ))}
-                {models && model && !chosen && <option value={model}>{model}（已下线）</option>}
-              </ModelSelect>
-              <Button variant="ghost" size="icon" className="size-8" title="刷新模型列表" disabled={busy !== null} onClick={() => void loadModels()}>
-                <RefreshCw className={cn(busy === "models" && "animate-spin")} />
-              </Button>
-            </div>
-            <p className="text-[11px] text-muted-foreground">
-              {chosenPaid ? "付费模型按用量扣 Doc Studio 积分。" : "免费模型，高峰时可能需要排队。"}
-            </p>
+          <div className="flex items-center gap-2 text-xs">
+            <span className="shrink-0 text-muted-foreground">模型</span>
+            <span className="font-medium">{o.model}</span>
           </div>
 
           <button
             type="button"
             className="flex w-full items-center gap-2 rounded-md bg-muted/40 px-3 py-2 text-left text-xs hover:bg-muted/70"
-            onClick={() => onGoto("credits")}
+            onClick={() => onGoto("pass")}
           >
-            <Coins className="size-3.5 text-muted-foreground" />
-            <span className="font-medium">Doc Studio 积分</span>
-            <span className={cn("tabular-nums", balance && balance.neurons <= 0 && "text-destructive")}>
-              {balance ? formatCredits(balance.neurons) : credits.busy ? "读取中…" : "—"}
+            <Ticket className="size-3.5 text-muted-foreground" />
+            <span className="font-medium">周卡 / 月卡</span>
+            <span className={cn("min-w-0 truncate", lapsed && "text-destructive")}>
+              {pass ? passSummary(pass) : passState.busy ? "读取中…" : "—"}
             </span>
-            <span className="ml-auto flex items-center text-muted-foreground">
-              兑换与明细
+            <span className="ml-auto flex shrink-0 items-center text-muted-foreground">
+              兑换
               <ChevronRight className="size-3.5" />
             </span>
           </button>
-          {balance && balance.neurons <= 0 && (
+          {lapsed && (
             <p className="flex items-center gap-1 text-xs text-destructive">
-              积分已用完，付费模型暂时不能用。
-              <a href={CREDIT_SHOP_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 underline">
-                购买积分 <ExternalLink className="size-3" />
+              {pass.passUntil ? "周卡 / 月卡已到期" : "还没有开通周卡 / 月卡"}，开通后才能对话。
+              <a href={PASS_SHOP_URL} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 underline">
+                购买 <ExternalLink className="size-3" />
               </a>
             </p>
           )}
@@ -188,21 +136,21 @@ function OwlpinCard({
             <Button variant="ghost" size="sm" className="mr-auto" disabled={busy !== null} onClick={() => void logout()}>
               <LogOut /> 退出登录
             </Button>
-            <Button variant="outline" size="sm" disabled={busy !== null || !models} onClick={() => void run("test", () => bridge!.testSubscription("owlpin", model))}>
+            <Button variant="outline" size="sm" disabled={busy !== null} onClick={() => void run("test", () => bridge!.testSubscription("owlpin", ""))}>
               {busy === "test" ? <Loader2 className="animate-spin" /> : <PlugZap />} 测试连接
             </Button>
-            {(!active || model !== (o.modelId ?? "")) && (
+            {!active && (
               <Button
                 size="sm"
                 disabled={busy !== null}
                 onClick={() =>
                   void run("use", async () => {
-                    onChanged(await bridge!.setActive("owlpin", model));
-                    return { ok: true, message: `已切换，下一条消息起使用 ${chosenName}` };
+                    onChanged(await bridge!.setActive("owlpin", ""));
+                    return { ok: true, message: `已切换，下一条消息起使用 ${o.model}` };
                   })
                 }
               >
-                {busy === "use" && <Loader2 className="animate-spin" />} {active ? "保存模型" : "设为当前"}
+                {busy === "use" && <Loader2 className="animate-spin" />} 设为当前
               </Button>
             )}
           </div>

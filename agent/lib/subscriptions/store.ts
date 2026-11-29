@@ -17,7 +17,7 @@ export type AuthRecord = { type: "oauth"; access?: string; refresh?: string; exp
   unknown
 >;
 
-/** An Owlpin account sign-in (cn-owlpin-payload JWT): the free model, or paid models billed in Doc Studio credits. */
+/** An Owlpin account sign-in (cn-owlpin-payload JWT): chats with GLM-4.7-Flash while the Doc Studio pass is active. */
 export type OwlpinAuth = { token: string; /** expiry, seconds since epoch (the API's `exp`) */ exp: number; user: { id: string; email: string; name?: string } };
 
 /** Where the agent's model comes from: the Owlpin account or a signed-in subscription. */
@@ -29,8 +29,6 @@ export type SubscriptionsFile = {
   model: Partial<Record<SubscriptionId, string>>;
   auth: Partial<Record<SubscriptionId, AuthRecord>>;
   owlpin?: OwlpinAuth;
-  /** The Owlpin model chosen in Settings: a paid model id; unset = the free model. */
-  owlpinModel?: string;
 };
 
 let cache: { file: string; stamp: string; value: SubscriptionsFile } | undefined;
@@ -44,7 +42,6 @@ export function readSubscriptions(file = subscriptionsFile()): SubscriptionsFile
     const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<SubscriptionsFile>;
     const value: SubscriptionsFile = { active: raw.active, model: raw.model ?? {}, auth: raw.auth ?? {} };
     if (isOwlpinAuth(raw.owlpin)) value.owlpin = raw.owlpin;
-    if (typeof raw.owlpinModel === "string" && raw.owlpinModel) value.owlpinModel = raw.owlpinModel;
     cache = { file, stamp, value };
     return value;
   } catch {

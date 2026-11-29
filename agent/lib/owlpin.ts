@@ -3,9 +3,9 @@ import type { OwlpinAuth } from "./subscriptions/store";
 import { timedFetch } from "./timed-fetch";
 
 /**
- * The Owlpin account (cn-owlpin-payload). Signed-in users chat through the backend's OpenAI-compatible
- * proxy (`/api/llm/v1/chat/completions`): the free GLM-4.7-Flash, or paid models (Cloudflare Workers AI)
- * billed in Doc Studio credits (`/api/llm/v1/models`, `/api/llm/v1/balance`, redeem codes). The backend
+ * The Owlpin account (cn-owlpin-payload). Signed-in users chat with GLM-4.7-Flash through the OpenAI-compatible
+ * proxy (`/api/llm/v1/chat/completions`, served in China by cn-owlpin-chat) while their Doc Studio pass
+ * (周卡 / 月卡, redeemed from codes; new accounts get a short trial) is active: `/api/llm/v1/pass`. The backend
  * holds the model keys; the app only ever sends the user's JWT.
  */
 
@@ -22,31 +22,19 @@ export const OWLPIN_OAUTH_CLIENT_ID = "doc-studio";
 
 export const OWLPIN_LABEL = "云鸮小助账号";
 
-export const FREE_MODEL = { id: "glm-4.7-flash", name: "GLM-4.7-Flash", contextWindow: 128_000 } as const;
+/** The one model an Owlpin account chats with. */
+export const OWLPIN_MODEL = { id: "glm-4.7-flash", name: "GLM-4.7-Flash", contextWindow: 128_000 } as const;
 
 /** Treat a sign-in as expired a minute early, so a request doesn't start with a token about to lapse. */
 export function owlpinExpired(auth: Pick<OwlpinAuth, "exp">, now = Date.now()): boolean {
   return !auth.exp || auth.exp * 1000 - 60_000 <= now;
 }
 
-/** Whether an Owlpin model id is the free model (unset counts as free). */
-export function isFreeOwlpinModel(id: string | undefined): boolean {
-  return !id || id === FREE_MODEL.id;
-}
-
-/** A short display name: the free model's name, or the last segment of a paid id (`@cf/meta/llama-4-scout` → `llama-4-scout`). */
-export function owlpinModelName(id: string | undefined): string {
-  if (isFreeOwlpinModel(id)) return FREE_MODEL.name;
-  return id!.split("/").filter(Boolean).pop() ?? id!;
-}
-
 /**
- * An AI SDK model through the Owlpin proxy, authenticated as the signed-in user: the free model (served by the
- * in-China chat service, no credits) or a paid model (Cloudflare Workers AI, billed in Doc Studio credits).
- * `Accept-Language` makes the proxy's errors (402 out of credits, 429 busy, …) come back in Chinese; the AI SDK
- * surfaces their `error.message`.
+ * An AI SDK model through the Owlpin proxy, authenticated as the signed-in user. `Accept-Language` makes the
+ * proxy's errors (402 no active pass, 429 busy, …) come back in Chinese; the AI SDK surfaces their `error.message`.
  */
-export async function createOwlpinModel(auth: OwlpinAuth, modelId: string = FREE_MODEL.id): Promise<LanguageModelV4> {
+export async function createOwlpinModel(auth: OwlpinAuth): Promise<LanguageModelV4> {
   const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
   // The provider name is our own, so eve attaches no vendor tools (web_search) to it.
   return createOpenAICompatible({
@@ -55,5 +43,5 @@ export async function createOwlpinModel(auth: OwlpinAuth, modelId: string = FREE
     headers: { Authorization: `JWT ${auth.token}`, "X-Owlpin-Client": OWLPIN_CLIENT, "Accept-Language": "zh-CN" },
     includeUsage: true,
     fetch: timedFetch(),
-  })(modelId) as LanguageModelV4;
+  })(OWLPIN_MODEL.id) as LanguageModelV4;
 }

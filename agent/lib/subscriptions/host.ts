@@ -1,6 +1,6 @@
 import type { LanguageModelV4, LanguageModelV4Content, LanguageModelV4GenerateResult, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import type { AuthorizeResult, ModelEntry, PluginAuth, PluginHooks, UsageResult } from "./plugins.mjs";
-import { createOwlpinModel, FREE_MODEL, isFreeOwlpinModel, OWLPIN_LABEL, owlpinExpired } from "../owlpin";
+import { createOwlpinModel, OWLPIN_LABEL, OWLPIN_MODEL, owlpinExpired } from "../owlpin";
 import { readSubscriptions, updateSubscriptions, type AuthRecord, type ModelSource, type SubscriptionId } from "./store";
 import { timedFetch } from "../timed-fetch";
 
@@ -305,18 +305,18 @@ const OWLPIN_EXPIRED = "云鸮小助账号登录已过期，请在「设置」�
 
 /**
  * The model the agent should use now: the chosen source when it is still signed in; otherwise the
- * Owlpin account (free) first, then the first signed-in subscription.
+ * Owlpin account first, then the first signed-in subscription.
  */
 export async function resolveActive(): Promise<ActiveModel> {
   const s = readSubscriptions();
   const owlpinOk = s.owlpin && !owlpinExpired(s.owlpin);
   if (s.active === "owlpin") {
-    if (owlpinOk) return owlpinActive(s.owlpinModel);
+    if (owlpinOk) return owlpinActive();
     // Chosen but lapsed: say so rather than silently switching to a paid subscription.
     if (s.owlpin) throw new Error(OWLPIN_EXPIRED);
   }
   const chosen = s.active && s.active !== "owlpin" && s.auth[s.active] ? s.active : undefined;
-  if (!chosen && owlpinOk) return owlpinActive(s.owlpinModel);
+  if (!chosen && owlpinOk) return owlpinActive();
   const id = chosen ?? SUBSCRIPTIONS.find((x) => s.auth[x.id])?.id;
   if (!id) throw new Error(s.owlpin ? OWLPIN_EXPIRED : NO_MODEL);
   const label = subscriptionById(id)!.label;
@@ -332,15 +332,9 @@ export async function resolveActive(): Promise<ActiveModel> {
   return { id, label, model, contextWindow: contextOf(id, model) };
 }
 
-/**
- * The Owlpin model: the paid model chosen in Settings, or the free one. Paid (Workers AI) models' context
- * windows differ and the list doesn't say, so they get the conservative default.
- */
-function owlpinActive(model: string | undefined): ActiveModel {
-  if (isFreeOwlpinModel(model)) {
-    return { id: "owlpin", label: OWLPIN_LABEL, model: FREE_MODEL.id, contextWindow: FREE_MODEL.contextWindow };
-  }
-  return { id: "owlpin", label: OWLPIN_LABEL, model: model!, contextWindow: DEFAULT_CONTEXT };
+/** The Owlpin account always chats with its one model (GLM-4.7-Flash). */
+function owlpinActive(): ActiveModel {
+  return { id: "owlpin", label: OWLPIN_LABEL, model: OWLPIN_MODEL.id, contextWindow: OWLPIN_MODEL.contextWindow };
 }
 
 /** The AI SDK model for a resolved source. */
@@ -349,8 +343,7 @@ export async function createActiveModel(active: Pick<ActiveModel, "id" | "model"
     const auth = readSubscriptions().owlpin;
     if (!auth) throw new Error(NO_MODEL);
     if (owlpinExpired(auth)) throw new Error(OWLPIN_EXPIRED);
-    // an empty model (e.g. Settings testing the free model) means the free one
-    return createOwlpinModel(auth, isFreeOwlpinModel(active.model) ? FREE_MODEL.id : active.model);
+    return createOwlpinModel(auth);
   }
   return createSubscriptionModel(active.id, active.model);
 }

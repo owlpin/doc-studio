@@ -172,10 +172,8 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     owlpin.logout();
     return view();
   });
-  ipcMain.handle("owlpin:models", () => settings.owlpinModels());
-  ipcMain.handle("owlpin:balance", () => owlpin.balance());
+  ipcMain.handle("owlpin:pass", () => owlpin.passStatus());
   ipcMain.handle("owlpin:redeem", (_e, code: string) => owlpin.redeem(String(code ?? "")));
-  ipcMain.handle("owlpin:history", (_e, page: number) => owlpin.creditHistory(Number(page) || 1));
 }
 
 /** Notify renderers when documents are added/removed (imports or tool output from the eve server). */
