@@ -27,7 +27,7 @@ export function ModelPage(props: {
 }
 
 /**
- * The Owlpin account: signed in (and signed up) in the browser. Signed in: GLM-4.7-Flash, usable while the
+ * The Owlpin account: signed in (and signed up) in the browser. Signed in: the "Auto" model, usable while the
  * Doc Studio pass (周卡 / 月卡) is active; the pass line links to the pass page.
  */
 function OwlpinCard({
@@ -146,7 +146,7 @@ function OwlpinCard({
                 onClick={() =>
                   void run("use", async () => {
                     onChanged(await bridge!.setActive("owlpin", ""));
-                    return { ok: true, message: `已切换，下一条消息起使用 ${o.model}` };
+                    return { ok: true, message: "已切换到云鸮小助，下一条消息起生效" };
                   })
                 }
               >

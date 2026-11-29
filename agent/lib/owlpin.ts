@@ -22,8 +22,11 @@ export const OWLPIN_OAUTH_CLIENT_ID = "doc-studio";
 
 export const OWLPIN_LABEL = "云鸮小助账号";
 
-/** The one model an Owlpin account chats with. */
-export const OWLPIN_MODEL = { id: "glm-4.7-flash", name: "GLM-4.7-Flash", contextWindow: 128_000 } as const;
+/**
+ * The Owlpin account's model. The chat service picks the real model (GLM-4.7-Flash first, a relay's model when it's
+ * busy) and ignores `id`, so the app only ever shows "Auto".
+ */
+export const OWLPIN_MODEL = { id: "glm-4.7-flash", name: "Auto", contextWindow: 128_000 } as const;
 
 /** Treat a sign-in as expired a minute early, so a request doesn't start with a token about to lapse. */
 export function owlpinExpired(auth: Pick<OwlpinAuth, "exp">, now = Date.now()): boolean {
