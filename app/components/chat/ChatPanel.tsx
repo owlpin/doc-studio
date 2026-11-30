@@ -99,6 +99,8 @@ type Props = {
   onDeleteSession: (sessionId: string) => void;
   /** The panel is going away (another group or conversation): what its conversation was doing. */
   onLeave: (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => void;
+  /** What the conversation on screen is doing now (`undefined`: idle, or the panel went away). */
+  onActivity?: (activity: Activity | undefined) => void;
   ref?: Ref<ChatPanelHandle>;
 };
 
@@ -122,6 +124,7 @@ export function ChatPanel({
   onSwitchSession,
   onDeleteSession,
   onLeave,
+  onActivity,
   ref,
 }: Props) {
   // The agent learns which document the user is looking at through clientContext on every turn.
@@ -297,6 +300,13 @@ export function ChatPanel({
     working: !stuck && !resuming && (turnOpen || agent.status === "busy"),
     waitingOnUser: activityOf(agent) === "waiting",
   });
+
+  // The preview holds saves back while a turn may still be writing to the document.
+  const liveActivity = agent.status === "resuming" ? "busy" : activityOf(agent);
+  const onActivityRef = useRef(onActivity);
+  onActivityRef.current = onActivity;
+  useEffect(() => onActivityRef.current?.(liveActivity), [liveActivity]);
+  useEffect(() => () => onActivityRef.current?.(undefined), []);
 
   // Leaving: keep the events for switching back, and say whether the conversation is still working.
   const latest = useRef(agent);

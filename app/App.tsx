@@ -188,6 +188,13 @@ export function App() {
     });
   }, []);
   const activity = useMemo(() => groupActivity(Object.values(watched)), [watched]);
+  /** The conversation on screen (followed by its panel, not in `watched`). */
+  const [chatActivity, setChatActivity] = useState<Activity | undefined>();
+  // A turn still running may write to the document: hold saves back until it's done. The on-screen
+  // conversation (whatever its group) and background ones of the document's group or the general one.
+  const aiBusy =
+    chatActivity === "busy" ||
+    (activeDoc !== undefined && (activity[activeDoc.rootId] === "busy" || activity[GENERAL_GROUP] === "busy"));
   /** Which group the panel being unmounted showed (set at render, read in its cleanup). */
   const shownGroup = useRef(groupKey);
   /** Groups whose last document was removed: their panel's cleanup must not start following them again. */
@@ -429,6 +436,7 @@ export function App() {
                   onSwitchSession={switchSession}
                   onDeleteSession={deleteSession}
                   onLeave={onLeave}
+                  onActivity={setChatActivity}
                 />
               )}
             </ResizablePanel>
@@ -457,6 +465,7 @@ export function App() {
                   blank={activeBlank}
                   docs={allDocs}
                   compareRequest={compareRequest}
+                  aiBusy={aiBusy}
                 />
               </aside>
             </ResizablePanel>

@@ -44,6 +44,7 @@ export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelecti
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
 const SAVE_VERSION_KEY = isMac ? "⌥⌘S" : "Ctrl+Alt+S";
+const AI_BUSY = "AI 正在处理，完成后再保存";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -58,6 +59,7 @@ function PreviewPanelImpl({
   blank = false,
   docs = [],
   compareRequest = null,
+  aiBusy = false,
 }: {
   doc: DocMeta | undefined;
   /** A document was selected but isn't in the list yet (just produced by a tool). */
@@ -74,6 +76,8 @@ function PreviewPanelImpl({
   /** All documents (to offer versions to compare with). */
   docs?: DocMeta[];
   compareRequest?: CompareRequest | null;
+  /** An AI conversation is still working (it may write to this document): saving waits for it. */
+  aiBusy?: boolean;
 }) {
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [sheet, setSheet] = useState<string | undefined>();
@@ -212,6 +216,7 @@ function PreviewPanelImpl({
 
   async function commit() {
     if (!doc || !bridge) return;
+    if (aiBusy) return flash(AI_BUSY);
     setBusyDoc(doc.id);
     setSaving("version");
     try {
@@ -229,6 +234,7 @@ function PreviewPanelImpl({
   /** Save over this document; the previous file stays reachable as a backup in 版本对比. */
   async function save() {
     if (!doc || !bridge) return;
+    if (aiBusy) return flash(AI_BUSY);
     if (!canSaveInPlace) {
       if (doc.ext === "csv") flash("CSV 只能保存一个工作表，已改为保存为新版本（.xlsx）");
       return void commit();
@@ -260,6 +266,7 @@ function PreviewPanelImpl({
   /** Put the backup being compared back as this document's content. */
   function restore(backup: DocMeta) {
     if (!doc || !bridge) return;
+    if (aiBusy) return flash(AI_BUSY);
     if (mode !== "clean") return flash(mode === "review" ? "先接受或拒绝 AI 提议的修改，再恢复备份" : "有未保存的修改：请先保存或放弃，再恢复备份");
     if (!window.confirm(`把「${doc.name}」恢复为${backupLabel(backup)}的内容？\n\n当前内容会自动备份，之后仍可找回。`)) return;
     void mutate(async () => {
@@ -412,9 +419,9 @@ function PreviewPanelImpl({
           <Button
             variant={canSaveInPlace ? "outline" : "default"}
             size="xs"
-            disabled={busy}
+            disabled={busy || aiBusy}
             onClick={() => void commit()}
-            title={`另存为一个新版本，当前版本不变（${canSaveInPlace ? SAVE_VERSION_KEY : `${MOD}S`}）`}
+            title={aiBusy ? AI_BUSY : `另存为一个新版本，当前版本不变（${canSaveInPlace ? SAVE_VERSION_KEY : `${MOD}S`}）`}
           >
             {saving === "version" ? (
               <>
@@ -425,7 +432,12 @@ function PreviewPanelImpl({
             )}
           </Button>
           {canSaveInPlace && (
-            <Button size="xs" disabled={busy} onClick={() => void save()} title={`保存到当前版本，保存前的内容会自动备份（${MOD}S）`}>
+            <Button
+              size="xs"
+              disabled={busy || aiBusy}
+              onClick={() => void save()}
+              title={aiBusy ? AI_BUSY : `保存到当前版本，保存前的内容会自动备份（${MOD}S）`}
+            >
               {saving === "save" ? (
                 <>
                   <Loader2 className="animate-spin" /> 保存中…
@@ -459,7 +471,12 @@ function PreviewPanelImpl({
           <Button variant="ghost" size="xs" onClick={() => onSave(versus.id)}>
             另存为…
           </Button>
-          <Button size="xs" disabled={busy} onClick={() => restore(versus)} title="用这份备份替换当前内容（当前内容也会自动备份）">
+          <Button
+            size="xs"
+            disabled={busy || aiBusy}
+            onClick={() => restore(versus)}
+            title={aiBusy ? AI_BUSY : "用这份备份替换当前内容（当前内容也会自动备份）"}
+          >
             恢复此版本
           </Button>
         </div>
