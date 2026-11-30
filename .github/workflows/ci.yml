@@ -17,6 +17,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      # Chart images in Word reports need a CJK font (agent/lib/chart-image.ts looks for Noto Sans CJK on Linux).
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
