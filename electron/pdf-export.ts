@@ -19,21 +19,20 @@ export async function exportPdf(opts: { appUrl: string; docId: string; outPath: 
     },
   });
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  let timer: NodeJS.Timeout | undefined;
+  let onReady: ((e: Electron.IpcMainEvent, error: string | null) => void) | undefined;
   try {
     const ready = new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        ipcMain.removeListener("print:ready", onReady);
-        reject(new Error("导出 PDF 超时：文档没有渲染完成"));
-      }, READY_TIMEOUT_MS);
-      function onReady(e: Electron.IpcMainEvent, error: string | null) {
+      timer = setTimeout(() => reject(new Error("导出 PDF 超时：文档没有渲染完成")), READY_TIMEOUT_MS);
+      onReady = (e, error) => {
         if (e.sender !== win.webContents) return;
-        clearTimeout(timer);
-        ipcMain.removeListener("print:ready", onReady);
         if (error) reject(new Error(`导出 PDF 失败：${error}`));
         else resolve();
-      }
+      };
       ipcMain.on("print:ready", onReady);
     });
+    // If loadURL fails, nobody awaits `ready`: its rejection must not go unhandled.
+    ready.catch(() => {});
     await win.loadURL(`${opts.appUrl}#print=${encodeURIComponent(opts.docId)}`);
     await ready;
     const pdf = await win.webContents.printToPDF({
@@ -46,6 +45,8 @@ export async function exportPdf(opts: { appUrl: string; docId: string; outPath: 
     });
     await writeFile(opts.outPath, pdf);
   } finally {
+    clearTimeout(timer);
+    if (onReady) ipcMain.removeListener("print:ready", onReady);
     win.destroy();
   }
 }

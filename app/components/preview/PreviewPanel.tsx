@@ -44,7 +44,10 @@ export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelecti
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
 const SAVE_VERSION_KEY = isMac ? "⌥⌘S" : "Ctrl+Alt+S";
-const AI_BUSY = "AI 正在处理，完成后再保存";
+const AI_BUSY = "有 AI 对话正在处理，完成后再保存";
+
+/** An operation running on a document: a draft edit (accept/reject/undo/…), 保存, or 保存为新版本. */
+type Op = "edit" | "save" | "version";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -60,6 +63,7 @@ function PreviewPanelImpl({
   docs = [],
   compareRequest = null,
   aiBusy = false,
+  hasSelection = false,
 }: {
   doc: DocMeta | undefined;
   /** A document was selected but isn't in the list yet (just produced by a tool). */
@@ -78,15 +82,30 @@ function PreviewPanelImpl({
   compareRequest?: CompareRequest | null;
   /** An AI conversation is still working (it may write to this document): saving waits for it. */
   aiBusy?: boolean;
+  /** The app still holds a selection of this document (cleared by the chat chip's ×). */
+  hasSelection?: boolean;
 }) {
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [sheet, setSheet] = useState<string | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  /** The document an accept/reject/undo/save is running on: busy only while that one is shown. */
-  const [busyDoc, setBusyDoc] = useState<string | null>(null);
+  /**
+   * Accept/reject/undo/save running, per document: each one's buttons are busy only while it is
+   * shown, and finishing one document's operation leaves another's alone.
+   */
+  const [ops, setOps] = useState<Readonly<Record<string, Op>>>({});
+  const beginOp = useCallback((id: string, op: Op) => setOps((cur) => ({ ...cur, [id]: op })), []);
+  const endOp = useCallback(
+    (id: string) =>
+      setOps((cur) => {
+        if (!(id in cur)) return cur;
+        const next = { ...cur };
+        delete next[id];
+        return next;
+      }),
+    [],
+  );
   const clientApp = useClientApp(doc);
-  const [saving, setSaving] = useState<"save" | "version" | null>(null);
   const gridBox = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
 
@@ -100,6 +119,8 @@ function PreviewPanelImpl({
   }, []);
   const [versusId, setVersusId] = useState<string | null>(null);
   useEffect(() => setVersusId(null), [doc?.id]);
+  // Another document's load error isn't this one's.
+  useEffect(() => setError(null), [doc?.id]);
   // Runs after the reset above when a request selects the document at the same time.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
@@ -141,7 +162,12 @@ function PreviewPanelImpl({
   // document now shown, not the one it started on (whose preview would then be thrown away).
   const loadRef = useRef(load);
   loadRef.current = load;
-  const busy = busyDoc !== null && busyDoc === docId;
+  /** The document shown now, for operations that finish after the user may have switched. */
+  const shownId = useRef(docId);
+  shownId.current = docId;
+  const op = docId ? ops[docId] : undefined;
+  const busy = op !== undefined;
+  const saving = op === "save" || op === "version" ? op : null;
 
   // Agent edits and accept/reject from elsewhere arrive as draft-file changes.
   useEffect(() => bridge?.drafts.onChanged((id) => id === docId && void load()), [docId, load]);
@@ -166,18 +192,19 @@ function PreviewPanelImpl({
 
   const mutate = useCallback(
     async (fn: () => Promise<unknown>, done?: string) => {
-      setBusyDoc(docId ?? null);
+      const id = docId;
+      if (id) beginOp(id, "edit");
       try {
         await fn();
         if (done) flash(done);
       } catch (e) {
         flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
       } finally {
-        setBusyDoc(null);
+        if (id) endOp(id);
         await loadRef.current();
       }
     },
-    [flash, docId],
+    [flash, docId, beginOp, endOp],
   );
 
   const onSheetSelection = useCallback(
@@ -217,17 +244,17 @@ function PreviewPanelImpl({
   async function commit() {
     if (!doc || !bridge) return;
     if (aiBusy) return flash(AI_BUSY);
-    setBusyDoc(doc.id);
-    setSaving("version");
+    const id = doc.id;
+    beginOp(id, "version");
     try {
-      const { meta, warnings } = await bridge.drafts.commit(doc.id);
+      const { meta, warnings } = await bridge.drafts.commit(id);
       flash(`已保存为「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
-      onOpenDoc(meta.id);
+      // Only when the user is still on it: switching documents meanwhile must not be undone.
+      if (shownId.current === id) onOpenDoc(meta.id);
     } catch (e) {
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
     } finally {
-      setBusyDoc(null);
-      setSaving(null);
+      endOp(id);
     }
   }
 
@@ -246,22 +273,27 @@ function PreviewPanelImpl({
       )
     )
       return;
-    setBusyDoc(doc.id);
-    setSaving("save");
+    const id = doc.id;
+    beginOp(id, "save");
     try {
-      const { warnings } = await bridge.drafts.save(doc.id);
+      const { warnings } = await bridge.drafts.save(id);
       const hint = firstSave() ? `。${MOD}S 现在直接保存到当前文档，要另存一个新版本请用 ${SAVE_VERSION_KEY}` : "";
       flash(`已保存${warnings.length ? `（${warnings.join("；")}）` : "，保存前的内容可在「与其他版本对比」中查看或恢复"}${hint}`);
     } catch (e) {
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
     } finally {
-      setBusyDoc(null);
-      setSaving(null);
+      endOp(id);
       await loadRef.current();
     }
   }
 
-  const accept = () => doc && bridge && void mutate(() => bridge!.drafts.accept(doc.id), "已接受修改");
+  const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
+  // Only what the user sees: a proposal the AI added meanwhile makes the backend refuse (shown as a notice).
+  const accept = () => {
+    if (!doc || !bridge) return;
+    const seen = pending.map((e) => e.id);
+    void mutate(() => bridge!.drafts.accept(doc.id, seen), "已接受修改");
+  };
 
   /** Put the backup being compared back as this document's content. */
   function restore(backup: DocMeta) {
@@ -269,9 +301,11 @@ function PreviewPanelImpl({
     if (aiBusy) return flash(AI_BUSY);
     if (mode !== "clean") return flash(mode === "review" ? "先接受或拒绝 AI 提议的修改，再恢复备份" : "有未保存的修改：请先保存或放弃，再恢复备份");
     if (!window.confirm(`把「${doc.name}」恢复为${backupLabel(backup)}的内容？\n\n当前内容会自动备份，之后仍可找回。`)) return;
+    const id = doc.id;
     void mutate(async () => {
-      await bridge!.drafts.restoreBackup(doc.id, backup.id);
-      setVersusId(null);
+      await bridge!.drafts.restoreBackup(id, backup.id);
+      // A comparison opened on another document meanwhile stays.
+      if (shownId.current === id) setVersusId(null);
     }, `已恢复为${backupLabel(backup)}的内容`);
   }
 
@@ -353,7 +387,6 @@ function PreviewPanelImpl({
   }
 
   const { Icon } = docIcon(doc.format);
-  const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
   const unsaved = drafted?.draft.entries.length ?? 0;
 
   return (
@@ -543,6 +576,7 @@ function PreviewPanelImpl({
                 diff={excel.diff}
                 mode={mode}
                 onSelectionChange={onSheetSelection}
+                selected={hasSelection}
                 onAskColumn={
                   onAskAI &&
                   ((c) => {

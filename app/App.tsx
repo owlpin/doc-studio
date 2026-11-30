@@ -190,21 +190,27 @@ export function App() {
   const activity = useMemo(() => groupActivity(Object.values(watched)), [watched]);
   /** The conversation on screen (followed by its panel, not in `watched`). */
   const [chatActivity, setChatActivity] = useState<Activity | undefined>();
-  // A turn still running may write to the document: hold saves back until it's done. The on-screen
-  // conversation (whatever its group) and background ones of the document's group or the general one.
-  const aiBusy =
-    chatActivity === "busy" ||
-    (activeDoc !== undefined && (activity[activeDoc.rootId] === "busy" || activity[GENERAL_GROUP] === "busy"));
+  // A turn still running may write to the document: hold saves back until it's done. Any
+  // conversation, on screen or in the background: one is filed under the group it was left in, yet
+  // may be writing to a document of another group (e.g. one it opened with "@").
+  const aiBusy = chatActivity === "busy" || Object.values(watched).some((w) => w.activity === "busy");
   /** Which group the panel being unmounted showed (set at render, read in its cleanup). */
   const shownGroup = useRef(groupKey);
   /** Groups whose last document was removed: their panel's cleanup must not start following them again. */
   const droppedGroups = useRef(new Set<string>());
-  /** Conversations deleted from the history: likewise never followed again. */
+  const isGroupDropped = useCallback((key: string) => droppedGroups.current.has(key), []);
+  /**
+   * Conversations deleted from a group's history (`groupKey\nsessionId`): never followed again from
+   * that group. Per group: the same session may also be another group's (bindGroup), which keeps it.
+   */
   const deletedSessions = useRef(new Set<string>());
+  /** Followed conversations, for callbacks that must not change identity with them. */
+  const watchedRef = useRef(watched);
+  watchedRef.current = watched;
   const onLeave = useCallback(
     (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => {
       const key = shownGroup.current;
-      if (!key || !left.activity || droppedGroups.current.has(key) || deletedSessions.current.has(left.sessionId)) return;
+      if (!key || !left.activity || droppedGroups.current.has(key) || deletedSessions.current.has(`${key}\n${left.sessionId}`)) return;
       stops.current.get(left.sessionId)?.();
       stops.current.delete(left.sessionId);
       setWatchedActivity(left.sessionId, key, left.activity);
@@ -236,8 +242,10 @@ export function App() {
   const deleteSession = useCallback(
     (sessionId: string) => {
       if (!groupKey) return;
-      deletedSessions.current.add(sessionId);
-      stopWatching(sessionId);
+      deletedSessions.current.add(`${groupKey}\n${sessionId}`);
+      // Followed for another group (it continues there too): that group keeps following it.
+      const w = watchedRef.current[sessionId];
+      if (!w || w.groupKey === groupKey) stopWatching(sessionId);
       const shown = loadGroupSession(groupKey)?.sessionId === sessionId;
       removeGroupSession(groupKey, sessionId);
       if (shown) setSessionNonce((n) => n + 1);
@@ -437,6 +445,7 @@ export function App() {
                   onDeleteSession={deleteSession}
                   onLeave={onLeave}
                   onActivity={setChatActivity}
+                  isGroupDropped={isGroupDropped}
                 />
               )}
             </ResizablePanel>
@@ -466,6 +475,7 @@ export function App() {
                   docs={allDocs}
                   compareRequest={compareRequest}
                   aiBusy={aiBusy}
+                  hasSelection={current !== null}
                 />
               </aside>
             </ResizablePanel>

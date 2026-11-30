@@ -1,10 +1,10 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { watch, type FSWatcher } from "node:fs";
-import { copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createBlankDoc } from "../agent/lib/blank";
 import { DocumentStore } from "../agent/lib/document-store";
-import { IMPORT_FILTERS } from "../agent/lib/formats/registry";
+import { IMPORT_FILTERS, IMPORTABLE_EXTENSIONS } from "../agent/lib/formats/registry";
 import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
@@ -25,6 +25,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     store,
     render: (docId, dir, stem) => drafts.call("render", docId, dir, stem),
     draftVersion: (docId) => drafts.call("draftVersion", docId),
+    overwriteIfNoDraft: (docId, file) => drafts.call("overwriteIfNoDraft", docId, file),
     validate: (file) => drafts.call("validate", file),
     openPath: (file) => shell.openPath(file),
     onImported: (e) => broadcast("docs:externalImported", e),
@@ -55,11 +56,22 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     return Promise.all(res.filePaths.map((p) => store.importFile(p)));
   });
 
-  ipcMain.handle("docs:importPaths", async (_e, paths: string[]) => {
+  // Paths dropped on the window. The renderer could send any path: only regular files of an importable type.
+  ipcMain.handle("docs:importPaths", async (_e, paths: unknown) => {
     const imported = [];
     const errors: string[] = [];
-    for (const p of paths) {
+    for (const p of Array.isArray(paths) ? paths : []) {
+      if (typeof p !== "string" || !p || !path.isAbsolute(p)) {
+        errors.push(`${String(p)}：不是有效的文件路径`);
+        continue;
+      }
+      const ext = path.extname(p).slice(1).toLowerCase();
+      if (!(IMPORTABLE_EXTENSIONS as readonly string[]).includes(ext)) {
+        errors.push(`${path.basename(p)}：不支持的文件类型${ext ? ` .${ext}` : ""}（支持：${IMPORTABLE_EXTENSIONS.join(", ")}）`);
+        continue;
+      }
       try {
+        if (!(await stat(p)).isFile()) throw new Error("不是文件");
         imported.push(await store.importFile(p));
       } catch (error) {
         errors.push(`${path.basename(p)}：${(error as Error).message}`);
@@ -93,7 +105,9 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   // Drafts are written by the agent's tools (eve server); the preview only reviews, undoes and saves them.
   ipcMain.handle("drafts:undo", (_e, docId: string) => drafts.call("undo", docId));
   ipcMain.handle("drafts:redo", (_e, docId: string) => drafts.call("redo", docId));
-  ipcMain.handle("drafts:accept", (_e, docId: string) => drafts.call("accept", docId));
+  ipcMain.handle("drafts:accept", (_e, docId: string, expected?: string[]) =>
+    drafts.call("accept", docId, Array.isArray(expected) ? expected.map(String) : undefined),
+  );
   ipcMain.handle("drafts:reject", (_e, docId: string, entryId?: string, blockId?: string) =>
     drafts.call("reject", docId, entryId ?? undefined, blockId ? String(blockId) : undefined),
   );
@@ -135,7 +149,8 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
 
   ipcMain.handle("docs:remove", async (_e, docId: string) => {
     await drafts.call("discard", docId);
-    await external.forget(docId);
+    // A copy still open in the client must not keep the document from being deleted.
+    await external.forget(docId).catch((e) => console.error("[doc-studio] ending the client session:", e));
     await store.remove(docId);
     // Its backups go with it: nothing else shows them.
     for (const b of (await store.list()).filter((d) => d.backupOf === docId)) await store.remove(b.id);

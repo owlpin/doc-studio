@@ -42,7 +42,7 @@ const editSchema = z.discriminatedUnion("action", [
     id: z.string().describe("表格块 id"),
     row: z.number().int().min(1).describe("行号，从 1 开始"),
     col: z.number().int().min(1).describe("列号，从 1 开始"),
-    text: z.string().describe("单元格的新内容；单元格有多段时用 ¶ 分隔各段，占位符原样保留"),
+    text: z.string().describe("单元格的新内容；单元格有多段时用 ¶ 分隔各段（与 word_read 一致，文字本身的 ¶ 写作 \\¶），没改的段落照抄即可，占位符原样保留"),
     dropInline: z.boolean().optional(),
   }),
   z.object({

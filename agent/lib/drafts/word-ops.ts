@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { markdownToBlocks } from "../formats/word/markdown";
 
 /**
  * Word draft operations. They address top-level blocks by id (`b12` from the file, `n…` for
@@ -33,7 +34,8 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
     regex: z.boolean().optional(),
     caseSensitive: z.boolean().optional(),
   }),
-  z.object({ kind: z.literal("insert"), ...anchor, markdown: z.string(), prefix: z.string() }),
+  /** `skip`: indices (the number after `prefix` in their ids) of inserted blocks rejected in review. */
+  z.object({ kind: z.literal("insert"), ...anchor, markdown: z.string(), prefix: z.string(), skip: z.array(z.number().int().min(0)).optional() }),
   z.object({ kind: z.literal("delete"), ids: z.array(z.string()).min(1) }),
   z.object({ kind: z.literal("move"), ids: z.array(z.string()).min(1), ...anchor }),
   z.object({
@@ -75,13 +77,30 @@ export function opTargets(op: WordOp): string[] {
   }
 }
 
+/** Index of an inserted block (`<prefix><n>`, or a paragraph inside it) within its insert op. */
+function insertedIndex(op: Extract<WordOp, { kind: "insert" }>, id: string): number | undefined {
+  if (!id.startsWith(op.prefix)) return undefined;
+  const m = /^\d+/.exec(id.slice(op.prefix.length));
+  return m ? Number(m[0]) : undefined;
+}
+
 export function touches(op: WordOp, id: string): boolean {
+  if (op.kind === "insert") {
+    const k = insertedIndex(op, id);
+    return k !== undefined && !op.skip?.includes(k);
+  }
   return opTargets(op).some((t) => (t.endsWith("*") ? id.startsWith(t.slice(0, -1)) : t === id));
 }
 
 /** The op without block `id`, or null if nothing is left of it. */
 export function withoutBlock(op: WordOp, id: string): WordOp | null {
   if (!touches(op, id)) return op;
+  if (op.kind === "insert") {
+    // Only that block of a multi-block insert goes.
+    const skip = [...(op.skip ?? []), insertedIndex(op, id)!].sort((a, b) => a - b);
+    const left = markdownToBlocks(op.markdown, op.prefix).filter((b) => !skip.includes(Number(b.id.slice(op.prefix.length))));
+    return left.length ? { ...op, skip } : null;
+  }
   if (!("ids" in op)) return null;
   const ids = op.ids.filter((x) => x !== id);
   return ids.length ? { ...op, ids } : null;

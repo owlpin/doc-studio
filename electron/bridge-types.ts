@@ -168,7 +168,8 @@ export type DocStudioBridge = {
   drafts: {
     undo(docId: string): Promise<void>;
     redo(docId: string): Promise<void>;
-    accept(docId: string): Promise<void>;
+    /** `expected`: ids of the pending changes the user was shown; refused if the AI added others meanwhile. */
+    accept(docId: string, expected?: string[]): Promise<void>;
     /** Reject a pending entry (or all); for Word, `blockId` rejects only the changes to that block. */
     reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }>;
     discard(docId: string): Promise<void>;

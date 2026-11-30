@@ -89,11 +89,8 @@ export class DraftService {
   }
 
   async load(docId: string, draft?: DraftFile | null): Promise<Materialized> {
-    const meta = await this.docs.get(docId);
-    if (meta.format !== "excel") throw new Error(`文档「${meta.name}」不是表格（格式：${meta.format}）`);
+    const { meta, base, d } = draft === undefined ? await this.readConsistent(docId) : { ...(await this.readDoc(docId)), d: draft };
     const path = this.docs.filePath(meta);
-    const base = await this.read(path);
-    const d = draft === undefined ? await this.drafts.read(docId) : draft;
     const version = d?.version ?? -1;
     const hit = this.cache.get(docId);
     if (hit && hit.base === base && hit.version === version) {
@@ -126,6 +123,34 @@ export class DraftService {
     // A big sheet's states hold ~150 MB; reloading an evicted one is cheap (parsed-grid cache).
     if (this.cache.size > KEEP_DOCS) this.cache.delete(this.cache.keys().next().value!);
     return value;
+  }
+
+  private async readDoc(docId: string) {
+    const meta = await this.docs.get(docId);
+    if (meta.format !== "excel") throw new Error(`文档「${meta.name}」不是表格（格式：${meta.format}）`);
+    return { meta, base: await this.read(this.docs.filePath(meta)) };
+  }
+
+  /**
+   * The document and its draft as one consistent pair. Saving in place overwrites the file and
+   * then removes the draft, both under the draft's lock: reading the new file with the old draft
+   * would apply the saved changes twice. Lock-free: the draft read before and after the file must
+   * match, and no replacement may be in progress once the file was read (its marker exists from
+   * before the file is overwritten until after the draft is gone). Falls back to the lock.
+   */
+  private async readConsistent(docId: string) {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const before = await this.drafts.read(docId);
+      const doc = await this.readDoc(docId);
+      const busy = await this.drafts.isReplacing(docId);
+      const d = await this.drafts.read(docId);
+      if (!busy && (before?.version ?? -1) === (d?.version ?? -1)) return { ...doc, d };
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return this.drafts.locked(docId, async () => {
+      const d = await this.drafts.read(docId);
+      return { ...(await this.readDoc(docId)), d };
+    });
   }
 
   private checkpointsFor(docId: string, base: WorkbookGrid) {
@@ -223,8 +248,17 @@ export class DraftService {
     });
   }
 
-  async accept(docId: string): Promise<void> {
+  /**
+   * Accept every pending change. With `expected` (the pending entry ids the user was shown), refuse
+   * and change nothing if the pending set differs: the agent proposed something not yet seen.
+   */
+  async accept(docId: string, expected?: string[]): Promise<void> {
     await this.drafts.update(docId, (d) => {
+      if (expected) {
+        const pending = new Set(d.entries.filter((e) => e.status === "pending").map((e) => e.id));
+        const want = new Set(expected);
+        if (pending.size !== want.size || [...want].some((id) => !pending.has(id))) throw new Error("AI 又提出了新的修改，请先查看后再接受");
+      }
       for (const e of d.entries) e.status = "applied";
     });
   }
@@ -239,14 +273,27 @@ export class DraftService {
       // Re-validate the remaining pending entries in order.
       const m = await this.load(docId, { ...d, version: -2, entries: kept.filter((e) => e.status === "applied") });
       const state = cloneState(m.applied);
-      d.entries = kept.filter((e) => {
+      // Sheets whose rows/columns a rejected (or dropped) entry moved: later changes there were
+      // made at positions that no longer hold the same content, so they go too.
+      const moved = new Set<string>();
+      d.entries = d.entries.filter((e, i) => {
+        if (i === idx) {
+          for (const s of structuralSheets(e.ops)) moved.add(s);
+          return false;
+        }
+        if (!kept.includes(e)) return false;
         if (e.status === "applied") return true;
+        const drop = () => {
+          dropped.push(e.label);
+          for (const s of structuralSheets(e.ops)) moved.add(s);
+          return false;
+        };
+        if (e.ops.some((o) => moved.has(o.sheet.toLowerCase()))) return drop();
         try {
           applyOps(state, e.ops);
           return true;
         } catch {
-          dropped.push(e.label);
-          return false;
+          return drop();
         }
       });
       return { dropped };
@@ -406,6 +453,14 @@ export class DraftService {
       },
     };
   }
+}
+
+/** Ops that move rows or columns around (positions after them mean something else). */
+const STRUCTURAL = new Set<DraftOp["kind"]>(["insertRows", "deleteRows", "insertCols", "deleteCols", "sortRows", "transform"]);
+
+/** Lower-cased names of the sheets whose rows/columns these ops insert, delete or reorder. */
+function structuralSheets(ops: DraftOp[]): string[] {
+  return ops.filter((o) => STRUCTURAL.has(o.kind)).map((o) => o.sheet.toLowerCase());
 }
 
 function withExt(name: string, ext: string) {

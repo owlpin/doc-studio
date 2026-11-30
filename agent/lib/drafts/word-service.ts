@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { spliceAll } from "../array";
 import { derivedName, type DocMeta, type DocumentStore } from "../document-store";
-import type { Block, WordDoc } from "../formats/word/model";
+import type { Block, Para, WordDoc } from "../formats/word/model";
 import { previewBlocks, previewImages } from "../formats/word/preview";
 import { readDocx } from "../formats/word/read";
 import { writeDocx } from "../formats/word/write";
@@ -9,7 +9,7 @@ import type { DraftEntry, DraftFile } from "./ops";
 import type { DraftMode } from "./service";
 import { saveInPlace } from "./save-in-place";
 import { DraftStore } from "./store";
-import { applyWordOps, diffBlocks, type WordDiff } from "./word-engine";
+import { applyWordOps, diffBlocks, moveAffected, type WordDiff } from "./word-engine";
 import { withoutBlock, type WordOp } from "./word-ops";
 
 export type WordMaterialized = {
@@ -98,8 +98,14 @@ export class WordDraftService {
     });
   }
 
-  async accept(docId: string): Promise<void> {
+  /** Accept every pending entry; with `expected` (what the user was shown), refused if they differ. */
+  async accept(docId: string, expected?: string[]): Promise<void> {
     await this.drafts.update(docId, (d) => {
+      if (expected) {
+        const pending = new Set(d.entries.filter((e) => e.status === "pending").map((e) => e.id));
+        const want = new Set(expected);
+        if (pending.size !== want.size || [...want].some((id) => !pending.has(id))) throw new Error("AI 又提出了新的修改，请先查看后再接受");
+      }
       for (const e of d.entries) e.status = "applied";
     });
   }
@@ -111,16 +117,24 @@ export class WordDraftService {
   async reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }> {
     return this.drafts.update(docId, async (d) => {
       let kept: DraftEntry<WordOp>[];
+      /** Ops narrowed by this rejection: if one no longer finds anything, only it goes. */
+      const narrowed = new Set<WordOp>();
       if (blockId) {
         kept = [];
         let found = false;
+        const undoMoves = await this.movesBehind(docId, d, blockId, entryId);
         for (const e of d.entries) {
           if (e.status !== "pending" || (entryId && e.id !== entryId)) {
             kept.push(e);
             continue;
           }
-          const ops = e.ops.map((o) => withoutBlock(o, blockId)).filter((o): o is WordOp => o !== null);
-          if (ops.length !== e.ops.length || ops.some((o, i) => o !== e.ops[i])) found = true;
+          const ops: WordOp[] = [];
+          for (const o of e.ops) {
+            const next = undoMoves.has(o) ? null : withoutBlock(o, blockId);
+            if (next !== o) found = true;
+            if (next && next !== o) narrowed.add(next);
+            if (next) ops.push(next);
+          }
           if (ops.length) kept.push({ ...e, ops });
         }
         if (!found) throw new Error("这处没有待确认的修改");
@@ -133,20 +147,62 @@ export class WordDraftService {
       const m = await this.load(docId, { ...d, version: -2, entries: kept.filter((e) => e.status === "applied") });
       const state = [...m.applied];
       const dropped: string[] = [];
-      d.entries = kept.filter((e) => {
-        if (e.status === "applied") return true;
-        try {
-          const trial = [...state];
-          applyWordOps(trial, e.ops);
-          spliceAll(state, 0, state.length, trial);
-          return true;
-        } catch {
-          dropped.push(e.label);
-          return false;
+      d.entries = [];
+      for (const e of kept) {
+        if (e.status === "applied") {
+          d.entries.push(e);
+          continue;
         }
-      });
+        const trial = [...state];
+        const ops: WordOp[] = [];
+        let ok = true;
+        for (const op of e.ops) {
+          const step = [...trial];
+          try {
+            applyWordOps(step, [op]);
+            spliceAll(trial, 0, trial.length, step);
+            ops.push(op);
+          } catch {
+            // A narrowed op whose remaining targets match nothing (e.g. a replace that only hit the
+            // rejected block) is dropped alone; any other failure drops the entry.
+            if (narrowed.has(op)) continue;
+            ok = false;
+            break;
+          }
+        }
+        if (!ok) {
+          dropped.push(e.label);
+          continue;
+        }
+        spliceAll(state, 0, state.length, trial);
+        if (ops.length) d.entries.push(ops.length === e.ops.length ? e : { ...e, ops });
+      }
       return { dropped };
     });
+  }
+
+  /**
+   * Move ops to undo when `blockId` is rejected as moved. Which block the preview reports as
+   * moved is inferred by diff and may be one the op jumped over (moving b0–b2 after b3 shows b3
+   * as moved): such a rejection undoes every pending move that reordered it.
+   */
+  private async movesBehind(docId: string, d: DraftFile<WordOp>, blockId: string, entryId?: string): Promise<Set<WordOp>> {
+    const out = new Set<WordOp>();
+    const pending = d.entries.filter((e) => e.status === "pending");
+    if (!pending.some((e) => e.ops.some((o) => o.kind === "move"))) return out;
+    const m = await this.load(docId, { ...d, version: -2 });
+    if (!diffBlocks(m.applied, m.current).moved.includes(blockId)) return out;
+    const state = [...m.applied];
+    for (const e of pending)
+      for (const op of e.ops) {
+        if (op.kind === "move" && !op.ids.includes(blockId) && (!entryId || e.id === entryId) && moveAffected(state, op).has(blockId)) out.add(op);
+        try {
+          applyWordOps(state, [op]);
+        } catch {
+          // Leaves the state as far as it applied; later positions are best effort.
+        }
+      }
+    return out;
   }
 
   async undo(docId: string): Promise<void> {
@@ -184,7 +240,7 @@ export class WordDraftService {
     const entries = m.draft?.entries ?? [];
     if (!entries.length) throw new Error("没有需要保存的修改");
     const warnings: string[] = [];
-    const lostRevisions = m.initial.blocks.some((b) => b.type === "p" && b.revisions && m.applied.find((x) => x.id === b.id) !== b);
+    const lostRevisions = revisionsLost(m.initial.blocks, m.applied);
     if (lostRevisions) warnings.push("改写过的段落中原有的修订标记已按「接受修订」处理");
     const meta = await this.docs.create({
       name: name ? withExt(name, "docx") : derivedName(m.meta.name, "编辑", "docx"),
@@ -207,7 +263,7 @@ export class WordDraftService {
     const m = await this.load(docId);
     if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
     if (!m.draft?.entries.length) throw new Error("没有需要保存的修改");
-    const lostRevisions = m.initial.blocks.some((b) => b.type === "p" && b.revisions && m.applied.find((x) => x.id === b.id) !== b);
+    const lostRevisions = revisionsLost(m.initial.blocks, m.applied);
     const out = await saveInPlace(this.docs, this.drafts, m, async (outPath) => {
       await writeDocx({ base: m.path, initial: m.initial, final: m.applied, outPath });
       return [];
@@ -243,6 +299,30 @@ export class WordDraftService {
       },
     };
   }
+}
+
+/**
+ * Whether saving rewrites a paragraph that had tracked changes (the writer regenerates it from
+ * the model, which reads revisions as accepted): top-level paragraphs, and paragraphs in table cells.
+ */
+export function revisionsLost(initial: Block[], applied: Block[]): boolean {
+  const now = new Map(applied.map((b) => [b.id, b]));
+  return initial.some((b) => {
+    const after = now.get(b.id);
+    if (b.type === "p") return !!b.revisions && after !== b;
+    if (b.type !== "table" || after === b || after?.type !== "table") return false;
+    const paras = new Map<string, Para>();
+    for (const r of after.rows) for (const c of r.cells) for (const p of c.paras) paras.set(p.id, p);
+    return b.rows.some((r) =>
+      r.cells.some((c) =>
+        c.paras.some((p) => {
+          if (!p.revisions) return false;
+          const q = paras.get(p.id);
+          return !!q && q !== p && JSON.stringify(q) !== JSON.stringify(p);
+        }),
+      ),
+    );
+  });
 }
 
 function withExt(name: string, ext: string) {

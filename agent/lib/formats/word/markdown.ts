@@ -1,5 +1,5 @@
 import type { Block, Para, Role, TableBlock, TextRun } from "./model";
-import { CELL_PARA, parseInlineMarkup, type Unit } from "./text";
+import { parseInlineMarkup, splitCellParas, type Unit } from "./text";
 
 /**
  * The restricted Markdown the model writes new content in: one paragraph per line;
@@ -106,7 +106,7 @@ function tableBlock(rows: string[], id: string): TableBlock | undefined {
       cells: Array.from({ length: cols }, (_, ci) => {
         const text = r[ci] ?? "";
         const header = hasHeader && ri === 0;
-        return { paras: text.split(CELL_PARA).map((t, k) => cellPara(t.trim(), `${id}.${ri}.${ci}.${k}`, header)) };
+        return { paras: splitCellParas(text).map((t, k) => cellPara(t.trim(), `${id}.${ri}.${ci}.${k}`, header)) };
       }),
     })),
   };

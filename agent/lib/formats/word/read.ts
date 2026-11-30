@@ -129,21 +129,36 @@ function parseTable(ctx: Ctx, tbl: Element, id: string, o: number): TableBlock {
     id,
     o,
     ...(wrapped ? { locked: "表格中有内容控件等特殊结构，只能整体移动或删除" } : {}),
-    rows: wChildren(tbl, "tr").map((tr, r) => ({
-      o: r,
-      cells: wChildren(tr, "tc").map((tc, c) => {
-        const nested = wChildren(tc, "tbl").length > 0;
-        return {
-          o: c,
-          paras: wChildren(tc, "p").map((p, k) => parsePara(ctx, p, `${id}.${r}.${c}.${k}`, k)),
-          ...(nested ? { locked: "单元格中有嵌套表格" } : {}),
-        };
-      }),
-    })),
+    rows: wChildren(tbl, "tr").map((tr, r) => {
+      const trPr = wChild(tr, "trPr");
+      const gridBefore = Number((trPr && wAttr(wChild(trPr, "gridBefore"), "val")) ?? 0);
+      return {
+        o: r,
+        ...(gridBefore > 0 ? { gridBefore } : {}),
+        cells: wChildren(tr, "tc").map((tc, c) => {
+          const nested = wChildren(tc, "tbl").length > 0;
+          // Content controls, custom XML… hold paragraphs the model doesn't see: the cell stays as is.
+          const special = elements(tc).some((e) => !isW(e) || !CELL_PARTS.has(e.localName));
+          const tcPr = wChild(tc, "tcPr");
+          const span = Number((tcPr && wAttr(wChild(tcPr, "gridSpan"), "val")) ?? 1);
+          const vm = tcPr ? wChild(tcPr, "vMerge") : undefined;
+          return {
+            o: c,
+            paras: wChildren(tc, "p").map((p, k) => parsePara(ctx, p, `${id}.${r}.${c}.${k}`, k)),
+            ...(span > 1 ? { span } : {}),
+            ...(vm ? { vMerge: wAttr(vm, "val") === "restart" ? ("restart" as const) : ("continue" as const) } : {}),
+            ...(nested ? { locked: "单元格中有嵌套表格" } : special ? { locked: "单元格中有内容控件等特殊结构" } : {}),
+          };
+        }),
+      };
+    }),
   };
 }
 
-const ALIGN: Record<string, Align> = { left: "left", start: "left", center: "center", right: "right", end: "right", both: "justify", distribute: "justify" };
+/** Cell children the model handles: paragraphs, plus zero-width marks the writer keeps in place. */
+const CELL_PARTS = new Set(["tcPr", "p", "tbl", "bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "permStart", "permEnd", "proofErr"]);
+
+export const ALIGN: Record<string, Align> = { left: "left", start: "left", center: "center", right: "right", end: "right", both: "justify", distribute: "justify" };
 
 export function parsePara(ctx: Ctx, el: Element, id: string, o?: number): Para {
   const pPr = wChild(el, "pPr");

@@ -1,5 +1,5 @@
 import { OWLPIN_OAUTH_CLIENT_ID, OWLPIN_SCOPE, owlpinApiBase } from "../agent/lib/owlpin";
-import { readSubscriptions, updateSubscriptions, type OwlpinAuth } from "../agent/lib/subscriptions/store";
+import { loadSubscriptions, readSubscriptions, updateSubscriptions, type OwlpinAuth } from "../agent/lib/subscriptions/store";
 
 /**
  * Owlpin account sign-in, from the main process, against Owlpin Gateway (cn-owlpin-gateway): OAuth 2.1 in the
@@ -96,7 +96,58 @@ function forget(refresh: string) {
     delete s.owlpin;
     if (s.active === "owlpin") s.active = undefined;
   });
+  if (unsaved?.base === refresh) unsaved = null;
 }
+
+/**
+ * Tokens from a refresh that couldn't be written to disk yet (file locked, disk full…). The gateway has already
+ * rotated the refresh token, so the one on disk (`base`) is spent: replaying it would revoke the session. Until
+ * a write succeeds, this process uses these instead, and retries the write.
+ */
+let unsaved: { base: string; auth: OwlpinAuth } | null = null;
+
+/**
+ * The current sign-in: the unsaved one while the file still holds the refresh token it replaces, else the
+ * file's. `base` is the refresh token on disk (what forget() and the save compare against).
+ */
+function currentAuth(): { auth: OwlpinAuth; base: string } | undefined {
+  let disk: OwlpinAuth | undefined;
+  try {
+    disk = loadSubscriptions().owlpin;
+  } catch {
+    // Unreadable right now: keep going with what this process knows.
+    if (unsaved) return { auth: unsaved.auth, base: unsaved.base };
+    disk = readSubscriptions().owlpin;
+    return disk && { auth: disk, base: disk.refresh };
+  }
+  // The file moved on (saved, signed out, or signed in again): the unsaved tokens are no longer needed.
+  if (unsaved && disk?.refresh !== unsaved.base) unsaved = null;
+  if (unsaved) return { auth: unsaved.auth, base: unsaved.base };
+  return disk && { auth: disk, base: disk.refresh };
+}
+
+const PERSIST_DELAYS_MS = [0, 100, 400, 1000];
+
+/** Writes the unsaved tokens, retrying a few times; they stay in memory (and are retried later) if it fails. */
+async function flushUnsaved(): Promise<void> {
+  for (const delay of PERSIST_DELAYS_MS) {
+    const u = unsaved;
+    if (!u) return;
+    if (delay) await new Promise((r) => setTimeout(r, delay));
+    try {
+      updateSubscriptions((s) => {
+        // the user may have signed out or in again meanwhile
+        if (s.owlpin?.refresh === u.base) s.owlpin = { ...s.owlpin, ...pickTokens(u.auth) };
+      });
+      if (unsaved === u) unsaved = null;
+      return;
+    } catch (e) {
+      console.error("[doc-studio] saving the renewed Owlpin sign-in:", e);
+    }
+  }
+}
+
+const pickTokens = (a: OwlpinAuth): Tokens => ({ access: a.access, refresh: a.refresh, expires: a.expires });
 
 /** How long the browser sign-in waits for the user before giving up. */
 const BROWSER_LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
@@ -219,9 +270,11 @@ function page(title: string, body: string): string {
  * forgets it locally. A failed revoke (offline) still signs out locally.
  */
 export async function logout(): Promise<void> {
-  const auth = readSubscriptions().owlpin;
-  if (!auth) return;
-  forget(auth.refresh);
+  const cur = currentAuth();
+  if (!cur) return;
+  const { auth, base } = cur;
+  forget(base);
+  unsaved = null;
   await request("/oauth/revoke", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -242,43 +295,55 @@ let inFlight: Promise<RefreshResult> | null = null;
  * replay and revoke the session. A rejected refresh (invalid_grant: revoked, expired, replayed) signs out;
  * network failures leave the sign-in for the next try.
  */
-export function refreshIfNeeded(opts: { force?: boolean; now?: number } = {}): Promise<RefreshResult> {
-  if (!inFlight) {
-    inFlight = runRefresh(opts).finally(() => {
-      inFlight = null;
-    });
+export async function refreshIfNeeded(opts: { force?: boolean; now?: number } = {}): Promise<RefreshResult> {
+  if (inFlight) {
+    const result = await inFlight;
+    // A forced refresh that joined one which found nothing to do (not due yet, or offline) runs its own.
+    if (!opts.force || result !== "none") return result;
+    return refreshIfNeeded(opts);
   }
-  return inFlight;
+  const run = runRefresh(opts).finally(() => {
+    if (inFlight === run) inFlight = null;
+  });
+  inFlight = run;
+  return run;
 }
 
 async function runRefresh({ force = false, now = Date.now() }: { force?: boolean; now?: number }): Promise<RefreshResult> {
-  const auth = readSubscriptions().owlpin;
-  if (!auth) return "none";
+  // Tokens from an earlier refresh that weren't saved: try again first.
+  if (unsaved) await flushUnsaved();
+  const cur = currentAuth();
+  if (!cur) return "none";
+  const { auth, base } = cur;
   if (!force && auth.expires - now > REFRESH_WITHIN_MS) return "none";
   let tokens: Tokens;
   try {
     tokens = toTokens(await tokenRequest({ grant_type: "refresh_token", refresh_token: auth.refresh }));
   } catch (e) {
     if (e instanceof OwlpinError && (e.status === 400 || e.status === 401)) {
-      forget(auth.refresh);
+      unsaved = null;
+      try {
+        forget(base);
+      } catch (err) {
+        console.error("[doc-studio] removing the expired Owlpin sign-in:", err);
+      }
       return "signed-out";
     }
     return "none";
   }
-  updateSubscriptions((s) => {
-    // the user may have signed out or in again meanwhile
-    if (s.owlpin?.refresh === auth.refresh) s.owlpin = { ...s.owlpin, ...tokens };
-  });
+  // From here the old refresh token is spent: keep the new ones in memory until they are on disk.
+  unsaved = { base, auth: { ...auth, ...tokens } };
+  await flushUnsaved();
   return "renewed";
 }
 
 /** A usable access token, refreshing first when it is about to lapse. */
 async function currentAccess(): Promise<string> {
-  if (!readSubscriptions().owlpin) throw new Error("请先登录云鸮小助账号");
+  if (!currentAuth()) throw new Error("请先登录云鸮小助账号");
   if ((await refreshIfNeeded()) === "signed-out") throw new Error("云鸮小助账号登录已失效，请重新登录");
-  const auth = readSubscriptions().owlpin;
-  if (!auth) throw new Error("请先登录云鸮小助账号");
-  return auth.access;
+  const cur = currentAuth();
+  if (!cur) throw new Error("请先登录云鸮小助账号");
+  return cur.auth.access;
 }
 
 /**
@@ -296,8 +361,12 @@ export async function balance(): Promise<OwlpinAccount> {
     access = await currentAccess();
     account = await fetchAccount(access);
   }
-  updateSubscriptions((s) => {
-    if (s.owlpin && account.email && s.owlpin.user.email !== account.email) s.owlpin = { ...s.owlpin, user: { id: account.id, email: account.email } };
-  });
+  try {
+    updateSubscriptions((s) => {
+      if (s.owlpin && account.email && s.owlpin.user.email !== account.email) s.owlpin = { ...s.owlpin, user: { id: account.id, email: account.email } };
+    });
+  } catch {
+    // only the displayed email; the next balance check updates it
+  }
   return account;
 }

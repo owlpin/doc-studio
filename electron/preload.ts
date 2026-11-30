@@ -30,7 +30,7 @@ const bridge: DocStudioBridge = {
   drafts: {
     undo: (docId) => ipcRenderer.invoke("drafts:undo", docId),
     redo: (docId) => ipcRenderer.invoke("drafts:redo", docId),
-    accept: (docId) => ipcRenderer.invoke("drafts:accept", docId),
+    accept: (docId, expected) => ipcRenderer.invoke("drafts:accept", docId, expected),
     reject: (docId, entryId, blockId) => ipcRenderer.invoke("drafts:reject", docId, entryId, blockId),
     discard: (docId) => ipcRenderer.invoke("drafts:discard", docId),
     commit: (docId, name) => ipcRenderer.invoke("drafts:commit", docId, name),

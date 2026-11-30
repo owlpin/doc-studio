@@ -1,7 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import type { Block, Marks, Para, Role, Run, TableBlock, TableCell, TableRow, TextRun, WordDoc } from "./model";
 import { isInline, isMarker } from "./model";
-import { openDocx } from "./read";
+import { ALIGN, openDocx } from "./read";
 import { builtinStyleXml } from "./template";
 import {
   elements,
@@ -69,6 +69,12 @@ export async function writeDocx(opts: { base: string | Buffer; initial: WordDoc;
   if (opts.outPath) await writeFile(opts.outPath, buf);
   return buf;
 }
+
+/** Schema order of `<w:tcPr>` children. */
+const TCPR_ORDER = [
+  "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText",
+  "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange",
+];
 
 class Writer {
   private nsDecl: string;
@@ -323,9 +329,13 @@ class Writer {
         setOrdered(pPr, "numPr", off, PPR_ORDER);
       } else setOrdered(pPr, "numPr", null, PPR_ORDER);
     }
-    const jc = { left: null, center: "center", right: "right", justify: "both" } as const;
-    if (p.align) setOrdered(pPr, "jc", jc[p.align] ? wEl(this.dom, "jc", { val: jc[p.align]! }) : wEl(this.dom, "jc", { val: "left" }), PPR_ORDER);
-    else if (p.propsChanged) setOrdered(pPr, "jc", null, PPR_ORDER);
+    // The reader leaves left/start alignment unset and reads distribute as justify: only write jc
+    // when the alignment actually differs from the paragraph's own, so an explicit left or distribute stays.
+    const curJc = wAttr(wChild(pPr, "jc"), "val");
+    if (p.align && p.align !== (curJc ? ALIGN[curJc] : undefined)) {
+      const jc = { left: "left", center: "center", right: "right", justify: "both" } as const;
+      setOrdered(pPr, "jc", wEl(this.dom, "jc", { val: jc[p.align] }), PPR_ORDER);
+    }
     return pPr;
   }
 
@@ -446,20 +456,49 @@ class Writer {
   private cell(cell: TableCell, orig: Element | undefined, before: TableCell | undefined, keepSpans = true): Element {
     const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "tc");
     const tcPr = orig ? wChild(orig, "tcPr") : undefined;
+    let copy: Element | undefined;
     if (tcPr) {
-      const copy = tcPr.cloneNode(true) as Element;
+      copy = tcPr.cloneNode(true) as Element;
       // A fresh row built from a template row must not continue its vertical merge.
       if (!before) for (const v of [...wChildren(copy, "vMerge"), ...wChildren(copy, "hMerge")]) copy.removeChild(v);
       if (!keepSpans) for (const v of wChildren(copy, "gridSpan")) copy.removeChild(v);
-      el.appendChild(copy);
     }
-    const origParas = orig && before ? wChildren(orig, "p") : [];
+    // The draft moved a vertical merge (deleting or inserting rows inside it).
+    if (cell.vMerge !== before?.vMerge) {
+      copy ??= wEl(this.dom, "tcPr");
+      setOrdered(copy, "vMerge", cell.vMerge ? wEl(this.dom, "vMerge", cell.vMerge === "restart" ? { val: "restart" } : {}) : null, TCPR_ORDER);
+    }
+    if (copy && (tcPr || elements(copy).length)) el.appendChild(copy);
+    // Children other than paragraphs (bookmarks, comment ranges…) stay where they were; each original
+    // paragraph is replaced by its paragraph in the model, followed by the new paragraphs after it.
+    const content = orig && before ? elements(orig).filter((c) => !isW(c, "tcPr")) : [];
+    const origParas = content.filter((c) => isW(c, "p"));
+    const lead: Para[] = [];
+    const after = new Map<number, Para[]>();
+    let cur = lead;
     for (const p of cell.paras) {
-      const o = p.o !== undefined ? origParas[p.o] : undefined;
-      const prev = p.o !== undefined ? before?.paras[p.o] : undefined;
-      el.appendChild(o && same(p, prev) ? o.cloneNode(true) : this.para(p, o));
+      if (p.o !== undefined && origParas[p.o] && !after.has(p.o)) after.set(p.o, (cur = [p]));
+      else cur.push(p);
     }
-    if (!cell.paras.length) el.appendChild(wEl(this.dom, "p"));
+    let paras = 0;
+    const emit = (p: Para) => {
+      const o = p.o !== undefined && after.get(p.o)?.[0] === p ? origParas[p.o] : undefined;
+      const prev = o ? before?.paras[p.o!] : undefined;
+      el.appendChild(o && same(p, prev) ? o.cloneNode(true) : this.para(p, o));
+      paras++;
+    };
+    let leadDone = false;
+    for (const c of content) {
+      if (!isW(c, "p")) {
+        el.appendChild(c.cloneNode(true));
+        continue;
+      }
+      if (!leadDone) lead.forEach(emit);
+      leadDone = true;
+      after.get(origParas.indexOf(c))?.forEach(emit);
+    }
+    if (!leadDone) lead.forEach(emit);
+    if (!paras) el.appendChild(wEl(this.dom, "p"));
     return el;
   }
 }

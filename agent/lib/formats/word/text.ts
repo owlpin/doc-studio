@@ -74,7 +74,10 @@ export function listNumbers(blocks: Block[]): Map<string, string> {
 }
 
 export function blockTag(b: Block): string {
-  if (b.type === "table") return `表格 ${b.rows.length}行×${Math.max(0, ...b.rows.map((r) => r.cells.length))}列${b.locked ? " · 只读" : ""}`;
+  if (b.type === "table") {
+    const lockedCells = !b.locked && b.rows.some((r) => r.cells.some((c) => c.locked));
+    return `表格 ${b.rows.length}行×${Math.max(0, ...b.rows.map((r) => r.cells.length))}列${b.locked ? " · 只读" : lockedCells ? " · 部分单元格只读" : ""}`;
+  }
   if (b.type === "opaque") return `${b.label} · 只读`;
   const parts: string[] = [b.list ? (b.list.ordered ? "编号列表" : "项目符号") : ROLE_LABEL[b.role]];
   if (b.list && b.list.level > 0) parts.push(`${b.list.level + 1}级`);
@@ -83,8 +86,36 @@ export function blockTag(b: Block): string {
   return parts.join(" · ");
 }
 
-const cellMarkup = (c: TableBlock["rows"][number]["cells"][number]) =>
-  c.paras.map((p) => inlineMarkup(p).replace(/\|/g, "\\|")).join(` ${CELL_PARA} `);
+/** One cell paragraph as the model sees it: `|` and a literal `¶` are escaped. */
+export const cellParaMarkup = (p: Para) => inlineMarkup(p).replace(/\|/g, "\\|").replace(/¶/g, `\\${CELL_PARA}`);
+
+const cellMarkup = (c: TableBlock["rows"][number]["cells"][number]) => c.paras.map(cellParaMarkup).join(` ${CELL_PARA} `);
+
+/**
+ * Split cell text at unescaped `¶` (`\¶` is a literal one). word_read joins the paragraphs with
+ * " ¶ ", so one space on each side of a separator belongs to it; other spacing is kept.
+ */
+export function splitCellParas(text: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  const chars = Array.from(text);
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    if (ch === "\\" && i + 1 < chars.length) {
+      cur += ch + chars[++i]!;
+    } else if (ch === CELL_PARA) {
+      parts.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  parts.push(cur);
+  return parts.map((s, k) => {
+    let out = s;
+    if (k > 0 && out.startsWith(" ")) out = out.slice(1);
+    if (k < parts.length - 1 && out.endsWith(" ")) out = out.slice(0, -1);
+    return out;
+  });
+}
 
 /** Model-facing text of one block. */
 export function formatBlock(b: Block, numbers?: Map<string, string>, maxChars = 4000): string {
@@ -190,7 +221,7 @@ export function parseInlineMarkup(text: string, marks = true): Unit[] {
       }
     }
     const unit = (s: string): Unit => (marks ? { s, inline: false, bold, italic } : { s, inline: false });
-    if (marks && ch === "\\" && (chars[i + 1] === "*" || chars[i + 1] === "\\" || chars[i + 1] === "|")) {
+    if (marks && ch === "\\" && (chars[i + 1] === "*" || chars[i + 1] === "\\" || chars[i + 1] === "|" || chars[i + 1] === CELL_PARA)) {
       out.push(unit(chars[++i]!));
       continue;
     }

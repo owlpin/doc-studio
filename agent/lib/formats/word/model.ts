@@ -75,9 +75,13 @@ export type Para = {
   propsChanged?: boolean;
 };
 
-export type TableCell = { o?: number; paras: Para[]; locked?: string };
-/** `tpl`: for rows the draft added, the original row whose properties they copy. */
-export type TableRow = { o?: number; tpl?: number; cells: TableCell[] };
+/**
+ * `span`: grid columns the cell covers (gridSpan, when > 1). `vMerge`: vertical merge — "restart"
+ * starts a merged cell, "continue" extends the one above.
+ */
+export type TableCell = { o?: number; paras: Para[]; locked?: string; span?: number; vMerge?: "restart" | "continue" };
+/** `tpl`: for rows the draft added, the original row whose properties they copy. `gridBefore`: grid columns skipped before the first cell. */
+export type TableRow = { o?: number; tpl?: number; gridBefore?: number; cells: TableCell[] };
 
 export type TableBlock = { type: "table"; id: string; o?: number; rows: TableRow[]; locked?: string };
 

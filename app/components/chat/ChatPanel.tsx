@@ -101,6 +101,8 @@ type Props = {
   onLeave: (left: { sessionId: string; inbox?: string; activity: Activity | undefined }) => void;
   /** What the conversation on screen is doing now (`undefined`: idle, or the panel went away). */
   onActivity?: (activity: Activity | undefined) => void;
+  /** The group was forgotten (its last document removed): the panel must not record sessions under it again. */
+  isGroupDropped?: (groupKey: string) => boolean;
   ref?: Ref<ChatPanelHandle>;
 };
 
@@ -125,6 +127,7 @@ export function ChatPanel({
   onDeleteSession,
   onLeave,
   onActivity,
+  isGroupDropped,
   ref,
 }: Props) {
   // The agent learns which document the user is looking at through clientContext on every turn.
@@ -134,6 +137,10 @@ export function ChatPanel({
   const refsRef = useRef<MentionRef[]>([]);
 
   const [savedSession] = useState(() => loadGroupSession(groupKey));
+  // Still streaming after its group was dropped: recording the session would bring the group back.
+  const droppedRef = useRef(isGroupDropped);
+  droppedRef.current = isGroupDropped;
+  const dropped = () => droppedRef.current?.(groupKey) ?? false;
 
   // Same-origin in both modes: Vite proxies /eve/v1 in dev, the app:// protocol in production.
   // Shown at once from the events of the last time this conversation was on screen; eve catches up after them.
@@ -145,6 +152,7 @@ export function ChatPanel({
     initialSession: savedSession,
     resume: Boolean(savedSession),
     onSessionChange: (s) => {
+      if (dropped()) return;
       saveGroupSession(groupKey, s);
       if (s && titleRef.current) {
         titleGroupSession(groupKey, s.sessionId, titleRef.current);
@@ -257,7 +265,7 @@ export function ChatPanel({
     let cancelled = false;
     void sessionGone(savedSession.sessionId).then((gone) => {
       if (!gone || cancelled) return;
-      saveGroupSession(groupKey, undefined);
+      if (!dropped()) saveGroupSession(groupKey, undefined);
       newSessionRef.current();
     });
     return () => {
@@ -301,8 +309,14 @@ export function ChatPanel({
     waitingOnUser: activityOf(agent) === "waiting",
   });
 
+  /** The session errored as no longer usable: nothing more will happen in it. */
+  const inactive = agent.error ? INACTIVE_SESSION.test(agent.error.message) : false;
+  /** Stuck or inactive: whatever its events say, it will never finish, so it isn't busy (nor waiting). */
+  const dead = stuck || inactive;
+  const deadRef = useRef(dead);
+  deadRef.current = dead;
   // The preview holds saves back while a turn may still be writing to the document.
-  const liveActivity = agent.status === "resuming" ? "busy" : activityOf(agent);
+  const liveActivity = dead ? undefined : agent.status === "resuming" ? "busy" : activityOf(agent);
   const onActivityRef = useRef(onActivity);
   onActivityRef.current = onActivity;
   useEffect(() => onActivityRef.current?.(liveActivity), [liveActivity]);
@@ -321,8 +335,9 @@ export function ChatPanel({
     onLeaveRef.current({
       sessionId,
       ...(a.session?.inbox ? { inbox: a.session.inbox } : {}),
-      // still catching up: unknown, so follow it in the background to find out
-      activity: a.status === "resuming" ? "busy" : activityOf(a),
+      // still catching up: unknown, so follow it in the background to find out; a stuck or
+      // inactive one never settles, so it isn't followed at all
+      activity: deadRef.current ? undefined : a.status === "resuming" ? "busy" : activityOf(a),
     });
   }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -372,7 +387,6 @@ export function ChatPanel({
 
   /** A message to send again once the new conversation (started for it) is ready. */
   const [resend, setResend] = useState<string | null>(null);
-  const inactive = agent.error ? INACTIVE_SESSION.test(agent.error.message) : false;
   /** The conversation can't take messages any more: start a new one and send the last message there. */
   const resendInNewSession = () => {
     const lastUser = [...agent.messages].reverse().find((m) => m.role === "user");

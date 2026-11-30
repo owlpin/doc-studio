@@ -97,7 +97,11 @@ export function initUpdater({ enabled }: { enabled: boolean }) {
   ipcMain.handle("update:getState", () => state);
   ipcMain.handle("update:check", () => (enabled ? check() : state));
   ipcMain.handle("update:install", async () => {
-    if (state.status === "manual") return void shell.openExternal(state.url);
+    if (state.status === "manual") {
+      // The URL comes from the update feed: only ever open a web page.
+      if (isHttps(state.url)) void shell.openExternal(state.url);
+      return;
+    }
     if (state.status !== "downloaded") return;
     const u = await load();
     // Silent: the installer reuses the previous install location; relaunch once installed.
@@ -111,4 +115,12 @@ export function initUpdater({ enabled }: { enabled: boolean }) {
 /** Menu → 检查更新…: check now (the About page shows the outcome). */
 export function checkNow() {
   if (state.status !== "disabled") void check();
+}
+
+function isHttps(url: string): boolean {
+  try {
+    return new URL(url).protocol === "https:";
+  } catch {
+    return false;
+  }
 }

@@ -97,10 +97,41 @@ export class DraftStore<Op = DraftOp> {
     return this.withLock(docId, async () => {
       const current = await this.parse(this.file(docId));
       if (current && current.version !== version) return false;
-      await beforeRemove?.();
-      await rm(this.file(docId), { force: true });
+      if (!beforeRemove) {
+        await rm(this.file(docId), { force: true });
+        return true;
+      }
+      // beforeRemove replaces the document under this draft: until the draft is gone too, the
+      // pair on disk is inconsistent. Readers see the marker and wait (see isReplacing()).
+      const marker = `${this.file(docId)}.replacing`;
+      await writeFile(marker, "");
+      try {
+        await beforeRemove();
+        await rm(this.file(docId), { force: true });
+      } finally {
+        await rm(marker, { force: true });
+      }
       return true;
     });
+  }
+
+  /**
+   * Whether a removeIfUnchanged() is replacing the document right now (its file may already be
+   * new while the old draft is still there). A marker left by a crashed process is ignored once
+   * the lock it was made under is gone.
+   */
+  async isReplacing(docId: string): Promise<boolean> {
+    const exists = (p: string) =>
+      stat(p).then(
+        () => true,
+        () => false,
+      );
+    return (await exists(`${this.file(docId)}.replacing`)) && (await exists(`${this.file(docId)}.lock`));
+  }
+
+  /** Run `fn` under the draft's lock without changing the draft (e.g. a consistent read). */
+  locked<T>(docId: string, fn: () => Promise<T>): Promise<T> {
+    return this.withLock(docId, fn);
   }
 
   /** docId -> counts, for the document list's "unsaved" markers. */

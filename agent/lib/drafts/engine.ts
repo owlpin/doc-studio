@@ -34,7 +34,13 @@ export function originSheet(before: DraftState, s: SheetState): SheetState | und
   return s.sheetOrigin === null ? undefined : before.sheets.find((b) => b.name === s.sheetOrigin);
 }
 
-export type DraftState = { sheets: SheetState[]; definedNames: WorkbookGrid["definedNames"] };
+/**
+ * A workbook-level name. `from` is its reference in the starting state (set once a sheet
+ * rename/delete or a row/column insert/delete rewrote `ref`), so the writer can find it in the file.
+ */
+export type DefinedName = WorkbookGrid["definedNames"][number] & { from?: string };
+
+export type DraftState = { sheets: SheetState[]; definedNames: DefinedName[] };
 
 /**
  * Copy-on-write, at two levels: a sheet's arrays are copied (shallowly) the first time a state
@@ -362,11 +368,20 @@ export function quoteSheet(name: string): string {
 /** Point references at sheet `from` to `to` (null: the sheet was deleted -> #REF!). */
 function retargetSheetRefs(state: DraftState, from: string, to: string | null) {
   const lower = from.toLowerCase();
+  const retarget = (f: string) => {
+    // Whole columns / rows (明细!A:A, 明细!2:5) first, then A1 references.
+    const whole = rewriteWholeRefs(f, (w, text) => {
+      if (w.sheet?.toLowerCase() !== lower) return text;
+      return to === null ? "#REF!" : `${quoteSheet(to)}!${text.slice(text.lastIndexOf("!") + 1)}`;
+    });
+    return rewriteRefs(whole, (r, text) => (r.sheet?.toLowerCase() === lower ? (to === null ? "#REF!" : formatRef(quoteSheet(to), r)) : text));
+  };
   // Defined names (shared between states: replace the array, never mutate it).
   if (state.definedNames.some((n) => n.ref.toLowerCase().includes(lower)))
     state.definedNames = state.definedNames.flatMap((n) => {
-      const ref = rewriteRefs(n.ref, (r, text) => (r.sheet?.toLowerCase() === lower ? (to === null ? "#REF!" : formatRef(quoteSheet(to), r)) : text));
-      return to === null && ref.includes("#REF!") ? [] : [{ ...n, ref }];
+      const ref = retarget(n.ref);
+      if (ref === n.ref) return [n];
+      return to === null && ref.includes("#REF!") ? [] : [{ ...n, ref, from: n.from ?? n.ref }];
     });
   state.sheets.forEach((s0, idx) => {
     if (!s0.formulas.some((row) => row && Object.values(row).some((f) => f.toLowerCase().includes(lower)))) return;
@@ -377,9 +392,7 @@ function retargetSheetRefs(state: DraftState, from: string, to: string | null) {
       let w: Record<number, string> | undefined;
       for (const k of Object.keys(rec)) {
         const f = rec[Number(k)]!;
-        const next = rewriteRefs(f, (ref, text) =>
-          ref.sheet?.toLowerCase() === lower ? (to === null ? "#REF!" : formatRef(quoteSheet(to), ref)) : text,
-        );
+        const next = retarget(f);
         if (next !== f) (w ??= formulasW(s, r, false)!)[Number(k)] = next;
       }
     }
@@ -809,6 +822,15 @@ function shiftConditional(s: SheetState, axis: "row" | "col", at: number, delta:
 
 function shiftAllFormulas(state: DraftState, target: string, axis: "row" | "col", at: number, delta: number) {
   const needle = target.toLowerCase();
+  // Defined names on the target sheet follow too (a name whose whole range was deleted goes away).
+  const namesTouch = (f: string) => f.toLowerCase().includes(`${needle}!`) || f.toLowerCase().includes(`${needle}'!`);
+  if (state.definedNames.some((n) => namesTouch(n.ref)))
+    state.definedNames = state.definedNames.flatMap((n) => {
+      if (!namesTouch(n.ref)) return [n];
+      const ref = shiftFormula(n.ref, target, false, axis, at, delta);
+      if (ref === n.ref) return [n];
+      return ref.includes("#REF!") && !n.ref.includes("#REF!") ? [] : [{ ...n, ref, from: n.from ?? n.ref }];
+    });
   state.sheets.forEach((s0, idx) => {
     const inTarget = s0.name === target;
     const touches = (f: string) => inTarget || f.toLowerCase().includes(`${needle}!`) || f.toLowerCase().includes(`${needle}'!`);

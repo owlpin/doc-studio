@@ -1,6 +1,7 @@
 // Open documents in the desktop client (Word / Excel / WPS…) and bring edits saved there back
 // as new versions. The client gets a working copy named like the document under
-// <workspace>/open/<sourceId>/ (the stored file is docs/<id>/file.<ext> and stays untouched);
+// <workspace>/open/<sourceId>-<random>/ (the stored file is docs/<id>/file.<ext> and stays untouched);
+// each new copy gets a fresh folder, since an old one may still be open (and, on Windows, locked);
 // the copy's folder is watched, and each save there is imported. No Electron imports, so the
 // logic can be tested in Node; the caller injects how a file is opened.
 import { createHash, randomBytes } from "node:crypto";
@@ -27,6 +28,12 @@ export type ExternalEditorDeps = {
   render: (docId: string, dir: string, stem: string) => Promise<string>;
   /** Draft version, or null without unsaved changes. */
   draftVersion: (docId: string) => Promise<number | null>;
+  /**
+   * Replace the document's file with `sourcePath` (backing up the old one) only while it has no draft,
+   * checked and done under the draft's lock; null when it has one. Without it, the check and the
+   * overwrite are separate steps (tests).
+   */
+  overwriteIfNoDraft?: (docId: string, sourcePath: string) => Promise<DocMeta | null>;
   /** Throws when the file can't be read as its type (e.g. still being written). */
   validate: (filePath: string) => Promise<void>;
   /** Opens a file with its default app; resolves to an error message, or "" on success. */
@@ -121,11 +128,13 @@ export class ExternalEditor {
       this.watch(live);
       this.schedule(live, 0);
     }
-    // Folders of sessions that weren't kept.
-    if (trusted)
+    // Folders of sessions that weren't kept, and older copies that couldn't be removed earlier (still open).
+    if (trusted) {
+      const live = new Set([...this.sessions.values()].map((s) => path.basename(path.dirname(s.copyPath))));
       for (const name of await readdir(this.dir).catch(() => [] as string[]))
-        if (name !== "sessions.json" && !this.sessions.has(name)) await rm(path.join(this.dir, name), { recursive: true, force: true });
-    if (trusted) await this.persist();
+        if (name !== "sessions.json" && !live.has(name)) await removeQuietly(path.join(this.dir, name));
+      await this.persist();
+    }
   }
 
   /** Stop the session of a removed document. */
@@ -134,7 +143,8 @@ export class ExternalEditor {
     if (s) {
       this.stop(s);
       this.sessions.delete(docId);
-      await rm(path.dirname(s.copyPath), { recursive: true, force: true });
+      // Still open in the client (locked on Windows): left for the next restore() to remove.
+      await removeQuietly(path.dirname(s.copyPath));
     }
     for (const x of this.sessions.values()) if (x.versionId === docId) delete x.versionId;
     await this.persist();
@@ -154,8 +164,8 @@ export class ExternalEditor {
   private async start(meta: DocMeta, draftVersion: number | null): Promise<Live> {
     const old = this.sessions.get(meta.id);
     if (old) this.stop(old);
-    const dir = path.join(this.dir, meta.id);
-    await rm(dir, { recursive: true, force: true });
+    // A new folder rather than replacing the old copy, which the client may still hold open.
+    const dir = path.join(this.dir, `${meta.id}-${randomBytes(4).toString("hex")}`);
     await mkdir(dir, { recursive: true });
     const stem = path.basename(meta.name).replace(/\.[^.]+$/, "") || "文档";
     const copyPath =
@@ -167,6 +177,8 @@ export class ExternalEditor {
     this.sessions.set(meta.id, s);
     this.watch(s);
     await this.persist();
+    // Best effort: a copy still open in the client stays until a later restore() removes it.
+    if (old && path.dirname(old.copyPath) !== dir) await removeQuietly(path.dirname(old.copyPath));
     return s;
   }
 
@@ -192,18 +204,25 @@ export class ExternalEditor {
     }, delay);
   }
 
-  /** Import the copy if it changed and is complete. */
+  /** Still the document's session (a newer open() replaces it, forget() ends it). */
+  private current(s: Live): boolean {
+    return this.sessions.get(s.sourceId) === s;
+  }
+
+  /** Import the copy if it changed and is complete. Re-checks the session after every wait. */
   private async check(s: Live, attempt = 0): Promise<void> {
-    if (this.sessions.get(s.sourceId) !== s) return;
+    if (!this.current(s)) return;
     const a = await stat(s.copyPath).catch(() => null);
     if (!a) return; // mid-rename: the rename's own event schedules another check
     await sleep(this.timing.settleMs);
+    if (!this.current(s)) return;
     const b = await stat(s.copyPath).catch(() => null);
     if (!b || a.size !== b.size || a.mtimeMs !== b.mtimeMs) return this.schedule(s, this.timing.debounceMs);
     // Same size and mtime as when last hashed (e.g. every session on restore): nothing to read.
     const stamp = stampOf(b);
     if (stamp === s.stamp) return;
     const sig = await signature(s.copyPath);
+    if (!this.current(s)) return;
     if (sig === s.sig) {
       s.stamp = stamp;
       return this.persist();
@@ -211,12 +230,14 @@ export class ExternalEditor {
     try {
       await this.deps.validate(s.copyPath);
     } catch (e) {
+      if (!this.current(s)) return;
       if (attempt < this.timing.retries) {
         await sleep(this.timing.settleMs * 2);
         return this.check(s, attempt + 1);
       }
       throw new Error(`「${path.basename(s.copyPath)}」读取失败（${(e as Error).message}），未导入`);
     }
+    if (!this.current(s)) return;
     await this.import(s, sig, stamp);
   }
 
@@ -226,13 +247,21 @@ export class ExternalEditor {
     if (!source) return this.forget(s.sourceId);
     const ext = path.extname(s.copyPath).slice(1).toLowerCase();
     const version = s.versionId ? await store.get(s.versionId).catch(() => null) : null;
-    let meta: DocMeta;
+    const canUpdate = version !== null && version.ext === ext && !(await hasChildren(store, version.id));
+    if (!this.current(s)) return;
+    let meta: DocMeta | null = null;
     let updated = false;
-    if (version && version.ext === ext && (await this.deps.draftVersion(version.id)) === null && !(await hasChildren(store, version.id))) {
-      // Like the app's own 保存: the replaced content stays reachable as a backup.
-      meta = await store.overwrite(version.id, s.copyPath);
-      updated = true;
-    } else {
+    if (version && canUpdate) {
+      // Like the app's own 保存: the replaced content stays reachable as a backup. Only while the
+      // version has no draft (checked under the draft's lock): a draft was made against the old file.
+      meta = this.deps.overwriteIfNoDraft
+        ? await this.deps.overwriteIfNoDraft(version.id, s.copyPath)
+        : (await this.deps.draftVersion(version.id)) === null
+          ? await store.overwrite(version.id, s.copyPath)
+          : null;
+      updated = meta !== null;
+    }
+    if (!meta) {
       meta = await store.create({
         name: derivedName(source.name, "客户端编辑", ext),
         ext,
@@ -284,6 +313,11 @@ export class ExternalEditor {
       throw e;
     }
   }
+}
+
+/** Remove a copy's folder, ignoring failures (still open in the client: locked on Windows). */
+async function removeQuietly(dir: string) {
+  await rm(dir, { recursive: true, force: true }).catch(() => {});
 }
 
 async function copyTo(src: string, dest: string) {

@@ -14,9 +14,10 @@ import {
   type Run,
   type TableBlock,
   type TableCell,
+  type TableRow,
   type TextRun,
 } from "../formats/word/model";
-import { CELL_PARA, indexOfBlock, parseInlineMarkup, type Unit } from "../formats/word/text";
+import { cellParaMarkup, indexOfBlock, inlineMarkup, parseInlineMarkup, splitCellParas, type Unit } from "../formats/word/text";
 import type { WordOp } from "./word-ops";
 
 /**
@@ -238,12 +239,24 @@ function anchorIndex(state: WordState, op: { after?: string; before?: string }, 
   return at;
 }
 
-/** Paragraph properties a copy must not inherit: section breaks, page breaks before, frames, tracked property changes. */
-function stripParagraphBreaks(pPr: string): string {
-  return pPr
+/**
+ * Tracked-change marks a copy must not inherit: paragraph-mark insertions/deletions/moves (in the
+ * pPr's rPr) and tracked formatting changes. A copy would be shown as inserted or deleted and
+ * duplicate the original's revision ids.
+ */
+export function stripRevisionMarks(xml: string): string {
+  return xml
+    .replace(/<w:(?:ins|del|moveFrom|moveTo|rPrChange|pPrChange)\b[^>]*\/>/g, "")
+    .replace(/<w:(ins|del|moveFrom|moveTo|rPrChange|pPrChange)\b[^>]*>[\s\S]*?<\/w:\1>/g, "");
+}
+
+/** Paragraph properties a copy must not inherit: section breaks, page breaks before, frames, tracked changes. */
+export function stripParagraphBreaks(pPr: string): string {
+  return stripRevisionMarks(pPr)
     .replace(/<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g, "")
-    .replace(/<w:pPrChange\b[^>]*\/>|<w:pPrChange\b[\s\S]*?<\/w:pPrChange>/g, "")
-    .replace(/<w:(?:pageBreakBefore|framePr)\b[^>]*\/>/g, "");
+    .replace(/<w:(?:pageBreakBefore|framePr)\b[^>]*\/>/g, "")
+    // A paragraph-mark rPr left empty by the above.
+    .replace(/<w:rPr\s*\/>|<w:rPr>\s*<\/w:rPr>/g, "");
 }
 
 function stripRunEmphasis(rPr: string, bold: boolean, italic: boolean): string {
@@ -276,7 +289,7 @@ function matchNeighbors(state: WordState, start: number, count: number) {
     // Bold/italic carry over only when the whole neighbour has them (e.g. a directly bolded heading).
     const keepBold = texts.length > 0 && texts.every((r) => r.m.bold);
     const keepItalic = texts.length > 0 && texts.every((r) => r.m.italic);
-    const rPr = main?.rPr ? stripRunEmphasis(main.rPr, !keepBold, !keepItalic) : undefined;
+    const rPr = main?.rPr ? stripRevisionMarks(stripRunEmphasis(main.rPr, !keepBold, !keepItalic)) : undefined;
     const runs = p.runs.map((r) => {
       if (!isText(r) || !main || rPr === undefined) return r;
       const base: Marks = { ...main.m };
@@ -324,7 +337,9 @@ function applyOp(state: WordState, op: WordOp): string {
     }
     case "insert": {
       const at = anchorIndex(state, op, "插入");
-      const blocks = markdownToBlocks(op.markdown, op.prefix);
+      // Blocks rejected one by one in review are skipped (their ids stay as generated).
+      const skip = new Set(op.skip ?? []);
+      const blocks = markdownToBlocks(op.markdown, op.prefix).filter((b) => !skip.has(Number(b.id.slice(op.prefix.length))));
       if (!blocks.length) throw new Error("没有要插入的内容。");
       state.splice(at, 0, ...blocks);
       matchNeighbors(state, at, blocks.length);
@@ -415,18 +430,20 @@ function applyOp(state: WordState, op: WordOp): string {
       const cell = row?.cells[op.c];
       if (!row || !cell) throw new Error(`${op.id} 没有第 ${op.r + 1} 行第 ${op.c + 1} 列（表格 ${t.rows.length} 行）。`);
       if (cell.locked) throw new Error(`${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列${cell.locked}，不能修改。`);
-      // `¶` separates the cell's paragraphs, as word_read shows them.
-      const parts = op.text.split(CELL_PARA).map((s) => s.trim());
+      // `¶` separates the cell's paragraphs, as word_read shows them (`\¶` is a literal one).
+      const parts = splitCellParas(op.text);
       const old = cell.paras;
       const dropped = old.slice(parts.length).flatMap((x) => x.runs.filter(isInline).map((r) => r.inline));
       if (dropped.length && !op.dropInline)
         throw new Error(`修改 ${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列时漏掉了 ${dropped.join("、")}。请保留单元格中的各段（用 ¶ 分隔）和占位符；确实要删除时传 dropInline: true。`);
       const paras = parts.map((part, k): Para => {
         const prev = old[k];
+        // A paragraph written back as it reads stays untouched (formatting, revisions and all).
+        if (prev && (part === cellParaMarkup(prev) || part === inlineMarkup(prev))) return prev;
         if (prev) return rewritePara(prev, parseInlineMarkup(part), op.dropInline);
         const last = old.at(-1);
         const fresh = cellPara(part, `${op.id}.${op.r}.${op.c}.${k}`);
-        return last?.pPr ? { ...fresh, pPr: last.pPr } : fresh;
+        return last?.pPr ? { ...fresh, pPr: stripParagraphBreaks(last.pPr) } : fresh;
       });
       const cells = row.cells.map((c, k): TableCell => (k === op.c ? { ...c, paras } : c));
       state[i] = { ...t, rows: t.rows.map((r, k) => (k === op.r ? { ...r, cells } : r)) };
@@ -440,19 +457,24 @@ function applyOp(state: WordState, op: WordOp): string {
       const order = [...t.rows.slice(0, op.at).reverse(), ...t.rows.slice(op.at)];
       const tplRow = order.find((r) => r.cells.length === full) ?? order[0];
       const cols = Math.max(1, tplRow?.cells.length ?? 0, ...op.rows.map((r) => r.length));
-      const rows = op.rows.map((texts, k) => ({
+      // The writer keeps the template's column spans only when the new row has as many cells.
+      const keepSpans = !!tplRow && tplRow.cells.length === cols;
+      const rows: TableRow[] = op.rows.map((texts, k) => ({
         ...(tplRow?.o !== undefined ? { tpl: tplRow.o } : {}),
+        ...(keepSpans && tplRow?.gridBefore ? { gridBefore: tplRow.gridBefore } : {}),
         cells: Array.from({ length: cols }, (_, c): TableCell => {
           const tplPara = tplRow?.cells[c]?.paras[0];
           const tplRun = tplPara?.runs.find(isText);
           const para = cellPara(texts[c] ?? "", `${op.id}.${op.prefix}${k}.${c}.0`);
+          const span = keepSpans ? tplRow?.cells[c]?.span : undefined;
           return {
+            ...(span ? { span } : {}),
             paras: [
               {
                 ...para,
-                ...(tplPara?.pPr ? { pPr: tplPara.pPr } : {}),
+                ...(tplPara?.pPr ? { pPr: stripParagraphBreaks(tplPara.pPr) } : {}),
                 ...(tplPara?.align ? { align: tplPara.align } : {}),
-                runs: para.runs.map((r) => (isText(r) && tplRun?.rPr ? { ...r, rPr: tplRun.rPr, m: { ...tplRun.m, ...r.m } } : r)),
+                runs: para.runs.map((r) => (isText(r) && tplRun?.rPr ? { ...r, rPr: stripRevisionMarks(tplRun.rPr), m: { ...tplRun.m, ...r.m } } : r)),
               },
             ],
           };
@@ -460,6 +482,7 @@ function applyOp(state: WordState, op: WordOp): string {
       }));
       const next = [...t.rows];
       next.splice(op.at, 0, ...rows);
+      extendMerges(next, op.at, rows.length);
       state[i] = { ...t, rows: next };
       return `在 ${op.id} 第 ${op.at + 1} 行插入 ${rows.length} 行`;
     }
@@ -468,10 +491,110 @@ function applyOp(state: WordState, op: WordOp): string {
       const drop = new Set(op.rows);
       for (const r of drop) if (r >= t.rows.length) throw new Error(`${op.id} 没有第 ${r + 1} 行。`);
       if (drop.size >= t.rows.length) throw new Error("不能删除表格的所有行；要删除整个表格请用 delete。");
-      state[i] = { ...t, rows: t.rows.filter((_, k) => !drop.has(k)) };
+      const rows = [...t.rows];
+      for (const r of [...drop].sort((a, b) => a - b)) handOverMerges(rows, r, drop, op.id);
+      state[i] = { ...t, rows: rows.filter((_, k) => !drop.has(k)) };
       return `删除 ${op.id} 的 ${drop.size} 行`;
     }
   }
+}
+
+// ---- vertical merges ----
+
+/** Grid column where each cell of a row starts. */
+function gridStarts(row: TableRow): number[] {
+  let g = row.gridBefore ?? 0;
+  return row.cells.map((c) => {
+    const start = g;
+    g += c.span ?? 1;
+    return start;
+  });
+}
+
+const cellAtGrid = (row: TableRow | undefined, g: number): number => (row ? gridStarts(row).indexOf(g) : -1);
+
+const isEmptyPara = (p: Para) => !paraText(p).trim();
+
+/**
+ * Row `r` is being deleted: a merged cell that starts in it passes the start (and its content)
+ * to the first surviving row below that continues the merge, so the merge neither loses its text
+ * nor attaches to the row above.
+ */
+function handOverMerges(rows: TableRow[], r: number, drop: Set<number>, id: string) {
+  const row = rows[r]!;
+  const starts = gridStarts(row);
+  row.cells.forEach((cell, ci) => {
+    if (cell.vMerge !== "restart") return;
+    for (let k = r + 1; k < rows.length; k++) {
+      const below = rows[k]!;
+      const ni = cellAtGrid(below, starts[ci]!);
+      const next = below.cells[ni];
+      if (!next || next.vMerge !== "continue") return;
+      if (drop.has(k)) continue;
+      if (cell.locked) throw new Error(`${id} 第 ${r + 1} 行第 ${ci + 1} 列是合并单元格的起始格，且${cell.locked}，不能单独删除这一行。`);
+      // Paragraphs move to another cell: they no longer match the original cell's XML.
+      const moved = cell.paras.map(({ o: _o, ...p }): Para => p);
+      const own = next.paras.some((p) => !isEmptyPara(p)) ? next.paras.map(({ o: _o, ...p }): Para => p) : [];
+      const paras = next.locked ? next.paras : [...moved, ...own];
+      rows[k] = { ...below, cells: below.cells.map((c, j): TableCell => (j === ni ? { ...next, vMerge: "restart", paras } : c)) };
+      return;
+    }
+  });
+}
+
+/**
+ * Rows inserted at `at` inside a vertical merge extend it (their empty cells continue the merge);
+ * a cell given text there splits the merge instead, the row below starting a new one.
+ */
+function extendMerges(rows: TableRow[], at: number, count: number) {
+  const above = rows[at - 1];
+  const below = rows[at + count];
+  if (!above || !below) return;
+  const belowStarts = gridStarts(below);
+  below.cells.forEach((cell, bi) => {
+    if (cell.vMerge !== "continue") return;
+    const g = belowStarts[bi]!;
+    const ai = cellAtGrid(above, g);
+    if (ai < 0 || !above.cells[ai]!.vMerge) return;
+    let split = false;
+    for (let k = at; k < at + count; k++) {
+      const row = rows[k]!;
+      const ni = cellAtGrid(row, g);
+      const c = row.cells[ni];
+      if (!c) {
+        split = true;
+        continue;
+      }
+      if (split || c.paras.some((p) => !isEmptyPara(p))) {
+        split = true;
+        continue;
+      }
+      rows[k] = { ...row, cells: row.cells.map((x, j): TableCell => (j === ni ? { ...x, vMerge: "continue" } : x)) };
+    }
+    if (split) {
+      const b = rows[at + count]!;
+      rows[at + count] = { ...b, cells: b.cells.map((x, j): TableCell => (j === bi ? { ...x, vMerge: "restart" } : x)) };
+    }
+  });
+}
+
+/**
+ * Blocks whose order relative to the blocks a move op moves changes when it applies to `state`:
+ * the moved blocks and the ones they jump over (either may be what the diff reports as moved).
+ */
+export function moveAffected(state: WordState, op: Extract<WordOp, { kind: "move" }>): Set<string> {
+  const trial = [...state];
+  applyOp(trial, op);
+  const before = new Map(state.map((b, i) => [b.id, i]));
+  const after = new Map(trial.map((b, i) => [b.id, i]));
+  const out = new Set(op.ids);
+  for (const b of state) {
+    if (out.has(b.id)) continue;
+    const x0 = before.get(b.id)!;
+    const x1 = after.get(b.id)!;
+    if (op.ids.some((m) => x0 < before.get(m)! !== x1 < after.get(m)!)) out.add(b.id);
+  }
+  return out;
 }
 
 function describeMarks(m: Marks): string {

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { subscriptionsFile } from "../paths";
 
@@ -42,19 +42,51 @@ export type SubscriptionsFile = {
 };
 
 let cache: { file: string; stamp: string; value: SubscriptionsFile } | undefined;
+/** The last version read successfully, for readers while the file can't be read. */
+let lastGood: { file: string; value: SubscriptionsFile } | undefined;
 
-export function readSubscriptions(file = subscriptionsFile()): SubscriptionsFile {
+/**
+ * The file as it is on disk. A missing file is an empty one; any other failure (the file locked by an antivirus
+ * scan or another process on Windows, too many open files, half-written JSON) throws: treating it as empty and
+ * writing that back would sign every account out.
+ */
+export function loadSubscriptions(file = subscriptionsFile()): SubscriptionsFile {
+  let st: ReturnType<typeof statSync>;
   try {
     // Both processes rename a new file into place: inode + size + mtime identify a version.
-    const st = statSync(file);
-    const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
-    if (cache && cache.file === file && cache.stamp === stamp) return cache.value;
-    const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<SubscriptionsFile>;
-    const value: SubscriptionsFile = { active: raw.active, model: raw.model ?? {}, auth: raw.auth ?? {} };
-    if (isOwlpinAuth(raw.owlpin)) value.owlpin = raw.owlpin;
-    cache = { file, stamp, value };
-    return value;
+    st = statSync(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { model: {}, auth: {} };
+    throw e;
+  }
+  const stamp = `${st.ino}:${st.size}:${st.mtimeMs}`;
+  if (cache && cache.file === file && cache.stamp === stamp) return cache.value;
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (e) {
+    // Renamed away between the stat and the read.
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return { model: {}, auth: {} };
+    throw e;
+  }
+  const raw = JSON.parse(text) as Partial<SubscriptionsFile> | null;
+  if (!raw || typeof raw !== "object") throw new Error("订阅登录文件格式不正确");
+  const value: SubscriptionsFile = { active: raw.active, model: raw.model ?? {}, auth: raw.auth ?? {} };
+  if (isOwlpinAuth(raw.owlpin)) value.owlpin = raw.owlpin;
+  cache = { file, stamp, value };
+  lastGood = { file, value };
+  return value;
+}
+
+/**
+ * For reading only: when the file can't be read right now, the last version read (or nothing). Never write
+ * what this returns back; updateSubscriptions reads with loadSubscriptions.
+ */
+export function readSubscriptions(file = subscriptionsFile()): SubscriptionsFile {
+  try {
+    return loadSubscriptions(file);
   } catch {
+    if (lastGood && lastGood.file === file) return lastGood.value;
     return { model: {}, auth: {} };
   }
 }
@@ -80,15 +112,30 @@ function isOwlpinAuth(v: unknown): v is OwlpinAuth {
 export function writeSubscriptions(value: SubscriptionsFile, file = subscriptionsFile()) {
   mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
-  renameSync(tmp, file);
+  try {
+    writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
+    renameSync(tmp, file);
+  } catch (e) {
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // never written
+    }
+    throw e;
+  }
   cache = undefined;
+  lastGood = { file, value: structuredClone(value) };
 }
 
-/** Read-modify-write. Both processes write rarely (sign-in, model choice, token renewal). */
+/**
+ * Read-modify-write. Both processes write rarely (sign-in, model choice, token renewal). Throws (and writes
+ * nothing) when the file can't be read; writes nothing when `fn` changed nothing.
+ */
 export function updateSubscriptions(fn: (s: SubscriptionsFile) => void, file = subscriptionsFile()) {
   cache = undefined; // read what is on disk now, not a cached copy
-  const s = structuredClone(readSubscriptions(file));
+  const s = structuredClone(loadSubscriptions(file));
+  const before = JSON.stringify(s);
   fn(s);
+  if (JSON.stringify(s) === before) return;
   writeSubscriptions(s, file);
 }

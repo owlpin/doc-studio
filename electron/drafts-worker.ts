@@ -3,7 +3,8 @@
 // drafts-client.ts as { id, method, args } and are answered with { id, ok, value | message }.
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { DocumentStore } from "../agent/lib/document-store";
+import { DocumentStore, type DocMeta } from "../agent/lib/document-store";
+import type { DraftStore } from "../agent/lib/drafts/store";
 import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
@@ -22,12 +23,31 @@ async function serviceFor(docId: string) {
   return (await store.get(docId)).format === "word" ? word : drafts;
 }
 
+/**
+ * Replace the document's file with `sourcePath` (the old file kept as a backup) only if it has no draft —
+ * checked and done under the draft's lock, so a draft the agent adds meanwhile is never made against a
+ * file that changed under it. null when there is a draft.
+ */
+async function overwriteIfNoDraft<Op>(ds: DraftStore<Op>, docId: string, sourcePath: string): Promise<DocMeta | null> {
+  const draft = await ds.read(docId);
+  if (draft?.entries.length) return null;
+  let meta: DocMeta | null = null;
+  await ds.removeIfUnchanged(docId, draft?.version, async () => {
+    meta = await store.overwrite(docId, sourcePath);
+  });
+  return meta;
+}
+
 const api = {
   preview: (docId: string, sheet?: string) => drafts.preview(docId, sheet),
   rows: (docId: string, sheet: string, from: number, to: number) => drafts.rows(docId, sheet, from, to),
   undo: async (docId: string) => (await serviceFor(docId)).undo(docId),
   redo: async (docId: string) => (await serviceFor(docId)).redo(docId),
-  accept: async (docId: string) => (await serviceFor(docId)).accept(docId),
+  accept: async (docId: string, expected?: string[]) => {
+    const s = await serviceFor(docId);
+    // Refused when the pending changes differ from `expected` (what the user was shown).
+    return s === word ? word.accept(docId, expected) : drafts.accept(docId, expected);
+  },
   reject: async (docId: string, entryId?: string, blockId?: string) => {
     const s = await serviceFor(docId);
     return s === word ? word.reject(docId, entryId, blockId) : drafts.reject(docId, entryId);
@@ -54,6 +74,11 @@ const api = {
   draftVersion: async (docId: string) => {
     const d = await drafts.drafts.read(docId);
     return d?.entries.length ? d.version : null;
+  },
+  /** Overwrite the document with an external edit unless it has a draft (see overwriteIfNoDraft); null if it has one. */
+  overwriteIfNoDraft: async (docId: string, sourcePath: string) => {
+    const s = await serviceFor(docId);
+    return s === word ? overwriteIfNoDraft(word.drafts, docId, sourcePath) : overwriteIfNoDraft(drafts.drafts, docId, sourcePath);
   },
   /** Throws if the file at `filePath` isn't a readable document of its type (e.g. still being written). */
   validate: async (filePath: string) => {

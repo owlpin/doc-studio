@@ -189,9 +189,15 @@ export class DocumentStore {
   async replaceFile(id: string, sourcePath: string, patch: Partial<Pick<DocMeta, "savedAt">> = {}): Promise<DocMeta> {
     const meta = await this.get(id);
     const target = this.filePath(meta);
-    const tmp = `${target}.${process.pid}.tmp`;
-    await copyFile(sourcePath, tmp);
-    await rename(tmp, target);
+    // Random, not just the pid: worker threads share it.
+    const tmp = tmpName(target);
+    try {
+      await copyFile(sourcePath, tmp);
+      await rename(tmp, target);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
     const next: DocMeta = { ...meta, ...patch, size: (await stat(target)).size };
     await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), next);
     return next;
@@ -216,10 +222,18 @@ function newId(): string {
   return `d_${Date.now().toString(36)}${randomBytes(4).toString("hex")}`;
 }
 
+/** A temp file next to `file`, unique across processes and the worker threads of one process. */
+const tmpName = (file: string) => `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+
 async function writeJsonAtomic(file: string, value: unknown) {
-  const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, JSON.stringify(value, null, 2));
-  await rename(tmp, file);
+  const tmp = tmpName(file);
+  try {
+    await writeFile(tmp, JSON.stringify(value, null, 2));
+    await rename(tmp, file);
+  } catch (error) {
+    await rm(tmp, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 /** Derived file name: "销售.xlsx" + "清洗" -> "销售（清洗）.xlsx". */

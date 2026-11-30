@@ -38,6 +38,8 @@ type Props = {
   diff: SheetDiff | null;
   mode: "clean" | "draft" | "review";
   onSelectionChange: (sel: SheetSelection | null) => void;
+  /** Whether the parent still holds the selection this sheet sent (false once the chat chip's × cleared it). */
+  selected?: boolean;
   /** "Ask AI about this column": c is 0-based. */
   onAskColumn?: (c: number) => void;
 };
@@ -129,6 +131,7 @@ export default function SheetPreview({
   diff,
   mode,
   onSelectionChange,
+  selected = true,
   onAskColumn,
 }: Props) {
   const dark = useIsDark();
@@ -310,9 +313,20 @@ export default function SheetPreview({
   }, [gridSelection, toReal, rowCount, colCount]);
 
   const lastSent = useRef<string>("");
+  /** The selection whose chip the user dismissed: not sent again until the grid selection changes. */
+  const dismissed = useRef<SheetSelection | null>(null);
+  const selectionNow = useRef(selection);
+  selectionNow.current = selection;
+  // The parent dropped what was sent (the chip's ×): selecting the same range again must send it again.
+  useEffect(() => {
+    if (selected || !lastSent.current) return;
+    dismissed.current = selectionNow.current;
+    lastSent.current = "";
+  }, [selected]);
   useEffect(() => {
     const key = selection ? rangeLabel(selection) : "";
-    if (key === lastSent.current) return;
+    if (key === lastSent.current || (selection && selection === dismissed.current)) return;
+    dismissed.current = null;
     lastSent.current = key;
     onSelectionChange(selection);
   }, [selection, onSelectionChange]);

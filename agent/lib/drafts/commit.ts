@@ -100,6 +100,7 @@ export async function writeDraft(opts: {
       fs.rows.forEach((row, r) => row.forEach((v, c) => {
         if (v !== null || fs.formulas[r]?.[c]) writeValue(ws.getCell(r + 1, c + 1), v, fs.formulas[r]?.[c], undefined);
       }));
+      if (fs.hidden) ws.state = "hidden";
       applyStyles(ws, fs);
       continue;
     }
@@ -116,7 +117,8 @@ export async function writeDraft(opts: {
     applyStyles(ws, fs);
   }
   for (const ws of [...source.values()]) if (!used.has(ws)) wb.removeWorksheet(ws.id);
-  if (patching) retargetDefinedNames(wb, final, new Set(source.keys()));
+  if (patching) retargetDefinedNames(wb, base, final, new Set(source.keys()));
+  else writeDefinedNames(wb, final);
   // Two passes so swapping names (A <-> B) never collides; orderNo sets the tab order.
   placed.forEach(({ ws }, i) => (ws.name = `__ds_name_${i}`));
   placed.forEach(({ ws, name }, i) => {
@@ -214,29 +216,79 @@ function applyStyles(ws: Worksheet, fs: SheetState) {
   });
 }
 
+/** Canonical form of a name's reference, to match ExcelJS's ranges with the parsed workbook's. */
+function canonRef(ref: string): string {
+  return splitRanges(ref)
+    .map((r) => r.replace(/[$']/g, "").toLowerCase())
+    .sort()
+    .join(",");
+}
+
+/** "a!$A$1,'b c'!$B$2" -> ["a!$A$1", "'b c'!$B$2"] (commas inside quoted sheet names are kept). */
+function splitRanges(ref: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quoted = false;
+  for (const ch of ref.replace(/^=/, "")) {
+    if (ch === "'") quoted = !quoted;
+    if (ch === "," && !quoted) {
+      out.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out.map((r) => r.trim()).filter(Boolean);
+}
+
 /**
- * Workbook-level names (e.g. 税率 = Sheet1!$B$1) follow renamed sheets; names pointing only at
- * deleted sheets are dropped instead of being left dangling.
+ * Workbook-level names (e.g. 税率 = Sheet1!$B$1) follow what the draft did to them: renamed
+ * sheets, inserted/deleted rows and columns (names whose range was deleted, or that point only at
+ * deleted sheets, are dropped instead of being left dangling).
  */
-function retargetDefinedNames(wb: import("exceljs").Workbook, final: DraftState, baseNames: Set<string>) {
+function retargetDefinedNames(wb: import("exceljs").Workbook, base: DraftState, final: DraftState, baseNames: Set<string>) {
+  const key = (name: string, ref: string) => `${name.toLowerCase()}\u0000${canonRef(ref)}`;
+  const known = new Set(base.definedNames.map((n) => key(n.name, n.ref)));
+  const after = new Map(final.definedNames.map((n) => [key(n.name, n.from ?? n.ref), n]));
   const renamed = new Map<string, string>();
   for (const s of final.sheets) if (s.sheetOrigin && s.sheetOrigin !== s.name) renamed.set(s.sheetOrigin.toLowerCase(), s.name);
   const kept = new Set(final.sheets.map((s) => s.sheetOrigin?.toLowerCase()).filter(Boolean));
   const deleted = new Set([...baseNames].map((n) => n.toLowerCase()).filter((n) => !kept.has(n)));
-  if (!renamed.size && !deleted.size) return;
   const names = wb.definedNames as unknown as { model: { name: string; ranges: string[] }[] };
   const quote = (n: string) => (/^[A-Za-z_\u00C0-\uFFFF][\w.\u00C0-\uFFFF]*$/.test(n) ? n : `'${n.replace(/'/g, "''")}'`);
-  names.model = names.model.map((d) => ({
-    ...d,
-    ranges: d.ranges.flatMap((range) => {
+  let changed = false;
+  const model = names.model.flatMap((d) => {
+    const k = key(d.name, d.ranges.join(","));
+    if (known.has(k)) {
+      // A name the draft knows: write what the draft made of it.
+      const f = after.get(k);
+      if (!f || f.ref.includes("#REF!")) return (changed = true), [];
+      if (f.from === undefined) return [d];
+      changed = true;
+      return [{ ...d, ranges: splitRanges(f.ref) }];
+    }
+    // Not in the parsed workbook: only follow sheet renames and deletes.
+    const ranges = d.ranges.flatMap((range) => {
       const m = /^(?:'((?:[^']|'')+)'|([^!]+))!(.+)$/.exec(range);
       if (!m) return [range];
       const sheet = (m[1] !== undefined ? m[1].replace(/''/g, "'") : m[2]!).toLowerCase();
       if (deleted.has(sheet)) return [];
       const to = renamed.get(sheet);
       return [to ? `${quote(to)}!${m[3]}` : range];
-    }),
-  }));
+    });
+    if (ranges.join(",") !== d.ranges.join(",")) changed = true;
+    return ranges.length ? [{ ...d, ranges }] : [];
+  });
+  if (changed) names.model = model;
+}
+
+/** A workbook written from scratch (e.g. .xls saved as .xlsx) gets the draft's names. */
+function writeDefinedNames(wb: import("exceljs").Workbook, final: DraftState) {
+  const model = final.definedNames
+    // Built-in names (print areas, filters) are sheet-scoped, which this list doesn't record.
+    .filter((n) => !/^_xlnm\./i.test(n.name) && !n.ref.includes("#REF!"))
+    .map((n) => ({ name: n.name, ranges: splitRanges(n.ref) }))
+    .filter((n) => n.ranges.length);
+  if (model.length) (wb.definedNames as unknown as { model: { name: string; ranges: string[] }[] }).model = model;
 }
 
 /** Cell values, styles, sizes, merges and frozen panes of `src` into the empty `dst`. */
@@ -282,13 +334,27 @@ function sameCell(bs: SheetState, ro: number, co: number, fs: SheetState, r: num
 
 /** Same layout: only rewrite cells whose value or formula changed. */
 function patchCells(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue: WriteValue) {
+  // Clones of a shared formula point at their master by address: when a master is rewritten, its
+  // clones are written from their own (expanded) formula text instead.
+  const masters = new Set<string>();
   fs.rows.forEach((row, r) => {
     for (let c = 0; c < row.length; c++) {
       if (sameCell(bs, r, c, fs, r, c)) continue;
       const cell = ws.getCell(r + 1, c + 1);
+      if ((cell.value as { shareType?: string } | null)?.shareType === "shared") masters.add(cell.address);
       writeValue(cell, row[c] ?? null, fs.formulas[r]?.[c], cell.numFmt);
     }
   });
+  if (!masters.size) return;
+  ws.eachRow((wsRow, rn) =>
+    wsRow.eachCell((cell, cn) => {
+      const master = (cell.value as { sharedFormula?: string } | null)?.sharedFormula;
+      if (!master || !masters.has(master)) return;
+      const r = rn - 1;
+      const c = cn - 1;
+      writeValue(cell, fs.rows[r]?.[c] ?? null, fs.formulas[r]?.[c], cell.numFmt);
+    }),
+  );
 }
 
 /** Rows/columns moved, were inserted or deleted: re-lay the sheet, carrying styles by origin. */
@@ -380,10 +446,39 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
     }
     dropped.push(m);
   }
+  shiftDataValidations(ws, rowAt, colAt);
   if (dropped.length) warnings.push(`工作表「${fs.name}」的合并单元格 ${dropped.slice(0, 5).join("、")} 因行列变化已取消合并`);
   const cf = (ws as unknown as { conditionalFormattings?: unknown[] }).conditionalFormattings;
   if (cf?.length) warnings.push(`工作表「${fs.name}」的条件格式按原区域保留，行列变化后请在 Excel 中核对范围`);
   return warnings;
+}
+
+/**
+ * The file's own data validations (ExcelJS keeps one entry per cell, keyed by address) follow
+ * their rows and columns; rules on deleted cells go away.
+ */
+function shiftDataValidations(ws: Worksheet, rowAt: Map<number, number>, colAt: Map<number, number>) {
+  const dv = (ws as unknown as { dataValidations?: { model: Record<string, unknown> } }).dataValidations;
+  if (!dv?.model || !Object.keys(dv.model).length) return;
+  const move = (a: string) => {
+    const p = parseAddr(a.replace(/^.*!/, ""));
+    const r = rowAt.get(p.r);
+    const c = colAt.get(p.c);
+    return r === undefined || c === undefined ? null : `${colLetterOf(c)}${r + 1}`;
+  };
+  const next: Record<string, unknown> = {};
+  for (const [addr, rule] of Object.entries(dv.model)) {
+    if (!rule) continue;
+    if (!/^(?:[A-Z]+\d+)(?::[A-Z]+\d+)?$/.test(addr.replace(/\$/g, ""))) {
+      next[addr] = rule; // not an address we understand: leave it
+      continue;
+    }
+    const [a, b] = addr.replace(/\$/g, "").split(":") as [string, string | undefined];
+    const na = move(a);
+    const nb = b ? move(b) : na;
+    if (na && nb) next[b ? `${na}:${nb}` : na] = rule;
+  }
+  dv.model = next;
 }
 
 function colLetterOf(i: number) {
