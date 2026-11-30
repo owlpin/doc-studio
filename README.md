@@ -8,7 +8,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/cedcn/doc-studio/releases) 下载 macOS 版：Apple 芯片用 `Doc Studio-<版本>-mac-arm64.dmg`，Intel 芯片用 `Doc Studio-<版本>-mac-x64.dmg`。安装包不带任何 API Key，也不需要自己填写。首次打开后按 `⌘,` 打开设置，点「在浏览器中登录」登录或注册云鸮小助账号，按积分计费（在 [Owlpin 控制台](https://gateway.owlpin.cn/billing) 用兑换码充值）；也可以登录 WorkBuddy / 千问办公订阅。
+到 [Releases](https://github.com/owlpin/doc-studio/releases) 下载 macOS 版：Apple 芯片用 `Doc Studio-<版本>-mac-arm64.dmg`，Intel 芯片用 `Doc Studio-<版本>-mac-x64.dmg`。安装包不带任何 API Key，也不需要自己填写。首次打开后按 `⌘,` 打开设置，点「在浏览器中登录」登录或注册云鸮小助账号，按积分计费（在 [Owlpin 控制台](https://gateway.owlpin.cn/billing) 用兑换码充值）；也可以登录 WorkBuddy / 千问办公订阅。
 
 安装包没有经过 Apple 公证，第一次打开时系统会提示"无法验证开发者"。可以在 Finder 里右键 → 打开，或者执行：
 
@@ -16,7 +16,7 @@
 xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
 ```
 
-Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 打开设置，登录云鸮小助账号即可使用。
+Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。正在申请由 SignPath Foundation 免费签名（见[代码签名政策](docs/CODE_SIGNING.md)），目前的版本还没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"。装好后按 `Ctrl+,` 打开设置，登录云鸮小助账号即可使用。
 
 ## 架构
 
@@ -71,8 +71,10 @@ npm run smoke      # 无界面端到端检查：app:// 代理 + token 鉴权 + �
 npm run eval       # eve evals（使用设置中登录的订阅）
 npm run dist:dir   # 打包未签名的 .app 到 release/（npm run dist 生成 dmg/zip，需配置签名）
 npm run dist:mac   # 公开发布用：macOS arm64 + x64 两个 dmg/zip，ad-hoc 签名
-npm run dist:win   # 公开发布用：Windows x64 安装包
+npm run dist:win   # 本地测试用：Windows x64 安装包（未签名，不要用来发布）
 ```
+
+Windows 正式版由 GitHub Actions 构建并经 SignPath 签名：推送 `v*` 标签或手动运行 [Release (Windows, signed)](.github/workflows/release-windows.yml)，批准 SignPath 上的两次签名请求，再下载产物 `windows-release`（签名后的安装包和重新计算过哈希的 `latest.yml`）放进 `release/`，用 `npm run release:upload` 上传。签名版本只接受同样经 SignPath 签名的更新，所以从第一个签名版本起，Windows 发布都要走这条流程。
 
 调试辅助：
 - `DOC_STUDIO_WORKSPACE=<dir>`：指定工作区目录（默认 `~/Library/Application Support/Doc Studio/workspace`）；`DOC_STUDIO_SUBSCRIPTIONS=<file>`：指定订阅登录文件；`DOC_STUDIO_OWLPIN_API=<url>`：Owlpin Gateway 地址（默认 `https://gateway.owlpin.cn`，本地联调用 `http://localhost:3100`，网关后台要勾一个默认模型）。
@@ -85,3 +87,9 @@ npm run dist:win   # 公开发布用：Windows x64 安装包
 - 生产模式不直接调用 `eve start`：它会 spawn `process.execPath`，在 Electron utility process 中那是 Electron Helper 而非 node。改为直接 fork `.output/server/index.mjs`，环境变量与 `eve start` 一致。打包后 eve 的工作目录（`.eve` 状态）在 `userData/eve-runtime`。
 - Glide Data Grid 的 peer 只声明到 React 18，`package.json` 的 `overrides` 让它使用 React 19。
 - `npx shadcn add` 生成的组件 `cn` import 可能是 `"cn"`，需改为 `@/lib/utils`。
+
+## 许可证
+
+[MIT](LICENSE)
+
+Windows 版的代码签名：Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)。详见[代码签名政策](docs/CODE_SIGNING.md)。
