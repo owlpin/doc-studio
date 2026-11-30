@@ -85,7 +85,3 @@ npm run dist:win   # 公开发布用：Windows x64 安装包（未签名）
 - 生产模式不直接调用 `eve start`：它会 spawn `process.execPath`，在 Electron utility process 中那是 Electron Helper 而非 node。改为直接 fork `.output/server/index.mjs`，环境变量与 `eve start` 一致。打包后 eve 的工作目录（`.eve` 状态）在 `userData/eve-runtime`。
 - Glide Data Grid 的 peer 只声明到 React 18，`package.json` 的 `overrides` 让它使用 React 19。
 - `npx shadcn add` 生成的组件 `cn` import 可能是 `"cn"`，需改为 `@/lib/utils`。
-
-## 许可证
-
-[MIT](LICENSE)
