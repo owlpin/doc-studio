@@ -16,7 +16,7 @@
 xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
 ```
 
-Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。正在申请由 SignPath Foundation 免费签名（见[代码签名政策](docs/CODE_SIGNING.md)），目前的版本还没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"。装好后按 `Ctrl+,` 打开设置，登录云鸮小助账号即可使用。
+Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 打开设置，登录云鸮小助账号即可使用。
 
 ## 架构
 
@@ -71,10 +71,8 @@ npm run smoke      # 无界面端到端检查：app:// 代理 + token 鉴权 + �
 npm run eval       # eve evals（使用设置中登录的订阅）
 npm run dist:dir   # 打包未签名的 .app 到 release/（npm run dist 生成 dmg/zip，需配置签名）
 npm run dist:mac   # 公开发布用：macOS arm64 + x64 两个 dmg/zip，ad-hoc 签名
-npm run dist:win   # 本地测试用：Windows x64 安装包（未签名，不要用来发布）
+npm run dist:win   # 公开发布用：Windows x64 安装包（未签名）
 ```
-
-Windows 正式版由 GitHub Actions 构建并经 SignPath 签名：推送 `v*` 标签或手动运行 [Release (Windows, signed)](.github/workflows/release-windows.yml)，批准 SignPath 上的两次签名请求，再下载产物 `windows-release`（签名后的安装包和重新计算过哈希的 `latest.yml`）放进 `release/`，用 `npm run release:upload` 上传。签名版本只接受同样经 SignPath 签名的更新，所以从第一个签名版本起，Windows 发布都要走这条流程。
 
 调试辅助：
 - `DOC_STUDIO_WORKSPACE=<dir>`：指定工作区目录（默认 `~/Library/Application Support/Doc Studio/workspace`）；`DOC_STUDIO_SUBSCRIPTIONS=<file>`：指定订阅登录文件；`DOC_STUDIO_OWLPIN_API=<url>`：Owlpin Gateway 地址（默认 `https://gateway.owlpin.cn`，本地联调用 `http://localhost:3100`，网关后台要勾一个默认模型）。
@@ -91,5 +89,3 @@ Windows 正式版由 GitHub Actions 构建并经 SignPath 签名：推送 `v*` �
 ## 许可证
 
 [MIT](LICENSE)
-
-Windows 版的代码签名：Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org)。详见[代码签名政策](docs/CODE_SIGNING.md)。
