@@ -175,6 +175,8 @@ export type DocStudioBridge = {
     commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }>;
     /** Save over the document itself; the old file is kept as a hidden backup version. */
     save(docId: string): Promise<{ meta: DocMeta; warnings: string[] }>;
+    /** Put a backup kept by `save` back as the document's content (the replaced content is backed up too). */
+    restoreBackup(docId: string, backupId: string): Promise<DocMeta>;
     summary(): Promise<Record<string, { changes: number; pending: number }>>;
     onChanged(cb: (docId: string) => void): () => void;
   };

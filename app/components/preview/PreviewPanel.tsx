@@ -43,6 +43,7 @@ export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelecti
 
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
+const SAVE_VERSION_KEY = isMac ? "⌥⌘S" : "Ctrl+Alt+S";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -101,8 +102,6 @@ function PreviewPanelImpl({
     if (compareRequest && compareRequest.docId === doc?.id) setVersusId(compareRequest.leftId);
   }, [compareRequest]);
   const versus = versusId ? docs.find((d) => d.id === versusId) : undefined;
-  // .xls / .xlsm can't be written back as they are (saving produces an .xlsx): new version only.
-  const canSaveInPlace = Boolean(doc && doc.ext !== "xls" && doc.ext !== "xlsm");
   // Other versions of this document, plus the backups its own saves kept.
   const versions = doc
     ? docs.filter((d) => d.rootId === doc.rootId && d.id !== doc.id && d.format === doc.format && (!d.backupOf || d.backupOf === doc.id))
@@ -151,6 +150,13 @@ function PreviewPanelImpl({
   const drafted = excel ?? word;
   const mode = drafted?.draft.mode ?? "clean";
   const sheetName = excel?.sheet;
+  // .xls / .xlsm can't be written back as they are (saving produces an .xlsx), nor a CSV that now
+  // has several sheets: new version only.
+  const canSaveInPlace = Boolean(
+    doc && doc.ext !== "xls" && doc.ext !== "xlsm" && !(doc.ext === "csv" && (excel?.sheets.length ?? 1) > 1),
+  );
+  /** Versions derived from this document: their 上一版本 comparison follows what a save writes here. */
+  const dependents = doc ? docs.filter((d) => !d.backupOf && d.source.kind === "derived" && d.source.parentIds.includes(doc.id)) : [];
 
   useEffect(() => onSelectionChange(null), [doc?.id, sheetName, onSelectionChange]);
 
@@ -223,12 +229,23 @@ function PreviewPanelImpl({
   /** Save over this document; the previous file stays reachable as a backup in 版本对比. */
   async function save() {
     if (!doc || !bridge) return;
-    if (!canSaveInPlace) return void commit();
+    if (!canSaveInPlace) {
+      if (doc.ext === "csv") flash("CSV 只能保存一个工作表，已改为保存为新版本（.xlsx）");
+      return void commit();
+    }
+    if (
+      dependents.length &&
+      !window.confirm(
+        `「${dependents.map((d) => d.name).join("」「")}」是基于当前版本生成的。保存后，它们与「上一版本」的对比将以保存后的内容为准。\n\n继续保存？（如需保留当前版本原样，请选择「保存为新版本」）`,
+      )
+    )
+      return;
     setBusyDoc(doc.id);
     setSaving("save");
     try {
       const { warnings } = await bridge.drafts.save(doc.id);
-      flash(`已保存${warnings.length ? `（${warnings.join("；")}）` : "，保存前的内容可在「与其他版本对比」中找回"}`);
+      const hint = firstSave() ? `。${MOD}S 现在直接保存到当前文档，要另存一个新版本请用 ${SAVE_VERSION_KEY}` : "";
+      flash(`已保存${warnings.length ? `（${warnings.join("；")}）` : "，保存前的内容可在「与其他版本对比」中查看或恢复"}${hint}`);
     } catch (e) {
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
     } finally {
@@ -239,6 +256,17 @@ function PreviewPanelImpl({
   }
 
   const accept = () => doc && bridge && void mutate(() => bridge!.drafts.accept(doc.id), "已接受修改");
+
+  /** Put the backup being compared back as this document's content. */
+  function restore(backup: DocMeta) {
+    if (!doc || !bridge) return;
+    if (mode !== "clean") return flash(mode === "review" ? "先接受或拒绝 AI 提议的修改，再恢复备份" : "有未保存的修改：请先保存或放弃，再恢复备份");
+    if (!window.confirm(`把「${doc.name}」恢复为${backupLabel(backup)}的内容？\n\n当前内容会自动备份，之后仍可找回。`)) return;
+    void mutate(async () => {
+      await bridge!.drafts.restoreBackup(doc.id, backup.id);
+      setVersusId(null);
+    }, `已恢复为${backupLabel(backup)}的内容`);
+  }
 
   // Shortcuts: the menu's ⌘S / ⇧⌘S, and ⌘↩ / ⌘⌫ to accept / reject the AI's proposal. The handlers
   // read the latest render through a ref so the listeners subscribe once.
@@ -386,7 +414,7 @@ function PreviewPanelImpl({
             size="xs"
             disabled={busy}
             onClick={() => void commit()}
-            title={`另存为一个新版本，当前版本不变（${canSaveInPlace ? `⌥${MOD}S` : `${MOD}S`}）`}
+            title={`另存为一个新版本，当前版本不变（${canSaveInPlace ? SAVE_VERSION_KEY : `${MOD}S`}）`}
           >
             {saving === "version" ? (
               <>
@@ -423,11 +451,25 @@ function PreviewPanelImpl({
         />
       )}
 
+      {versus?.backupOf === doc.id && (
+        <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-3 py-1.5">
+          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+            左侧是<span className="font-medium text-foreground">{backupLabel(versus)}</span>的内容
+          </span>
+          <Button variant="ghost" size="xs" onClick={() => onSave(versus.id)}>
+            另存为…
+          </Button>
+          <Button size="xs" disabled={busy} onClick={() => restore(versus)} title="用这份备份替换当前内容（当前内容也会自动备份）">
+            恢复此版本
+          </Button>
+        </div>
+      )}
+
       {versus && doc ? (
         <Suspense fallback={null}>
           <CompareView
             spec={{ kind: "versions", leftId: versus.id, rightId: doc.id }}
-            labels={[versus.name, `${doc.name}${unsaved ? "（已保存的内容，不含草稿）" : ""}`]}
+            labels={[versus.backupOf ? backupLabel(versus) : versus.name, `${doc.name}${unsaved ? "（已保存的内容，不含草稿）" : ""}`]}
             onClose={() => setVersusId(null)}
           />
         </Suspense>
@@ -501,6 +543,24 @@ function PreviewPanelImpl({
   );
 }
 
+/** "11/30 14:20 保存前的备份" — backups all share their document's name; the time tells them apart. */
+function backupLabel(backup: DocMeta) {
+  const at = new Date(backup.createdAt).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `${at} 保存前的备份`;
+}
+
+const SAVE_HINT_KEY = "doc-studio.saveHintShown";
+/** True the first time anything is saved in place (once per install): ⌘S used to save a new version. */
+function firstSave(): boolean {
+  try {
+    if (localStorage.getItem(SAVE_HINT_KEY)) return false;
+    localStorage.setItem(SAVE_HINT_KEY, "1");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Header menu: compare this document with another version of it (side by side). */
 function CompareMenu({
   versions,
@@ -537,14 +597,8 @@ function CompareMenu({
               onSelect={() => onPick(v.id)}
               className={cn("flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent", v.id === activeId && "font-medium")}
             >
-              <span className="min-w-0 flex-1 truncate">{v.name}</span>
+              <span className="min-w-0 flex-1 truncate">{v.backupOf ? backupLabel(v) : v.name}</span>
               {v.id === parentId && <span className="shrink-0 text-[11px] text-muted-foreground">上一版本</span>}
-              {v.backupOf && (
-                <span className="shrink-0 text-[11px] text-muted-foreground">
-                  保存前备份 ·{" "}
-                  {new Date(v.createdAt).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
-                </span>
-              )}
               {v.id === activeId && <Check className="size-3.5 shrink-0" />}
             </DropdownMenu.Item>
           ))}

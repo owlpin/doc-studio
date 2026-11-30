@@ -100,6 +100,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   ipcMain.handle("drafts:discard", (_e, docId: string) => drafts.call("discard", docId));
   ipcMain.handle("drafts:commit", (_e, docId: string, name?: string) => drafts.call("commit", docId, name));
   ipcMain.handle("drafts:save", (_e, docId: string) => drafts.call("save", docId));
+  ipcMain.handle("drafts:restoreBackup", (_e, docId: string, backupId: string) => drafts.call("restoreBackup", docId, String(backupId)));
   ipcMain.handle("drafts:summary", () => drafts.call("summary"));
 
 
@@ -136,6 +137,8 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     await drafts.call("discard", docId);
     await external.forget(docId);
     await store.remove(docId);
+    // Its backups go with it: nothing else shows them.
+    for (const b of (await store.list()).filter((d) => d.backupOf === docId)) await store.remove(b.id);
   });
   ipcMain.handle("workspace:reveal", async () => {
     await mkdir(store.docsDir, { recursive: true });

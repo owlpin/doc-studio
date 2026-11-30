@@ -1043,3 +1043,33 @@ describe("save in place", () => {
     await expect(service.save(docId)).rejects.toThrow(/没有需要保存的修改/);
   });
 });
+
+describe("restore backup", () => {
+  it("puts a backup back, backing up the replaced content; refused while there are unsaved changes", async () => {
+    const { restoreBackup } = await import("../agent/lib/drafts/save-in-place");
+    const store = new DocumentStore();
+    const service = new DraftService(store, (p) => readWorkbook(p));
+    const docId = await importSales("恢复.xlsx");
+    const original = await readFile(store.filePath(await store.get(docId)));
+    const edit = (v: string) =>
+      service.addEntry(docId, { author: "user", label: `改 B3`, ops: [{ kind: "setCells", sheet: "销售", cells: [{ r: 2, c: 1, v }] }] });
+
+    await edit("华东区");
+    await service.save(docId);
+    const [backup] = (await store.list()).filter((d) => d.backupOf === docId);
+
+    await edit("华南区");
+    await expect(restoreBackup(store, service.drafts, docId, backup!.id)).rejects.toThrow(/未保存的修改/);
+    await service.discard(docId);
+
+    await restoreBackup(store, service.drafts, docId, backup!.id);
+    expect(await readFile(store.filePath(await store.get(docId)))).toEqual(original);
+    expect((await service.preview(docId, "销售")).rows[2]![1]).not.toBe("华东区");
+    // The saved content it replaced is now a backup too.
+    const backups = (await store.list()).filter((d) => d.backupOf === docId);
+    expect(backups).toHaveLength(2);
+
+    const other = await importSales("其他.xlsx");
+    await expect(restoreBackup(store, service.drafts, other, backup!.id)).rejects.toThrow(/不是该文档的备份/);
+  });
+});

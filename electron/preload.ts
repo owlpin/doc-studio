@@ -35,6 +35,7 @@ const bridge: DocStudioBridge = {
     discard: (docId) => ipcRenderer.invoke("drafts:discard", docId),
     commit: (docId, name) => ipcRenderer.invoke("drafts:commit", docId, name),
     save: (docId) => ipcRenderer.invoke("drafts:save", docId),
+    restoreBackup: (docId, backupId) => ipcRenderer.invoke("drafts:restoreBackup", docId, backupId),
     summary: () => ipcRenderer.invoke("drafts:summary"),
     onChanged: (cb) => {
       const listener = (_e: unknown, docId: string) => cb(docId);

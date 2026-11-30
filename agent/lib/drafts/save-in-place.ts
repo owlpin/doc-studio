@@ -30,3 +30,23 @@ export async function saveInPlace<Op>(
     await rm(tmp, { force: true });
   }
 }
+
+/**
+ * Put backup `backupId` (kept by an earlier save of `docId`) back as the document's content. The
+ * content being replaced is itself backed up, so a restore can be undone the same way. Refused
+ * while the document has unsaved changes: they were made against the current file.
+ */
+export async function restoreBackup<Op>(docs: DocumentStore, drafts: DraftStore<Op>, docId: string, backupId: string): Promise<DocMeta> {
+  const backup = await docs.get(backupId);
+  if (backup.backupOf !== docId) throw new Error("这不是该文档的备份");
+  const unsaved = new Error("有未保存的修改：请先保存或放弃，再恢复备份");
+  const draft = await drafts.read(docId);
+  if (draft?.entries.length) throw unsaved;
+  let meta: DocMeta | undefined;
+  // Under the draft's lock, and only if no change arrived since the check above.
+  await drafts.removeIfUnchanged(docId, draft?.version, async () => {
+    meta = await docs.overwrite(docId, docs.filePath(backup));
+  });
+  if (!meta) throw unsaved;
+  return meta;
+}

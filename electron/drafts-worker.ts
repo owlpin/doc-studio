@@ -8,6 +8,7 @@ import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 import { WordDraftService } from "../agent/lib/drafts/word-service";
+import { restoreBackup } from "../agent/lib/drafts/save-in-place";
 import { CompareService, type CompareSide, type CompareSpec } from "../agent/lib/compare/service";
 import { readDocx } from "../agent/lib/formats/word/read";
 
@@ -34,6 +35,10 @@ const api = {
   discard: async (docId: string) => (await serviceFor(docId)).discard(docId),
   commit: async (docId: string, name?: string) => (await serviceFor(docId)).commit(docId, name),
   save: async (docId: string) => (await serviceFor(docId)).save(docId),
+  restoreBackup: async (docId: string, backupId: string) => {
+    const s = await serviceFor(docId);
+    return s === word ? restoreBackup(store, word.drafts, docId, backupId) : restoreBackup(store, drafts.drafts, docId, backupId);
+  },
   summary: () => drafts.drafts.summary(),
   wordPreview: (docId: string) => word.preview(docId),
   /** Side-by-side comparison (Word: whole document; Excel: one sheet). */

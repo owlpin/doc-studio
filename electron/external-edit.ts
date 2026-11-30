@@ -229,7 +229,8 @@ export class ExternalEditor {
     let meta: DocMeta;
     let updated = false;
     if (version && version.ext === ext && (await this.deps.draftVersion(version.id)) === null && !(await hasChildren(store, version.id))) {
-      meta = await store.replaceFile(version.id, s.copyPath);
+      // Like the app's own 保存: the replaced content stays reachable as a backup.
+      meta = await store.overwrite(version.id, s.copyPath);
       updated = true;
     } else {
       meta = await store.create({
@@ -308,7 +309,8 @@ async function exists(file: string) {
 }
 
 async function hasChildren(store: DocumentStore, id: string) {
-  return (await store.list()).some((d) => d.source.kind === "derived" && d.source.parentIds.includes(id));
+  // Backups copy their document's lineage but nothing builds on them.
+  return (await store.list()).some((d) => !d.backupOf && d.source.kind === "derived" && d.source.parentIds.includes(id));
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
