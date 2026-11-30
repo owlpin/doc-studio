@@ -99,6 +99,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   );
   ipcMain.handle("drafts:discard", (_e, docId: string) => drafts.call("discard", docId));
   ipcMain.handle("drafts:commit", (_e, docId: string, name?: string) => drafts.call("commit", docId, name));
+  ipcMain.handle("drafts:save", (_e, docId: string) => drafts.call("save", docId));
   ipcMain.handle("drafts:summary", () => drafts.call("summary"));
 
 

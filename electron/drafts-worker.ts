@@ -33,6 +33,7 @@ const api = {
   },
   discard: async (docId: string) => (await serviceFor(docId)).discard(docId),
   commit: async (docId: string, name?: string) => (await serviceFor(docId)).commit(docId, name),
+  save: async (docId: string) => (await serviceFor(docId)).save(docId),
   summary: () => drafts.drafts.summary(),
   wordPreview: (docId: string) => word.preview(docId),
   /** Side-by-side comparison (Word: whole document; Excel: one sheet). */

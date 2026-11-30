@@ -42,7 +42,9 @@ function writeLastDoc(id: string | null) {
 }
 
 export function App() {
-  const { docs, drafts, refresh: refreshDocs } = useDocs();
+  const { docs: allDocs, drafts, refresh: refreshDocs } = useDocs();
+  // Backups kept by "保存" only show up in the preview's version comparison.
+  const docs = useMemo(() => allDocs.filter((d) => !d.backupOf), [allDocs]);
   // `#doc=<id>` deep link (also used by the smoke test) selects a document on launch; otherwise
   // the document open when the app was last closed.
   const [restoredId] = useState(() => (/doc=d_/.test(location.hash) ? null : readLastDoc()));
@@ -453,7 +455,7 @@ export function App() {
                   flash={flash}
                   onAskAI={focusChat}
                   blank={activeBlank}
-                  docs={docs}
+                  docs={allDocs}
                   compareRequest={compareRequest}
                 />
               </aside>

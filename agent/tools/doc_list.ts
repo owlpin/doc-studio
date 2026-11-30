@@ -8,7 +8,7 @@ export default defineTool({
     "列出工作区中的所有文档（用户导入的原件和工具生成的新版本），包含 docId、文件名、格式和来源。不确定用户指的是哪个文件时先调用。",
   inputSchema: z.object({}),
   async execute() {
-    const docs = await store().list();
+    const docs = (await store().list()).filter((d) => !d.backupOf);
     return {
       docs: docs.map((d) => ({
         docId: d.id,

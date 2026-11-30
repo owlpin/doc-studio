@@ -23,7 +23,14 @@ export type DocMeta = {
   /** Id of the imported document this version descends from (itself for imports). */
   rootId: string;
   source: DocSource;
+  /** Set on the automatic backup kept when the document with this id was saved over. Hidden from lists. */
+  backupOf?: string;
+  /** When the file was last saved over in place. */
+  savedAt?: string;
 };
+
+/** Backups kept per document; older ones are removed on the next save. */
+const KEEP_BACKUPS = 5;
 
 const ID_PATTERN = /^d_[a-z0-9]{6,32}$/;
 
@@ -147,13 +154,45 @@ export class DocumentStore {
    * Replace a document's file with `sourcePath` (an external edit of a version nothing else
    * builds on yet). Atomic: readers see the old file or the new one.
    */
-  async replaceFile(id: string, sourcePath: string): Promise<DocMeta> {
+  /**
+   * Save `sourcePath` over document `id` in place, keeping the old file as a hidden backup
+   * version (same lineage, `backupOf: id`). Only the newest KEEP_BACKUPS backups are kept.
+   */
+  async overwrite(id: string, sourcePath: string): Promise<DocMeta> {
+    const meta = await this.get(id);
+    const backupId = newId();
+    const backupDir = this.dirOf(backupId);
+    await mkdir(backupDir, { recursive: true });
+    try {
+      await copyFile(this.filePath(meta), path.join(backupDir, `file.${meta.ext}`));
+      const backup: DocMeta = {
+        ...meta,
+        id: backupId,
+        name: derivedName(meta.name, "保存前", meta.ext),
+        createdAt: new Date().toISOString(),
+        backupOf: id,
+        // An import's backup keeps its lineage through rootId; it has no parents of its own.
+        source: meta.source.kind === "derived" ? meta.source : { kind: "derived", parentIds: [], tool: "backup", summary: "保存前的备份" },
+      };
+      delete backup.savedAt;
+      await writeJsonAtomic(path.join(backupDir, "meta.json"), backup);
+    } catch (error) {
+      await rm(backupDir, { recursive: true, force: true });
+      throw error;
+    }
+    const next = await this.replaceFile(id, sourcePath, { savedAt: new Date().toISOString() });
+    const backups = (await this.list()).filter((d) => d.backupOf === id);
+    for (const old of backups.slice(0, Math.max(0, backups.length - KEEP_BACKUPS))) await this.remove(old.id);
+    return next;
+  }
+
+  async replaceFile(id: string, sourcePath: string, patch: Partial<Pick<DocMeta, "savedAt">> = {}): Promise<DocMeta> {
     const meta = await this.get(id);
     const target = this.filePath(meta);
     const tmp = `${target}.${process.pid}.tmp`;
     await copyFile(sourcePath, tmp);
     await rename(tmp, target);
-    const next: DocMeta = { ...meta, size: (await stat(target)).size };
+    const next: DocMeta = { ...meta, ...patch, size: (await stat(target)).size };
     await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), next);
     return next;
   }

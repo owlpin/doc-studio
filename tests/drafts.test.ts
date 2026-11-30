@@ -1011,3 +1011,35 @@ describe("excel_pivot filters", () => {
     expect(pivotTool.toModelOutput(out).value).toMatch(/首尾空格/);
   });
 });
+
+describe("save in place", () => {
+  it("overwrites the document, keeps a hidden backup and clears the draft", async () => {
+    const store = new DocumentStore();
+    const service = new DraftService(store, (p) => readWorkbook(p));
+    const docId = await importSales("保存.xlsx");
+    const before = await readFile(store.filePath(await store.get(docId)));
+    const edit = (v: string) =>
+      service.addEntry(docId, { author: "user", label: `改 B3`, ops: [{ kind: "setCells", sheet: "销售", cells: [{ r: 2, c: 1, v }] }] });
+
+    await edit("华东区");
+    const { meta } = await service.save(docId);
+    expect(meta.id).toBe(docId);
+    expect(meta.savedAt).toBeTruthy();
+    expect(await service.drafts.read(docId)).toBeNull();
+    expect((await openSaved(docId)).getWorksheet("销售")!.getCell("B3").value).toBe("华东区");
+    expect((await service.preview(docId, "销售")).rows[2]![1]).toBe("华东区");
+
+    const backups = (await store.list()).filter((d) => d.backupOf === docId);
+    expect(backups).toHaveLength(1);
+    expect(backups[0]!.rootId).toBe(docId);
+    expect(await readFile(store.filePath(backups[0]!))).toEqual(before);
+
+    // Only the newest backups are kept.
+    for (let i = 0; i < 6; i++) {
+      await edit(`区${i}`);
+      await service.save(docId);
+    }
+    expect((await store.list()).filter((d) => d.backupOf === docId)).toHaveLength(5);
+    await expect(service.save(docId)).rejects.toThrow(/没有需要保存的修改/);
+  });
+});

@@ -7,6 +7,7 @@ import { readDocx } from "../formats/word/read";
 import { writeDocx } from "../formats/word/write";
 import type { DraftEntry, DraftFile } from "./ops";
 import type { DraftMode } from "./service";
+import { saveInPlace } from "./save-in-place";
 import { DraftStore } from "./store";
 import { applyWordOps, diffBlocks, type WordDiff } from "./word-engine";
 import { withoutBlock, type WordOp } from "./word-ops";
@@ -199,6 +200,20 @@ export class WordDraftService {
     if (!(await this.drafts.removeIfUnchanged(docId, m.draft?.version)))
       warnings.push("保存期间草稿又有了新的修改，草稿已保留，请检查后再保存一次");
     return { meta, warnings };
+  }
+
+  /** Save accepted changes over the document itself (the old file is kept as a hidden backup). */
+  async save(docId: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+    const m = await this.load(docId);
+    if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
+    if (!m.draft?.entries.length) throw new Error("没有需要保存的修改");
+    const lostRevisions = m.initial.blocks.some((b) => b.type === "p" && b.revisions && m.applied.find((x) => x.id === b.id) !== b);
+    const out = await saveInPlace(this.docs, this.drafts, m, async (outPath) => {
+      await writeDocx({ base: m.path, initial: m.initial, final: m.applied, outPath });
+      return [];
+    });
+    if (lostRevisions) out.warnings.push("改写过的段落中原有的修订标记已按「接受修订」处理");
+    return out;
   }
 
   /** Everything the preview needs: the current content, highlights and the draft's state. */

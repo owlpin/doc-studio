@@ -93,10 +93,11 @@ export class DraftStore<Op = DraftOp> {
    * Remove the draft only if it is still at `version` (what a save was written from). Returns
    * false and keeps the draft when it changed meanwhile, so changes made during a save survive.
    */
-  async removeIfUnchanged(docId: string, version: number | undefined): Promise<boolean> {
+  async removeIfUnchanged(docId: string, version: number | undefined, beforeRemove?: () => Promise<void>): Promise<boolean> {
     return this.withLock(docId, async () => {
       const current = await this.parse(this.file(docId));
       if (current && current.version !== version) return false;
+      await beforeRemove?.();
       await rm(this.file(docId), { force: true });
       return true;
     });

@@ -16,6 +16,7 @@ import {
 } from "./engine";
 import type { CellStyle, DraftEntry, DraftFile, DraftOp } from "./ops";
 import { DraftStore } from "./store";
+import { saveInPlace } from "./save-in-place";
 
 export type Materialized = {
   meta: DocMeta;
@@ -315,6 +316,24 @@ export class DraftService {
     if (!(await this.drafts.removeIfUnchanged(docId, m.draft?.version)))
       warnings.push("保存期间草稿又有了新的修改，草稿已保留，请检查后再保存一次");
     return { meta, warnings };
+  }
+
+  /**
+   * Save accepted changes over the document itself (the old file is kept as a hidden backup);
+   * the draft is cleared. Only when the file keeps its type: otherwise save a new version.
+   */
+  async save(docId: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+    const m = await this.load(docId);
+    if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
+    if (!m.draft?.entries.length) throw new Error("没有需要保存的修改");
+    const ext = m.meta.ext === "csv" && m.applied.sheets.length === 1 ? "csv" : "xlsx";
+    if (ext !== m.meta.ext)
+      throw new Error(
+        m.meta.ext === "csv" ? "CSV 只能保存一个工作表，请保存为新版本（.xlsx）" : `.${m.meta.ext} 文件无法原样保存，请保存为新版本（.xlsx）`,
+      );
+    return saveInPlace(this.docs, this.drafts, m, (outPath) =>
+      writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.applied, outPath, outExt: ext }),
+    );
   }
 
   /** Identifies the content a preview/rows response came from (changes on every draft or file change). */

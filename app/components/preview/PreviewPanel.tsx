@@ -81,7 +81,7 @@ function PreviewPanelImpl({
   /** The document an accept/reject/undo/save is running on: busy only while that one is shown. */
   const [busyDoc, setBusyDoc] = useState<string | null>(null);
   const clientApp = useClientApp(doc);
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<"save" | "version" | null>(null);
   const gridBox = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
 
@@ -101,7 +101,12 @@ function PreviewPanelImpl({
     if (compareRequest && compareRequest.docId === doc?.id) setVersusId(compareRequest.leftId);
   }, [compareRequest]);
   const versus = versusId ? docs.find((d) => d.id === versusId) : undefined;
-  const versions = doc ? docs.filter((d) => d.rootId === doc.rootId && d.id !== doc.id && d.format === doc.format) : [];
+  // .xls / .xlsm can't be written back as they are (saving produces an .xlsx): new version only.
+  const canSaveInPlace = Boolean(doc && doc.ext !== "xls" && doc.ext !== "xlsm");
+  // Other versions of this document, plus the backups its own saves kept.
+  const versions = doc
+    ? docs.filter((d) => d.rootId === doc.rootId && d.id !== doc.id && d.format === doc.format && (!d.backupOf || d.backupOf === doc.id))
+    : [];
   const parentId = doc?.source.kind === "derived" ? doc.source.parentIds.find((id) => versions.some((v) => v.id === id)) : undefined;
 
   const docId = doc?.id;
@@ -202,7 +207,7 @@ function PreviewPanelImpl({
   async function commit() {
     if (!doc || !bridge) return;
     setBusyDoc(doc.id);
-    setSaving(true);
+    setSaving("version");
     try {
       const { meta, warnings } = await bridge.drafts.commit(doc.id);
       flash(`已保存为「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
@@ -211,7 +216,25 @@ function PreviewPanelImpl({
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
     } finally {
       setBusyDoc(null);
-      setSaving(false);
+      setSaving(null);
+    }
+  }
+
+  /** Save over this document; the previous file stays reachable as a backup in 版本对比. */
+  async function save() {
+    if (!doc || !bridge) return;
+    if (!canSaveInPlace) return void commit();
+    setBusyDoc(doc.id);
+    setSaving("save");
+    try {
+      const { warnings } = await bridge.drafts.save(doc.id);
+      flash(`已保存${warnings.length ? `（${warnings.join("；")}）` : "，保存前的内容可在「与其他版本对比」中找回"}`);
+    } catch (e) {
+      flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    } finally {
+      setBusyDoc(null);
+      setSaving(null);
+      await loadRef.current();
     }
   }
 
@@ -230,11 +253,15 @@ function PreviewPanelImpl({
       if (!doc) return;
       if (cmd === "save") {
         if (busy) return;
+        if (mode === "draft") void save();
+        else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "没有未保存的修改");
+      } else if (cmd === "saveVersion") {
+        if (busy) return;
         if (mode === "draft") void commit();
         else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "没有未保存的修改");
       } else if (cmd === "saveAs") {
         if (mode === "clean") onSave(doc.id, excel?.sheet);
-        else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "有未保存的修改：先保存为新版本再导出");
+        else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "有未保存的修改：先保存再导出");
       } else if (cmd === "discard") {
         if (busy) return;
         if (mode === "draft") discard();
@@ -334,7 +361,7 @@ function PreviewPanelImpl({
             <ClientAppIcon app={clientApp} />
           </IconButton>
           <IconButton
-            label={mode === "clean" ? `另存为…（${SAVE_AS_KEY}）` : "有未保存的修改：先保存为新版本再导出"}
+            label={mode === "clean" ? `另存为…（${SAVE_AS_KEY}）` : "有未保存的修改：先保存再导出"}
             disabled={mode !== "clean"}
             onClick={() => onSave(doc.id, excel?.sheet)}
           >
@@ -354,8 +381,14 @@ function PreviewPanelImpl({
           <Button variant="ghost" size="xs" disabled={busy} onClick={discard}>
             放弃
           </Button>
-          <Button size="xs" disabled={busy} onClick={() => void commit()} title={`保存为新版本（${MOD}S）`}>
-            {saving ? (
+          <Button
+            variant={canSaveInPlace ? "outline" : "default"}
+            size="xs"
+            disabled={busy}
+            onClick={() => void commit()}
+            title={`另存为一个新版本，当前版本不变（${canSaveInPlace ? `⌥${MOD}S` : `${MOD}S`}）`}
+          >
+            {saving === "version" ? (
               <>
                 <Loader2 className="animate-spin" /> 保存中…
               </>
@@ -363,6 +396,17 @@ function PreviewPanelImpl({
               "保存为新版本"
             )}
           </Button>
+          {canSaveInPlace && (
+            <Button size="xs" disabled={busy} onClick={() => void save()} title={`保存到当前版本，保存前的内容会自动备份（${MOD}S）`}>
+              {saving === "save" ? (
+                <>
+                  <Loader2 className="animate-spin" /> 保存中…
+                </>
+              ) : (
+                "保存"
+              )}
+            </Button>
+          )}
         </div>
       )}
 
@@ -495,6 +539,12 @@ function CompareMenu({
             >
               <span className="min-w-0 flex-1 truncate">{v.name}</span>
               {v.id === parentId && <span className="shrink-0 text-[11px] text-muted-foreground">上一版本</span>}
+              {v.backupOf && (
+                <span className="shrink-0 text-[11px] text-muted-foreground">
+                  保存前备份 ·{" "}
+                  {new Date(v.createdAt).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                </span>
+              )}
               {v.id === activeId && <Check className="size-3.5 shrink-0" />}
             </DropdownMenu.Item>
           ))}

@@ -173,6 +173,8 @@ export type DocStudioBridge = {
     reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }>;
     discard(docId: string): Promise<void>;
     commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }>;
+    /** Save over the document itself; the old file is kept as a hidden backup version. */
+    save(docId: string): Promise<{ meta: DocMeta; warnings: string[] }>;
     summary(): Promise<Record<string, { changes: number; pending: number }>>;
     onChanged(cb: (docId: string) => void): () => void;
   };
@@ -213,6 +215,7 @@ export type DocStudioBridge = {
 
 export type MenuCommand =
   | "save"
+  | "saveVersion"
   | "saveAs"
   | "discard"
   | "import"
