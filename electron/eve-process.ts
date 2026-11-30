@@ -5,11 +5,12 @@
 // re-spawns `process.execPath`, which inside a utility process is the Electron
 // helper binary, not node. This mirrors what `eve start` does
 // (eve/dist/src/internal/nitro/host/start-production-server.js).
-import { utilityProcess, type UtilityProcess } from "electron";
+import { app, utilityProcess, type UtilityProcess } from "electron";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
+import { childEnv } from "./security-policy";
 
 export type EveServer = { baseUrl: string; token: string; stop: () => Promise<void> };
 
@@ -67,9 +68,9 @@ export async function startEve({
     cwd, // workflow state lives under <cwd>/.eve
     serviceName: "doc-studio-eve",
     stdio: "inherit",
+    // Packaged: without dev switches (EVE_DEV, VERCEL*, NODE_OPTIONS, DOC_STUDIO_* overrides) from the shell.
     env: {
-      ...(process.env as Record<string, string>),
-      ...env,
+      ...childEnv(process.env, env, app.isPackaged),
       DOC_STUDIO_TOKEN: token,
       HOST: host,
       NITRO_HOST: host,

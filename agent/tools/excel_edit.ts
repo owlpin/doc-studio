@@ -7,6 +7,8 @@ import { colIndex, colLetter, parseRange } from "../lib/formats/excel/a1";
 import { dynamicArrayFunctions } from "../lib/formats/excel/formula-compat";
 import { findSheet, type Cell } from "../lib/formats/excel/read";
 import { docIdSchema, scalarSchema, sheetSchema } from "../lib/formats/excel/schemas";
+import { store } from "../lib/context";
+import { reviewFor } from "../lib/edit-scope";
 
 const range = z.string().describe("A1 范围，如 B5 或 B2:D10");
 const colRef = z.string().regex(/^[A-Za-z]{1,3}$/).describe("列字母，如 C");
@@ -39,10 +41,20 @@ const actionSchema = z.discriminatedUnion("type", [
 type Action = z.infer<typeof actionSchema>;
 
 const MAX_CELLS = 200_000;
+/** Actions per call. */
+export const MAX_ACTIONS = 100;
+/** Cells shifted into existing rows/columns by insertRows / insertColumns, summed over one call. */
+export const MAX_INSERTED_CELLS = 2_000_000;
 
-function toOps(sheet: string, actions: Action[], dims: { rows: number; cols: number }): DraftOp[] {
+export function toOps(sheet: string, actions: Action[], dims: { rows: number; cols: number }): DraftOp[] {
   const ops: DraftOp[] = [];
   let cellsTotal = 0;
+  let inserted = 0;
+  const countInserted = (n: number) => {
+    inserted += n;
+    if (inserted > MAX_INSERTED_CELLS)
+      throw new Error(`插入的行列太多（单次最多新增 ${MAX_INSERTED_CELLS} 个单元格，即插入行数 × 列数 + 插入列数 × 行数）；请分几次插入，或减少插入的行列数`);
+  };
   for (const a of actions) {
     switch (a.type) {
       case "set":
@@ -93,6 +105,7 @@ function toOps(sheet: string, actions: Action[], dims: { rows: number; cols: num
         break;
       }
       case "insertRows":
+        countInserted(a.count * Math.max(dims.cols, 1));
         ops.push({ kind: "insertRows", sheet, at: a.before - 1, count: a.count });
         dims.rows += a.count;
         break;
@@ -101,6 +114,7 @@ function toOps(sheet: string, actions: Action[], dims: { rows: number; cols: num
         dims.rows = Math.max(0, dims.rows - a.count);
         break;
       case "insertColumns":
+        countInserted(a.count * Math.max(dims.rows, 1));
         ops.push({ kind: "insertCols", sheet, at: colIndex(a.before), count: a.count });
         dims.cols += a.count;
         break;
@@ -150,13 +164,13 @@ export default defineTool({
   inputSchema: z.object({
     docId: docIdSchema,
     sheet: sheetSchema,
-    actions: z.array(actionSchema).min(1).max(100),
+    actions: z.array(actionSchema).min(1).max(MAX_ACTIONS),
   }),
-  async execute({ docId, sheet, actions }) {
+  async execute({ docId, sheet, actions }, ctx) {
     const { meta, wb } = await loadExcelDoc(docId);
     const grid = findSheet(wb, sheet);
     const ops = toOps(grid.name, actions, { rows: grid.rowCount, cols: grid.colCount });
-    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label: labelFor(actions), ops });
+    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, meta, (id) => store().get(id)), label: labelFor(actions), ops });
     return {
       docId,
       name: meta.name,

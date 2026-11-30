@@ -8,6 +8,8 @@ import { colLetter } from "../lib/formats/excel/a1";
 import type { Cell } from "../lib/formats/excel/read";
 import { resolveColumn } from "../lib/formats/excel/table";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
+import { store } from "../lib/context";
+import { reviewFor } from "../lib/edit-scope";
 
 const SAMPLE = 20;
 
@@ -33,7 +35,7 @@ export default defineTool({
     rename: z.record(z.string(), z.string()).optional().describe("新列的列名，如 { 电话: 客户电话 }；默认与源列同名"),
     asFormula: z.boolean().default(false).describe("同一文档内匹配时写成 INDEX/MATCH 公式"),
   }),
-  async execute({ docId, sheet, key, from, columns, rename, asFormula }) {
+  async execute({ docId, sheet, key, from, columns, rename, asFormula }, ctx) {
     const target = await loadSheet(docId, sheet);
     const srcDocId = from.docId ?? docId;
     const source = await loadSheet(srcDocId, from.sheet);
@@ -101,6 +103,7 @@ export default defineTool({
     const label = `匹配 ${names.join("、")}（来自「${source.grid.name}」）`;
     const { entry, logs, diffs } = await drafts().addEntry(docId, {
       author: "agent",
+      review: await reviewFor(ctx, target.meta, (id) => store().get(id)),
       label: label.slice(0, 80),
       ops: [{ kind: "setCells", sheet: target.grid.name, cells }],
     });

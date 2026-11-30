@@ -4,6 +4,8 @@ import { clipRows, drafts, loadSheet, toMarkdownTable } from "../lib/excel-conte
 import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
 import { docIdSchema, sheetSchema, transformOpSchema, type TransformOp } from "../lib/formats/excel/schemas";
 import { tableFromGrid } from "../lib/formats/excel/table";
+import { store } from "../lib/context";
+import { reviewFor } from "../lib/edit-scope";
 
 const OP_LABEL: Record<TransformOp["op"], string> = {
   trim: "去空白",
@@ -33,14 +35,15 @@ export default defineTool({
     docId: docIdSchema,
     sheet: sheetSchema,
     headerRow: z.number().int().min(1).optional().describe("表头所在行号（1 起），仅在自动识别错误时指定"),
-    ops: z.array(transformOpSchema).min(1).describe("按顺序执行的变换步骤"),
+    ops: z.array(transformOpSchema).min(1).max(50).describe("按顺序执行的变换步骤"),
   }),
-  async execute({ docId, sheet, headerRow, ops }) {
+  async execute({ docId, sheet, headerRow, ops }, ctx) {
     const loaded = await loadSheet(docId, sheet, headerRow);
     const h = loaded.headerRow - 1;
     const label = [...new Set(ops.map((o) => OP_LABEL[o.op]))].join("、");
     const { entry, logs, diffs, after } = await drafts().addEntry(docId, {
       author: "agent",
+      review: await reviewFor(ctx, loaded.meta, (id) => store().get(id)),
       label,
       ops: [{ kind: "transform", sheet: loaded.grid.name, headerRow: h, ops }],
     });

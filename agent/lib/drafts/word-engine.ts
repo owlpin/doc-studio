@@ -1,4 +1,5 @@
 import { diffSeq } from "../formats/word/diff";
+import { assertRegexInput, compileSafeRegex } from "../safe-regex";
 import { cellPara, markdownToBlocks } from "../formats/word/markdown";
 import {
   type Block,
@@ -199,12 +200,7 @@ function mapParas(b: Block, fn: (p: Para) => Para): Block {
 }
 
 export function makeRegex(find: string, regex = false, caseSensitive = false): RegExp {
-  let re: RegExp;
-  try {
-    re = new RegExp(regex ? find : find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "g" : "gi");
-  } catch (e) {
-    throw new Error(`正则表达式无效：${(e as Error).message}`);
-  }
+  const re = compileSafeRegex(regex ? find : find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "g" : "gi");
   // A pattern that matches nothing (x*, \d?…) would insert the replacement between every character.
   if (new RegExp(re.source, re.flags.replace("g", "")).test("")) throw new Error(`正则表达式「${find}」能匹配空字符串，请改成至少匹配一个字符的写法`);
   return re;
@@ -216,6 +212,7 @@ export function makeRegex(find: string, regex = false, caseSensitive = false): R
  */
 function replaceOutsidePlaceholders(text: string, re: RegExp, replacement: string, regex: boolean): { text: string; hits: number } {
   let hits = 0;
+  if (regex) assertRegexInput(text);
   const out = text
     .split(/(⟦[^⟧]*⟧)/)
     .map((part) => {

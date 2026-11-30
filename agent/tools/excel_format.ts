@@ -6,6 +6,8 @@ import { cellStyleSchema, conditionalRuleSchema, validationRuleSchema, type Draf
 import { parseRange } from "../lib/formats/excel/a1";
 import { findSheet } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
+import { store } from "../lib/context";
+import { reviewFor } from "../lib/edit-scope";
 
 const range = z.string().describe("A1 范围，如 A1:F1、E3:E200；整列写成 E:E");
 
@@ -48,7 +50,7 @@ export default defineTool({
     sheet: sheetSchema,
     actions: z.array(actionSchema).min(1).max(50),
   }),
-  async execute({ docId, sheet, actions }) {
+  async execute({ docId, sheet, actions }, ctx) {
     const { meta, wb } = await loadExcelDoc(docId);
     const grid = findSheet(wb, sheet);
     const rows = Math.max(grid.rowCount, 1);
@@ -76,7 +78,7 @@ export default defineTool({
       )
       .slice(0, 3)
       .join("、");
-    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label, ops });
+    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, meta, (id) => store().get(id)), label, ops });
     return { docId, name: meta.name, sheet: grid.name, entryId: entry.id, status: entry.status, label: entry.label, log: logs, changes: summarizeDiffs(diffs) };
   },
   toModelOutput(out) {

@@ -4,6 +4,8 @@ import { drafts, loadExcelDoc } from "../lib/excel-context";
 import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
 import type { DraftOp } from "../lib/drafts/ops";
 import { docIdSchema } from "../lib/formats/excel/schemas";
+import { store } from "../lib/context";
+import { reviewFor } from "../lib/edit-scope";
 
 const actionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("add"), name: z.string(), position: z.number().int().min(1).optional().describe("放在第几个位置（1 起），默认最后") }),
@@ -19,7 +21,7 @@ export default defineTool({
     "新建、重命名、复制、删除、移动工作表，写入草稿并等待用户确认。重命名会自动更新其他表公式里的引用；" +
     "删除后指向它的公式会变成 #REF!，删除前先告知用户。新建的表之后可用 excel_edit 写入内容。",
   inputSchema: z.object({ docId: docIdSchema, actions: z.array(actionSchema).min(1).max(20) }),
-  async execute({ docId, actions }) {
+  async execute({ docId, actions }, ctx) {
     const { meta } = await loadExcelDoc(docId);
     const ops: DraftOp[] = actions.map((a): DraftOp => {
       switch (a.type) {
@@ -37,7 +39,7 @@ export default defineTool({
     });
     const verbs = { add: "新建", rename: "重命名", duplicate: "复制", delete: "删除", move: "移动" } as const;
     const label = actions.map((a) => `${verbs[a.type]}工作表「${"sheet" in a ? a.sheet : a.name}」`).slice(0, 3).join("、");
-    const { entry, logs, diffs, after } = await drafts().addEntry(docId, { author: "agent", label, ops });
+    const { entry, logs, diffs, after } = await drafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, meta, (id) => store().get(id)), label, ops });
     return {
       docId,
       name: meta.name,

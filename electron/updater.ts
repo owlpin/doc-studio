@@ -2,10 +2,11 @@
 // electron-builder.yml (written into the package as resources/app-update.yml).
 // Windows: downloads in the background, installs on "重启更新" or the next quit.
 // macOS: the app is ad-hoc signed, which Squirrel.Mac refuses to update: only check, then link to the dmg.
-import { app, BrowserWindow, ipcMain, shell } from "electron";
+import { app, BrowserWindow, shell } from "electron";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { UpdateState } from "./bridge-types";
+import { handle } from "./security";
 import { pickDmg } from "./update-files";
 
 type AutoUpdater = (typeof import("electron-updater"))["autoUpdater"];
@@ -38,8 +39,8 @@ function load(): Promise<AutoUpdater | null> {
   updater ??= import("electron-updater")
     .then((mod) => {
       const autoUpdater = (mod.autoUpdater ?? (mod as unknown as { default: typeof mod }).default.autoUpdater) as AutoUpdater;
-      // DOC_STUDIO_UPDATE_URL=<url>: another source (testing against a local server, also unpackaged).
-      const override = process.env.DOC_STUDIO_UPDATE_URL;
+      // DOC_STUDIO_UPDATE_URL=<url>: another source (testing against a local server). Unpackaged builds only.
+      const override = updateUrlOverride();
       if (override) {
         autoUpdater.setFeedURL({ provider: "generic", url: override });
         autoUpdater.forceDevUpdateConfig = !app.isPackaged;
@@ -87,16 +88,21 @@ async function check() {
   return state;
 }
 
-/** Only packaged builds update themselves (or any build given DOC_STUDIO_UPDATE_URL). */
+/** DOC_STUDIO_UPDATE_URL, honoured only by unpackaged (dev / test) builds: an installed app updates from its own feed. */
+export function updateUrlOverride(): string | undefined {
+  return app.isPackaged ? undefined : process.env.DOC_STUDIO_UPDATE_URL || undefined;
+}
+
+/** Only packaged builds update themselves (or an unpackaged build given DOC_STUDIO_UPDATE_URL). */
 export function updatesEnabled(): boolean {
-  return app.isPackaged || Boolean(process.env.DOC_STUDIO_UPDATE_URL);
+  return app.isPackaged || Boolean(updateUrlOverride());
 }
 
 export function initUpdater({ enabled }: { enabled: boolean }) {
   if (!enabled) state = { status: "disabled" };
-  ipcMain.handle("update:getState", () => state);
-  ipcMain.handle("update:check", () => (enabled ? check() : state));
-  ipcMain.handle("update:install", async () => {
+  handle("update:getState", () => state);
+  handle("update:check", () => (enabled ? check() : state));
+  handle("update:install", async () => {
     if (state.status === "manual") {
       // The URL comes from the update feed: only ever open a web page.
       if (isHttps(state.url)) void shell.openExternal(state.url);

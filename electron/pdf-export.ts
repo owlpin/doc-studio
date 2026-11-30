@@ -3,6 +3,8 @@
 import { BrowserWindow, ipcMain } from "electron";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isAppUrl } from "./security-policy";
+import { markPrintWindow } from "./security";
 
 const READY_TIMEOUT_MS = 30_000;
 
@@ -12,20 +14,25 @@ export async function exportPdf(opts: { appUrl: string; docId: string; outPath: 
     width: 900,
     height: 1200,
     webPreferences: {
-      preload: path.join(import.meta.dirname, "preload.cjs"),
+      // Not the app's preload: the print page only reads its document and reports when it's drawn.
+      preload: path.join(import.meta.dirname, "print-preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
   });
+  markPrintWindow(win.webContents, opts.docId);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  win.webContents.on("will-navigate", (event, url) => {
+    if (!isAppUrl(url, opts.appUrl)) event.preventDefault();
+  });
   let timer: NodeJS.Timeout | undefined;
   let onReady: ((e: Electron.IpcMainEvent, error: string | null) => void) | undefined;
   try {
     const ready = new Promise<void>((resolve, reject) => {
       timer = setTimeout(() => reject(new Error("导出 PDF 超时：文档没有渲染完成")), READY_TIMEOUT_MS);
       onReady = (e, error) => {
-        if (e.sender !== win.webContents) return;
+        if (e.sender !== win.webContents || !e.senderFrame || e.senderFrame.parent) return;
         if (error) reject(new Error(`导出 PDF 失败：${error}`));
         else resolve();
       };

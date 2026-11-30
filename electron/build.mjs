@@ -1,4 +1,4 @@
-// Bundles the Electron main process (ESM) and preload (CJS, required by sandboxed preloads).
+// Bundles the Electron main process (ESM) and the preloads (CJS, required by sandboxed preloads).
 // Main is fully self-contained (agent/lib + exceljs + xlsx inlined) so the packaged app
 // needs no node_modules: just dist/ and the eve server output in .output/.
 import { rm } from "node:fs/promises";
@@ -34,6 +34,8 @@ const configs = [
     banner: { js: 'import { createRequire as __cr } from "node:module"; const require = __cr(import.meta.url);' },
   },
   { ...common, entryPoints: ["electron/preload.ts"], format: "cjs", outfile: "dist/electron/preload.cjs" },
+  // The hidden PDF print window's preload: only preview + printReady.
+  { ...common, entryPoints: ["electron/print-preload.ts"], format: "cjs", outfile: "dist/electron/print-preload.cjs" },
 ];
 
 if (watch) {

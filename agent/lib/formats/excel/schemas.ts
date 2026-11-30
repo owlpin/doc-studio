@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { compileSafeRegex } from "../../safe-regex";
 
 /** Shared Zod schemas for Excel tools (input validation + model-facing JSON Schema). */
 
@@ -32,11 +33,11 @@ export const sortSchema = z.object({
 });
 
 export const querySchema = z.object({
-  filters: z.array(filterSchema).optional().describe("多个条件之间为 AND"),
-  groupBy: z.array(z.string()).optional(),
-  aggregates: z.array(aggregateSchema).optional(),
+  filters: z.array(filterSchema).max(50).optional().describe("多个条件之间为 AND"),
+  groupBy: z.array(z.string()).max(20).optional(),
+  aggregates: z.array(aggregateSchema).max(50).optional(),
   select: z.array(z.string()).optional().describe("不分组时要返回的列"),
-  sort: z.array(sortSchema).optional(),
+  sort: z.array(sortSchema).max(20).optional(),
   limit: z.number().int().min(1).max(1000).optional(),
 });
 
@@ -77,9 +78,9 @@ export const transformOpSchema = z.discriminatedUnion("op", [
     expr: z.string().describe("算术表达式，列名用方括号，如 [销量] * [单价] - 10"),
     asFormula: z.boolean().default(true).describe("写入 Excel 公式（同时保存计算结果）"),
   }),
-  z.object({ op: z.literal("deleteRows"), where: z.array(filterSchema).min(1).describe("满足全部条件的行被删除") }),
-  z.object({ op: z.literal("keepRows"), where: z.array(filterSchema).min(1).describe("只保留满足全部条件的行") }),
-  z.object({ op: z.literal("sort"), by: z.array(sortSchema).min(1) }),
+  z.object({ op: z.literal("deleteRows"), where: z.array(filterSchema).min(1).max(50).describe("满足全部条件的行被删除") }),
+  z.object({ op: z.literal("keepRows"), where: z.array(filterSchema).min(1).max(50).describe("只保留满足全部条件的行") }),
+  z.object({ op: z.literal("sort"), by: z.array(sortSchema).min(1).max(20) }),
   z.object({
     op: z.literal("replace"),
     column: z.string().optional().describe("省略=所有文本列"),
@@ -90,9 +91,9 @@ export const transformOpSchema = z.discriminatedUnion("op", [
     if (!op.regex) return;
     try {
       // A pattern that matches "" would insert replaceWith between every character.
-      if (new RegExp(op.find).test("")) ctx.addIssue({ code: "custom", path: ["find"], message: "正则不能匹配空字符串" });
+      if (compileSafeRegex(op.find).test("")) ctx.addIssue({ code: "custom", path: ["find"], message: "正则不能匹配空字符串" });
     } catch (e) {
-      ctx.addIssue({ code: "custom", path: ["find"], message: `无效的正则表达式：${(e as Error).message}` });
+      ctx.addIssue({ code: "custom", path: ["find"], message: (e as Error).message });
     }
   }),
 ]);

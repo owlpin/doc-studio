@@ -1,6 +1,7 @@
 import { call } from "eve/events";
 import { defineHook } from "eve/hooks";
 import { store } from "../lib/context";
+import { rememberCreated } from "../lib/edit-scope";
 
 const WRITING_TOOLS = new Set(["excel_transform", "excel_edit", "excel_format", "excel_sheets", "excel_lookup", "excel_pivot", "excel_save_version", "excel_write", "excel_chart", "report_generate", "word_edit", "word_format", "word_save_version", "word_create"]);
 
@@ -11,6 +12,13 @@ export default defineHook({
       const observed = call(ctx.view, event.data.callId);
       if (!observed || !WRITING_TOOLS.has(observed.name)) return;
       const output = (observed.output ?? {}) as Record<string, unknown>;
+      // Documents this session created: the agent may keep filling them in without review.
+      rememberCreated(
+        ctx.session.id,
+        [output.newDocId, output.workbookDocId, observed.name === "report_generate" ? output.docId : undefined, ...(Array.isArray(output.files) ? output.files.map((f) => (f as { docId?: string })?.docId) : [])].filter(
+          (id): id is string => typeof id === "string",
+        ),
+      );
       try {
         await store().audit({
           sessionId: ctx.session.id,

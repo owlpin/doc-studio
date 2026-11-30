@@ -1,5 +1,6 @@
 import { compareText } from "../../array";
 import { colLetter } from "./a1";
+import { assertRegexInput, compileSafeRegex } from "../../safe-regex";
 import { compileExpr, toNumber } from "./expr";
 import type { Cell, SheetGrid } from "./read";
 import type { Aggregate, Filter, QuerySpec, TransformOp } from "./schemas";
@@ -488,12 +489,13 @@ export function applyTransforms(input: Table, ops: TransformOp[]): TransformResu
       }
       case "replace": {
         const cols = op.column ? [resolveColumn(t, op.column)] : t.columns.map((_, i) => i);
-        const re = op.regex ? new RegExp(op.find, "g") : null;
+        const re = op.regex ? compileSafeRegex(op.find, "g") : null;
         let n = 0;
         for (const r of t.rows)
           for (const c of cols) {
             const v = r[c];
             if (typeof v !== "string") continue;
+            if (re) assertRegexInput(v);
             const nv = re ? v.replace(re, op.replaceWith) : v.split(op.find).join(op.replaceWith);
             if (nv !== v) {
               r[c] = nv === "" ? null : nv;

@@ -73,8 +73,11 @@ export class WordDraftService {
     return value;
   }
 
-  /** Append a change. Throws (and records nothing) if an op doesn't apply. */
-  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[] }): Promise<WordEntryResult> {
+  /**
+   * Append a change. Throws (and records nothing) if an op doesn't apply. `review`: an agent edit that
+   * must wait for the user (it targets a document outside what the user is working on this turn).
+   */
+  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[]; review?: boolean }): Promise<WordEntryResult> {
     return this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       const before = m.current;
@@ -83,7 +86,7 @@ export class WordDraftService {
       const diff = diffBlocks(before, after);
       // Agent edits apply directly (undo takes one back). They only queue as pending behind changes
       // still awaiting review in drafts made before that: applied entries replay before pending ones.
-      const status = m.pending.length ? "pending" : "applied";
+      const status = m.pending.length || (input.review && input.author !== "user") ? "pending" : "applied";
       const entry: DraftEntry<WordOp> = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,

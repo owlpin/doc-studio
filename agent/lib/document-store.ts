@@ -102,7 +102,7 @@ export class DocumentStore {
     }
     const meta: DocMeta = {
       id,
-      name: legacyDoc ? `${path.basename(sourcePath, path.extname(sourcePath))}.docx` : path.basename(sourcePath),
+      name: safeDocName(legacyDoc ? `${path.basename(sourcePath, path.extname(sourcePath))}.docx` : path.basename(sourcePath)),
       format,
       ext,
       size: (await stat(target)).size,
@@ -133,7 +133,7 @@ export class DocumentStore {
       await opts.write(target);
       const meta: DocMeta = {
         id,
-        name: opts.name,
+        name: safeDocName(opts.name),
         format,
         ext: opts.ext,
         size: (await stat(target)).size,
@@ -239,5 +239,27 @@ async function writeJsonAtomic(file: string, value: unknown) {
 /** Derived file name: "销售.xlsx" + "清洗" -> "销售（清洗）.xlsx". */
 export function derivedName(baseName: string, label: string, ext = "xlsx"): string {
   const stem = baseName.replace(/\.[^.]+$/, "").replace(/（[^）]*）$/, "");
-  return `${stem}（${label}）.${ext}`;
+  return safeDocName(`${stem}（${label}）.${ext}`);
+}
+
+/** Longest file-name stem kept (the extension is extra). */
+export const MAX_NAME_STEM = 120;
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+/**
+ * A document name that is also a safe Windows file name (it is used when the user exports or saves a
+ * copy): characters Windows forbids and control characters become "_", trailing dots and spaces go,
+ * device names (CON, NUL, COM1…) get a "_", and the stem is capped. The extension is kept.
+ */
+export function safeDocName(name: string): string {
+  const clean = (s: string) => s.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, "_");
+  const m = /^(.*)(\.[A-Za-z0-9]{1,8})$/.exec(name.trim());
+  let stem = clean(m ? m[1]! : name.trim());
+  const ext = m ? m[2]! : "";
+  stem = Array.from(stem).slice(0, MAX_NAME_STEM).join("");
+  stem = stem.replace(/[. ]+$/, "").trim();
+  if (!stem) stem = "未命名";
+  // Windows reserves the device name before the first dot too (CON.backup.xlsx).
+  stem = stem.replace(/^[^.]*/, (head) => (RESERVED.test(head.trim()) ? `${head.trimEnd()}_` : head));
+  return `${stem}${ext}`;
 }

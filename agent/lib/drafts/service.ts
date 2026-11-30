@@ -199,8 +199,11 @@ export class DraftService {
     return state;
   }
 
-  /** Append a change. Throws (and records nothing) if an op doesn't apply. */
-  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: DraftOp[] }): Promise<EntryResult> {
+  /**
+   * Append a change. Throws (and records nothing) if an op doesn't apply. `review`: an agent edit that
+   * must wait for the user (it targets a document outside what the user is working on this turn).
+   */
+  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: DraftOp[]; review?: boolean }): Promise<EntryResult> {
     return this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       if (input.author === "user" && m.pending.length) throw new Error("请先接受或拒绝 AI 提议的修改");
@@ -221,7 +224,7 @@ export class DraftService {
       }
       // Reorganizing changes (sheets, sorting) always go through review when the agent makes them.
       const reorganizes = input.ops.some((o) => REVIEW_OPS.has(o.kind));
-      const status = input.author === "user" || (m.pending.length === 0 && !reorganizes && isMinor(diffs)) ? "applied" : "pending";
+      const status = input.author === "user" || (m.pending.length === 0 && !reorganizes && !input.review && isMinor(diffs)) ? "applied" : "pending";
       const entry: DraftEntry = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,

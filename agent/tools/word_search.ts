@@ -2,6 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { type Para, paraText } from "../lib/formats/word/model";
 import { docIdSchema } from "../lib/schemas";
+import { assertRegexInput, compileSafeRegex } from "../lib/safe-regex";
 import { loadWordDoc } from "../lib/word-context";
 
 const CONTEXT = 30;
@@ -18,16 +19,12 @@ export default defineTool({
   }),
   async execute({ docId, query, regex, caseSensitive, limit }) {
     const { meta, doc } = await loadWordDoc(docId);
-    let re: RegExp;
-    try {
-      re = new RegExp(regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "g" : "gi");
-    } catch (e) {
-      throw new Error(`正则表达式无效：${(e as Error).message}`);
-    }
+    const re = compileSafeRegex(regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "g" : "gi");
     const matches: { id: string; cell?: string; snippet: string }[] = [];
     let total = 0;
     const scan = (p: Para, id: string, cell?: string) => {
       const text = paraText(p);
+      if (regex) assertRegexInput(text);
       for (const m of text.matchAll(re)) {
         if (!m[0]) continue; // empty match (e.g. \d*): matchAll moves on by itself
         total++;

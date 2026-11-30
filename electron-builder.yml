@@ -6,6 +6,8 @@ directories:
   buildResources: resources # icon.icns / icon.png (regenerate: node scripts/make-icon.mjs)
 asar: false # the eve server (.output) is forked as a file and resolves its own modules
 npmRebuild: false
+# Electron fuses (RunAsNode, NODE_OPTIONS, --inspect off; cookie encryption on), flipped before signing.
+afterPack: scripts/electron-fuses.mjs
 files:
   - "**/*"
   - ".output/**/*"

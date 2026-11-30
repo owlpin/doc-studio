@@ -5,6 +5,8 @@ import { marksSchema, type WordOp } from "../lib/drafts/word-ops";
 import { ROLE_LABEL } from "../lib/formats/word/model";
 import { docIdSchema } from "../lib/schemas";
 import { loadWordDoc, wordDrafts, wordOutcome } from "../lib/word-context";
+import { store } from "../lib/context";
+import { reviewFor } from "../lib/edit-scope";
 
 const roleSchema = z.enum(["p", "title", "h1", "h2", "h3", "h4", "h5", "h6", "quote"]);
 
@@ -29,7 +31,7 @@ export default defineTool({
     marks: marksSchema.optional(),
     find: z.string().optional().describe("只给段落中匹配这段文字的部分设置 marks"),
   }),
-  async execute({ docId, ids, role, paragraph, marks, find }) {
+  async execute({ docId, ids, role, paragraph, marks, find }, ctx) {
     const { meta, doc } = await loadWordDoc(docId);
     if (!ids?.length && !role) throw new Error("请用 ids 或 role 指定要设置格式的段落。");
     const targets = ids?.length ? ids : doc.blocks.filter((b) => b.type === "p" && b.role === role && !b.locked && !b.list).map((b) => b.id);
@@ -48,7 +50,7 @@ export default defineTool({
     }
     if (marks && Object.keys(marks).length) ops.push({ kind: "format", ids: targets, ...(find ? { find } : {}), marks });
     if (!ops.length) throw new Error("没有指定要设置的格式（paragraph 或 marks）。");
-    const { entry, logs, diff } = await wordDrafts().addEntry(docId, { author: "agent", label: formatLabel(ops), ops });
+    const { entry, logs, diff } = await wordDrafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, meta, (id) => store().get(id)), label: formatLabel(ops), ops });
     const changes = summarizeWordDiff(diff);
     return { docId, name: meta.name, entryId: entry.id, status: entry.status, label: entry.label, log: logs, changes, summary: describeWordChanges(changes, logs) };
   },

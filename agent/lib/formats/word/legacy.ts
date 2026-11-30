@@ -52,16 +52,29 @@ async function viaLibreOffice(soffice: string, src: string, outPath: string, tmp
   await copyFile(path.join(outDir, produced), outPath);
 }
 
-/** Word, then WPS, through COM; prints which one did it. */
-const COM_SCRIPT = `
+/**
+ * Word, then WPS, through COM; prints which one did it. Office started through COM defaults to
+ * AutomationSecurity = Low (macros run without asking) and DisplayAlerts = 0 hides every prompt, so macros
+ * are force-disabled first (msoAutomationSecurityForceDisable = 3); an app that refuses that setting is
+ * skipped rather than opening an untrusted file with macros possibly enabled. The file opens read-only,
+ * without conversion prompts, without joining the recent-files list and without updating links.
+ */
+export const COM_SCRIPT = `
 $ErrorActionPreference = 'Stop'
 $src = $args[0]; $dst = $args[1]
 foreach ($id in @('Word.Application', 'KWPS.Application', 'WPS.Application')) {
   try { $app = New-Object -ComObject $id } catch { continue }
+  try { $app.AutomationSecurity = 3 } catch {
+    try { $app.Quit() } catch {}
+    continue
+  }
   try {
     try { $app.Visible = $false } catch {}
     try { $app.DisplayAlerts = 0 } catch {}
-    $doc = $app.Documents.Open($src, $false, $true)
+    try { $app.Options.UpdateLinksAtOpen = $false } catch {}
+    try { $app.Options.ConfirmConversions = $false } catch {}
+    # FileName, ConfirmConversions, ReadOnly, AddToRecentFiles
+    $doc = $app.Documents.Open($src, $false, $true, $false)
     try { $doc.SaveAs2($dst, 16) } catch { $doc.SaveAs($dst, 12) }
     $doc.Close($false)
     $app.Quit()

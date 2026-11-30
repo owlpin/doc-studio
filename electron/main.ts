@@ -1,3 +1,4 @@
+import "./packaged-env"; // first: drops dev overrides from the environment of packaged builds
 import { app, BrowserWindow, dialog, Menu, net, powerMonitor, protocol, shell } from "electron";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -7,16 +8,21 @@ import { startEve, type EveServer } from "./eve-process";
 import { registerIpc, watchDocs } from "./ipc";
 import { installMenu } from "./menu";
 import { exportPdf } from "./pdf-export";
-import { initUpdater, updatesEnabled } from "./updater";
+import { RENDERER_CSP } from "./security-policy";
+import { installPermissionHandlers, installWebContentsGuard } from "./security";
+import { initUpdater, updateUrlOverride, updatesEnabled } from "./updater";
 
 app.setName(APP_NAME);
 
 // Bundled to dist/electron/main.mjs; the project root is two levels up.
 const projectRoot = path.resolve(import.meta.dirname, "..", "..");
 const rendererDir = path.join(projectRoot, "dist", "renderer");
-const devUrl = process.env.DOC_STUDIO_DEV_URL; // set by `npm run dev`
+// Dev / test switches below are only read unpackaged (packaged-env.ts also removes them from the environment).
+const devEnv = (name: string): string | undefined => (app.isPackaged ? undefined : process.env[name]);
+const devUrl = devEnv("DOC_STUDIO_DEV_URL"); // set by `npm run dev`
+const appUrl = devUrl ?? "app://doc-studio/";
 
-const smoke = process.env.DOC_STUDIO_SMOKE === "1"; // `npm run smoke`: headless end-to-end check
+const smoke = devEnv("DOC_STUDIO_SMOKE") === "1"; // `npm run smoke`: headless end-to-end check
 
 // One workspace for both processes. In dev, `eve dev` (started by Vite) computes the
 // same default path from agent/lib/paths.ts.
@@ -34,6 +40,9 @@ protocol.registerSchemesAsPrivileged([
 // are read-only, so use userData there. Unpackaged, use .eve-runtime/ rather than the
 // project root: `eve dev` owns <root>/.eve and can't verify queue messages from this server.
 const eveCwd = app.isPackaged ? path.join(app.getPath("userData"), "eve-runtime") : path.join(projectRoot, ".eve-runtime");
+
+// Every webContents: no new windows, no navigation away from the app, no <webview>.
+installWebContentsGuard(appUrl);
 
 let eve: EveServer | null = null;
 let eveStarting: Promise<EveServer> | null = null;
@@ -88,14 +97,20 @@ function registerAppProtocol() {
     const file = path.resolve(rendererDir, rel);
     if (!file.startsWith(rendererDir + path.sep)) return new Response("Forbidden", { status: 403 });
     const res = await net.fetch(pathToFileURL(file).toString()).catch(() => null);
-    if (res && res.ok) return res;
-    return net.fetch(pathToFileURL(path.join(rendererDir, "index.html")).toString());
+    return withCsp(res && res.ok ? res : await net.fetch(pathToFileURL(path.join(rendererDir, "index.html")).toString()));
   });
+}
+
+/** Static renderer files carry the Content-Security-Policy (dev runs under Vite without one: HMR needs eval). */
+function withCsp(res: Response): Response {
+  const headers = new Headers(res.headers);
+  headers.set("Content-Security-Policy", RENDERER_CSP);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
 function createWindow() {
   const win = new BrowserWindow({
-    show: !smoke && process.env.DOC_STUDIO_HIDDEN !== "1", // hidden: smoke test / demo recording
+    show: !smoke && devEnv("DOC_STUDIO_HIDDEN") !== "1", // hidden: smoke test / demo recording
     width: 1360,
     height: 860,
     minWidth: 900,
@@ -120,12 +135,12 @@ function createWindow() {
     return { action: "deny" };
   });
   win.webContents.on("will-navigate", (event, url) => {
-    if (!url.startsWith(devUrl ?? "app://doc-studio/")) {
+    if (!url.startsWith(appUrl)) {
       event.preventDefault();
       openExternal(url);
     }
   });
-  win.loadURL((devUrl ?? "app://doc-studio/") + (process.env.DOC_STUDIO_HASH ?? ""));
+  win.loadURL(appUrl + (devEnv("DOC_STUDIO_HASH") ?? ""));
   if (smoke) win.webContents.once("did-finish-load", () => void runSmoke(win));
 }
 
@@ -161,15 +176,16 @@ async function runSmoke(win: BrowserWindow) {
     .catch((e: unknown) => ({ error: String(e) }));
   console.log("[SMOKE]", JSON.stringify(result));
   // DOC_STUDIO_SMOKE_MENU=<menu item id>: click a menu item (e.g. "settings", the ⌘, item) before the screenshot.
-  const menuId = process.env.DOC_STUDIO_SMOKE_MENU;
+  const menuId = devEnv("DOC_STUDIO_SMOKE_MENU");
   if (menuId) {
     win.focus();
     Menu.getApplicationMenu()?.getMenuItemById(menuId)?.click();
     await new Promise((r) => setTimeout(r, 800));
   }
-  if (process.env.DOC_STUDIO_SMOKE_SHOT) {
+  const shot = devEnv("DOC_STUDIO_SMOKE_SHOT");
+  if (shot) {
     const { writeFile } = await import("node:fs/promises");
-    await writeFile(process.env.DOC_STUDIO_SMOKE_SHOT, (await win.webContents.capturePage()).toPNG());
+    await writeFile(shot, (await win.webContents.capturePage()).toPNG());
   }
   const ok = !("error" in result) && result.session && result.events?.includes("turn.settled");
   app.exit(ok ? 0 : 1);
@@ -178,10 +194,11 @@ async function runSmoke(win: BrowserWindow) {
 app.whenReady().then(async () => {
   // Packaged builds get the icon from electron-builder; in dev, replace Electron's default Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(path.join(projectRoot, "resources", "icon.png"));
-  registerIpc({ store, isDev: Boolean(devUrl), appUrl: devUrl ?? "app://doc-studio/" });
+  installPermissionHandlers();
+  registerIpc({ store, isDev: Boolean(devUrl), appUrl });
   installMenu({ isDev: Boolean(devUrl) });
   // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
-  initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(process.env.DOC_STUDIO_UPDATE_URL)) && !process.env.DOC_STUDIO_EXPORT_PDF });
+  initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(updateUrlOverride())) && !devEnv("DOC_STUDIO_EXPORT_PDF") });
   await watchDocs(store);
   if (!devUrl) {
     registerAppProtocol();
@@ -194,10 +211,10 @@ app.whenReady().then(async () => {
     });
   }
   // DOC_STUDIO_EXPORT_PDF=<docId>:<out.pdf>: export one document as PDF and exit (checks the print pipeline).
-  const exportSpec = process.env.DOC_STUDIO_EXPORT_PDF;
+  const exportSpec = devEnv("DOC_STUDIO_EXPORT_PDF");
   if (exportSpec) {
     const [docId, ...rest] = exportSpec.split(":");
-    const code = await exportPdf({ appUrl: devUrl ?? "app://doc-studio/", docId: docId!, outPath: rest.join(":") }).then(
+    const code = await exportPdf({ appUrl, docId: docId!, outPath: rest.join(":") }).then(
       () => 0,
       (error: unknown) => (console.error("[doc-studio] PDF export failed:", error), 1),
     );

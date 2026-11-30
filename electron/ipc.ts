@@ -11,7 +11,8 @@ import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
 import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
-import { exportPdf } from "./pdf-export"; // static: preload.cjs is resolved next to main.mjs
+import { handle, printDocOf } from "./security";
+import { exportPdf } from "./pdf-export"; // static: print-preload.cjs is resolved next to main.mjs
 
 export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Origin the renderer is served from (print views load it too). */ appUrl: string }) {
   const { store } = opts;
@@ -33,19 +34,19 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   });
   void external.restore().catch((e) => console.error("[doc-studio] restoring client sessions:", e));
   app.on("will-quit", () => external.close());
-  ipcMain.handle("docs:createBlank", (_e, kind: string, name: string) => {
+  handle("docs:createBlank", (_e, kind: string, name: string) => {
     if (kind !== "word" && kind !== "excel") throw new Error(`不支持新建 ${kind} 文档`);
     return createBlankDoc(store, kind, String(name ?? ""));
   });
-  ipcMain.handle("docs:openExternal", (_e, docId: string) => external.open(String(docId)));
-  ipcMain.handle("docs:clientApp", async (_e, docId: string) => {
+  handle("docs:openExternal", (_e, docId: string) => external.open(String(docId)));
+  handle("docs:clientApp", async (_e, docId: string) => {
     const meta = await store.get(String(docId));
     return clientAppFor(store.filePath(meta), meta.ext);
   });
 
-  ipcMain.handle("docs:list", () => store.list());
+  handle("docs:list", () => store.list());
 
-  ipcMain.handle("docs:importDialog", async (e) => {
+  handle("docs:importDialog", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)!;
     const res = await dialog.showOpenDialog(win, {
       title: "导入文件",
@@ -57,7 +58,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   });
 
   // Paths dropped on the window. The renderer could send any path: only regular files of an importable type.
-  ipcMain.handle("docs:importPaths", async (_e, paths: unknown) => {
+  handle("docs:importPaths", async (_e, paths: unknown) => {
     const imported = [];
     const errors: string[] = [];
     for (const p of Array.isArray(paths) ? paths : []) {
@@ -80,45 +81,52 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     return { imported, errors };
   });
 
-  ipcMain.handle("docs:preview", async (_e, docId: string, sheet?: string): Promise<DocPreview> => {
+  const preview = async (docId: string, sheet?: string): Promise<DocPreview> => {
     const meta = await store.get(docId);
     const file = store.filePath(meta);
     if (meta.format === "report") return { kind: "report", docId, markdown: await readFile(file, "utf8") };
     if (meta.format === "word") return { kind: "word", docId, ...(await drafts.call("wordPreview", docId)) };
     return { kind: "excel", docId, ...(await drafts.call("preview", docId, sheet)) };
+  };
+  handle("docs:preview", (_e, docId: string, sheet?: string) => preview(docId, sheet));
+  // The hidden PDF print window (its own preload): only the document it was opened for.
+  ipcMain.handle("print:preview", (e) => {
+    const docId = printDocOf(e.sender);
+    if (!docId || !e.senderFrame || e.senderFrame.parent) throw new Error('blocked IPC "print:preview" from an untrusted sender');
+    return preview(docId);
   });
 
-  ipcMain.handle("docs:rows", (_e, docId: string, sheet: string, from: number, to: number) =>
+  handle("docs:rows", (_e, docId: string, sheet: string, from: number, to: number) =>
     drafts.call("rows", docId, String(sheet), Number(from) || 0, Number(to) || 0),
   );
 
-  ipcMain.handle("docs:compare", async (_e, spec: CompareSpec, sheet?: string) => {
+  handle("docs:compare", async (_e, spec: CompareSpec, sheet?: string) => {
     const ids = spec.kind === "draft" ? [spec.docId] : [spec.leftId, spec.rightId];
     const metas = await Promise.all(ids.map((id) => store.get(String(id))));
     if (metas.some((m) => m.format !== metas[0]!.format) || metas[0]!.format === "report") throw new Error("只能比较同一种格式的 Word 或 Excel 文档");
     return drafts.call("compare", spec, sheet);
   });
-  ipcMain.handle("docs:compareRows", (_e, side: CompareSide, sheet: string, from: number, to: number) =>
+  handle("docs:compareRows", (_e, side: CompareSide, sheet: string, from: number, to: number) =>
     drafts.call("compareRows", side, String(sheet), Number(from) || 0, Number(to) || 0),
   );
 
   // Drafts are written by the agent's tools (eve server); the preview only reviews, undoes and saves them.
-  ipcMain.handle("drafts:undo", (_e, docId: string) => drafts.call("undo", docId));
-  ipcMain.handle("drafts:redo", (_e, docId: string) => drafts.call("redo", docId));
-  ipcMain.handle("drafts:accept", (_e, docId: string, expected?: string[]) =>
+  handle("drafts:undo", (_e, docId: string) => drafts.call("undo", docId));
+  handle("drafts:redo", (_e, docId: string) => drafts.call("redo", docId));
+  handle("drafts:accept", (_e, docId: string, expected?: string[]) =>
     drafts.call("accept", docId, Array.isArray(expected) ? expected.map(String) : undefined),
   );
-  ipcMain.handle("drafts:reject", (_e, docId: string, entryId?: string, blockId?: string) =>
+  handle("drafts:reject", (_e, docId: string, entryId?: string, blockId?: string) =>
     drafts.call("reject", docId, entryId ?? undefined, blockId ? String(blockId) : undefined),
   );
-  ipcMain.handle("drafts:discard", (_e, docId: string) => drafts.call("discard", docId));
-  ipcMain.handle("drafts:commit", (_e, docId: string, name?: string) => drafts.call("commit", docId, name));
-  ipcMain.handle("drafts:save", (_e, docId: string) => drafts.call("save", docId));
-  ipcMain.handle("drafts:restoreBackup", (_e, docId: string, backupId: string) => drafts.call("restoreBackup", docId, String(backupId)));
-  ipcMain.handle("drafts:summary", () => drafts.call("summary"));
+  handle("drafts:discard", (_e, docId: string) => drafts.call("discard", docId));
+  handle("drafts:commit", (_e, docId: string, name?: string) => drafts.call("commit", docId, name));
+  handle("drafts:save", (_e, docId: string) => drafts.call("save", docId));
+  handle("drafts:restoreBackup", (_e, docId: string, backupId: string) => drafts.call("restoreBackup", docId, String(backupId)));
+  handle("drafts:summary", () => drafts.call("summary"));
 
 
-  ipcMain.handle("docs:saveAs", async (e, docId: string, sheet?: string) => {
+  handle("docs:saveAs", async (e, docId: string, sheet?: string) => {
     const meta = await store.get(docId);
     const win = BrowserWindow.fromWebContents(e.sender)!;
     const pdf = { name: "PDF", extensions: ["pdf"] };
@@ -147,7 +155,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     return res.filePath;
   });
 
-  ipcMain.handle("docs:remove", async (_e, docId: string) => {
+  handle("docs:remove", async (_e, docId: string) => {
     await drafts.call("discard", docId);
     // A copy still open in the client must not keep the document from being deleted.
     await external.forget(docId).catch((e) => console.error("[doc-studio] ending the client session:", e));
@@ -155,7 +163,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     // Its backups go with it: nothing else shows them.
     for (const b of (await store.list()).filter((d) => d.backupOf === docId)) await store.remove(b.id);
   });
-  ipcMain.handle("workspace:reveal", async () => {
+  handle("workspace:reveal", async () => {
     await mkdir(store.docsDir, { recursive: true });
     await shell.openPath(store.root);
   });
@@ -164,7 +172,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   const openUrl = (url: string) => {
     if (/^https:\/\//.test(url)) void shell.openExternal(url);
   };
-  ipcMain.handle("settings:get", () => view());
+  handle("settings:get", () => view());
   /** Back to the app once the browser sign-in finished. */
   const focusApp = () => {
     const w = BrowserWindow.getAllWindows()[0];
@@ -173,25 +181,25 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     w.show();
     app.focus({ steal: true });
   };
-  ipcMain.handle("settings:signIn", (_e, id: string) => settings.signIn(String(id), openUrl, focusApp));
-  ipcMain.handle("settings:signInStatus", (_e, id: string) => settings.signInStatus(String(id)));
-  ipcMain.handle("settings:cancelSignIn", (_e, id: string) => settings.cancelSignIn(String(id)));
-  ipcMain.handle("settings:signOut", (_e, id: string) => {
+  handle("settings:signIn", (_e, id: string) => settings.signIn(String(id), openUrl, focusApp));
+  handle("settings:signInStatus", (_e, id: string) => settings.signInStatus(String(id)));
+  handle("settings:cancelSignIn", (_e, id: string) => settings.cancelSignIn(String(id)));
+  handle("settings:signOut", (_e, id: string) => {
     settings.signOut(String(id));
     return view();
   });
-  ipcMain.handle("settings:listModels", (_e, id: string, fresh?: boolean) => settings.models(String(id), Boolean(fresh)));
-  ipcMain.handle("settings:setActive", (_e, id: string, model: string) => {
+  handle("settings:listModels", (_e, id: string, fresh?: boolean) => settings.models(String(id), Boolean(fresh)));
+  handle("settings:setActive", (_e, id: string, model: string) => {
     settings.setActive(String(id), String(model ?? ""));
     return view();
   });
-  ipcMain.handle("settings:testSubscription", (_e, id: string, model: string) => settings.testSubscription(String(id), String(model ?? "")));
-  ipcMain.handle("settings:usage", (_e, id: string) => settings.usage(String(id)));
-  ipcMain.handle("owlpin:logout", async () => {
+  handle("settings:testSubscription", (_e, id: string, model: string) => settings.testSubscription(String(id), String(model ?? "")));
+  handle("settings:usage", (_e, id: string) => settings.usage(String(id)));
+  handle("owlpin:logout", async () => {
     await owlpin.logout();
     return view();
   });
-  ipcMain.handle("owlpin:balance", async () => {
+  handle("owlpin:balance", async () => {
     const { balance, credits } = await owlpin.balance();
     return { balance, credits };
   });

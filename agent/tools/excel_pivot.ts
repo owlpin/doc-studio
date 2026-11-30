@@ -10,6 +10,8 @@ import { toNumber } from "../lib/formats/excel/expr";
 import type { Cell } from "../lib/formats/excel/read";
 import { compileFilters, resolveColumn, valueType } from "../lib/formats/excel/table";
 import { docIdSchema, filterSchema, sheetSchema } from "../lib/formats/excel/schemas";
+import { store } from "../lib/context";
+import { reviewFor } from "../lib/edit-scope";
 
 const MAX_ROWS = 2000;
 const MAX_COLS = 50;
@@ -54,11 +56,11 @@ export default defineTool({
     rows: z.array(z.string()).min(1).max(2).describe("行分组字段（列名）"),
     columns: z.string().optional().describe("列分组字段（列名），其每个取值成为一列"),
     value: z.object({ fn: z.enum(["sum", "count", "avg", "min", "max"]).default("sum"), column: z.string().optional().describe("汇总的列；count 可省略") }),
-    filters: z.array(filterSchema).optional().describe("先筛选再汇总"),
+    filters: z.array(filterSchema).max(50).optional().describe("先筛选再汇总"),
     target: z.string().optional().describe("新工作表名称，默认「<原表名>汇总」"),
     formulas: z.boolean().default(true).describe("写成 Excel 公式（同一文件内）"),
   }),
-  async execute({ docId, sheet, rows: rowFields, columns: colField, value, filters, target, formulas: wantFormulas }) {
+  async execute({ docId, sheet, rows: rowFields, columns: colField, value, filters, target, formulas: wantFormulas }, ctx) {
     const src = await loadSheet(docId, sheet);
     const t = src.table;
     const rcs = rowFields.map((n) => resolveColumn(t, n));
@@ -236,7 +238,7 @@ export default defineTool({
       },
       { kind: "freeze", sheet: name, rows: 1, cols: nRowFields },
     ];
-    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label: `透视汇总「${name}」`, ops });
+    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, src.meta, (id) => store().get(id)), label: `透视汇总「${name}」`, ops });
     const preview = out.filter((c) => c.r <= 10).reduce<Cell[][]>((acc, c) => {
       (acc[c.r] ??= Array(width).fill(null))[c.c] = c.v;
       return acc;

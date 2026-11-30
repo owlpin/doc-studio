@@ -9,9 +9,28 @@ import { timedFetch } from "./timed-fetch";
  * shows "Auto". The gateway holds the upstream keys; the app only ever sends the user's access token.
  */
 
-/** Gateway base URL. Override with DOC_STUDIO_OWLPIN_API (e.g. http://localhost:3100 in development). */
+export const OWLPIN_DEFAULT_API = "https://gateway.owlpin.cn";
+
+/**
+ * Gateway base URL. Override with DOC_STUDIO_OWLPIN_API (e.g. http://localhost:3100 in development). The
+ * access token goes to this address, so only https, or http to this computer (localhost / 127.0.0.1 / ::1),
+ * is honoured; anything else falls back to the default.
+ */
 export function owlpinApiBase(): string {
-  return (process.env.DOC_STUDIO_OWLPIN_API?.trim() || "https://gateway.owlpin.cn").replace(/\/+$/, "");
+  const override = process.env.DOC_STUDIO_OWLPIN_API?.trim();
+  return (override && allowedApiBase(override) ? override : OWLPIN_DEFAULT_API).replace(/\/+$/, "");
+}
+
+function allowedApiBase(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.username || url.password) return false;
+  if (url.protocol === "https:") return true;
+  return url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 }
 
 /** The OAuth client the gateway registers for this app. */

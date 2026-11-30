@@ -28,10 +28,11 @@ export default defineTool({
         .array(
           z.object({
             name: z.string(),
-            sources: z.array(sourceSchema).min(1),
+            sources: z.array(sourceSchema).min(1).max(50),
             sourceColumn: z.string().optional().describe("合并多个来源时，在最前面加一列写明每行来自哪个文件，值为列名（如「来源」）"),
           }),
         )
+        .max(50)
         .optional(),
       split: z
         .object({
