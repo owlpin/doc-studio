@@ -684,7 +684,7 @@ export function ChatPanel({
             <div className="mx-auto mt-6 flex w-full max-w-xl items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-4 py-3 text-sm">
               <div className="min-w-0 flex-1">
                 <div className="font-medium">登录云鸮小助账号，开始使用</div>
-                <div className="text-xs text-muted-foreground">在浏览器中登录，新用户可直接注册。也可以登录 WorkBuddy / 千问办公订阅。</div>
+                <div className="text-xs text-muted-foreground">在浏览器中登录，新用户可直接注册。也可以登录 WorkBuddy / 千问办公订阅，或添加 DeepSeek 等官方 API Key。</div>
               </div>
               <Button size="sm" className="shrink-0" onClick={onOpenSettings}>
                 去登录

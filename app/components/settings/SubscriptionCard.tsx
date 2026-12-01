@@ -1,12 +1,11 @@
-import { ExternalLink, Loader2, LogOut, PlugZap, RefreshCw, TriangleAlert } from "lucide-react";
+import { ExternalLink, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { bridge, type ModelOption, type SettingsView, type SubscriptionView, type UsageView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
-import { BrowserSignIn, cleanIpcError, ModelSelect, Notice, type Result, useBrowserSignIn } from "./shared";
+import { ActiveMark, BrowserSignIn, cleanIpcError, CurrentBadge, ModelSelect, Notice, type Result, sourceCardClass, sourceCardId, useBrowserSignIn } from "./shared";
 
-/** A third-party subscription (WorkBuddy / 千问办公) as a model source, listed on the model page next to 云鸮小助. */
+/** A third-party subscription (WorkBuddy / 千问办公) as a model source; the model page states the risk once for the group. */
 export function SubscriptionCard({
   sub,
   active,
@@ -101,13 +100,10 @@ export function SubscriptionCard({
   }
 
   return (
-    <section className={cn("space-y-3 rounded-lg border p-4", active && "border-primary/50 bg-primary/[0.03]")}>
+    <section id={sourceCardId(sub.id)} className={sourceCardClass(active)}>
       <div className="flex items-center gap-2">
+        <ActiveMark active={active} onSelect={sub.signedIn ? () => void use() : undefined} disabled={busy !== null} />
         <div className="font-medium">{sub.label}</div>
-        <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal text-muted-foreground">
-          第三方
-        </Badge>
-        {active && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
         {sub.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{sub.account ?? "已登录"}</span>}
         <a
           href={sub.homepage}
@@ -117,6 +113,7 @@ export function SubscriptionCard({
         >
           官网 <ExternalLink className="size-3" />
         </a>
+        {active && <CurrentBadge />}
       </div>
 
       {!sub.signedIn ? (
@@ -165,10 +162,6 @@ export function SubscriptionCard({
 
       {result && <Notice {...result} />}
 
-      <p className="flex items-start gap-1.5 text-[11px] leading-snug text-orange-600 dark:text-orange-400">
-        <TriangleAlert className="mt-px size-3 shrink-0" />
-        {sub.risk}
-      </p>
     </section>
   );
 }

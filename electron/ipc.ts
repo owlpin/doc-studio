@@ -250,6 +250,15 @@ export function registerIpc(opts: {
   });
   handle("settings:testSubscription", (_e, id: string, model: string) => settings.testSubscription(String(id), String(model ?? "")));
   handle("settings:usage", (_e, id: string) => settings.usage(String(id)));
+  handle("settings:apiSave", async (_e, input: unknown, key: unknown) => {
+    const id = await settings.apiSave(input, typeof key === "string" ? key : undefined);
+    return { id, view: await view() };
+  });
+  handle("settings:apiRemove", (_e, id: string) => {
+    settings.apiRemove(String(id));
+    return view();
+  });
+  handle("settings:apiModels", (_e, query: unknown) => settings.apiModels(query));
   handle("owlpin:logout", async () => {
     await owlpin.logout();
     return view();

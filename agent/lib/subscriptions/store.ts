@@ -30,8 +30,39 @@ export type OwlpinAuth = {
   user: { id: string; email: string };
 };
 
-/** Where the agent's model comes from: the Owlpin account or a signed-in subscription. */
-export type ModelSource = SubscriptionId | "owlpin";
+/** A vendor's official API used with the user's own API key (all speak the OpenAI Chat Completions protocol). */
+export type ApiProvider = "deepseek" | "qwen" | "kimi" | "zhipu" | "doubao" | "custom";
+
+/**
+ * An official API the user added with an API key. The key itself is NOT here: the Electron main process keeps it
+ * encrypted with the OS keychain (electron/api-keys.ts) and hands it to the agent on request.
+ */
+export type ApiProfile = {
+  /** `api_<random>`; the model source is `api:<id>`. */
+  id: string;
+  provider: ApiProvider;
+  name: string;
+  baseURL: string;
+  model?: string;
+  contextWindow?: number;
+  /** The key's first and last characters, for display (`sk-…a1b2`). */
+  keyHint: string;
+  /** Bumped whenever the key changes, so the agent drops the key it cached. */
+  keyVersion: number;
+};
+
+export type ApiSource = `api:${string}`;
+
+/** Where the agent's model comes from: the Owlpin account, a signed-in subscription, or an API key. */
+export type ModelSource = SubscriptionId | "owlpin" | ApiSource;
+
+export const API_PROVIDERS: readonly ApiProvider[] = ["deepseek", "qwen", "kimi", "zhipu", "doubao", "custom"];
+export const API_ID_PATTERN = /^api_[a-z0-9]{6,32}$/;
+
+export const apiSource = (id: string): ApiSource => `api:${id}`;
+/** The profile id of an `api:<id>` source, else undefined. */
+export const apiIdOf = (source: string | undefined): string | undefined =>
+  source?.startsWith("api:") ? source.slice(4) : undefined;
 
 export type SubscriptionsFile = {
   active?: ModelSource;
@@ -39,6 +70,8 @@ export type SubscriptionsFile = {
   model: Partial<Record<SubscriptionId, string>>;
   auth: Partial<Record<SubscriptionId, AuthRecord>>;
   owlpin?: OwlpinAuth;
+  /** Official APIs added with an API key (no keys here). */
+  apis?: ApiProfile[];
 };
 
 let cache: { file: string; stamp: string; value: SubscriptionsFile } | undefined;
@@ -71,7 +104,12 @@ export function loadSubscriptions(file = subscriptionsFile()): SubscriptionsFile
   }
   const raw = JSON.parse(text) as Partial<SubscriptionsFile> | null;
   if (!raw || typeof raw !== "object") throw new Error("订阅登录文件格式不正确");
-  const value: SubscriptionsFile = { active: raw.active, model: raw.model ?? {}, auth: raw.auth ?? {} };
+  const value: SubscriptionsFile = {
+    active: raw.active,
+    model: raw.model ?? {},
+    auth: raw.auth ?? {},
+  };
+  if (Array.isArray(raw.apis)) value.apis = raw.apis.filter(isApiProfile);
   if (isOwlpinAuth(raw.owlpin)) value.owlpin = raw.owlpin;
   cache = { file, stamp, value };
   lastGood = { file, value };
@@ -106,6 +144,24 @@ function isOwlpinAuth(v: unknown): v is OwlpinAuth {
       typeof o.expires === "number" &&
       o.user &&
       typeof o.user === "object",
+  );
+}
+
+/** A well-formed API profile; anything else (hand-edited, from a newer version) is dropped. */
+function isApiProfile(v: unknown): v is ApiProfile {
+  const o = v as Partial<ApiProfile> | undefined;
+  return Boolean(
+    o &&
+      typeof o.id === "string" &&
+      API_ID_PATTERN.test(o.id) &&
+      API_PROVIDERS.includes(o.provider as ApiProvider) &&
+      typeof o.name === "string" &&
+      typeof o.baseURL === "string" &&
+      /^https?:\/\//.test(o.baseURL) &&
+      (o.model === undefined || typeof o.model === "string") &&
+      (o.contextWindow === undefined || (typeof o.contextWindow === "number" && o.contextWindow > 0)) &&
+      typeof o.keyHint === "string" &&
+      typeof o.keyVersion === "number",
   );
 }
 

@@ -47,13 +47,7 @@ export function SettingsDialog({
   }, [open, initialTab, reload]);
 
   const description: Record<SettingsTab, React.ReactNode> = {
-    model: !view ? (
-      bridge && "加载中…"
-    ) : view.activeSummary ? (
-      <>当前使用：{view.activeSummary}</>
-    ) : (
-      <span className="text-destructive">{view.activeError}</span>
-    ),
+    model: "选择对话使用的模型来源，同一时间只用其中一个。",
     about: "版本、更新与本机数据位置。",
   };
 

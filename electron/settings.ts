@@ -2,6 +2,7 @@ import {
   accountName,
   authOf,
   createActiveModel,
+  listApiModels,
   listModels,
   resolveActive,
   signOut as forget,
@@ -10,10 +11,23 @@ import {
   subscriptionById,
   usageOf,
 } from "../agent/lib/subscriptions/host";
-import { readSubscriptions, updateSubscriptions, type ModelSource, type SubscriptionId } from "../agent/lib/subscriptions/store";
+import { randomBytes } from "node:crypto";
+import {
+  API_PROVIDERS,
+  apiIdOf,
+  apiSource,
+  readSubscriptions,
+  updateSubscriptions,
+  type ApiProfile,
+  type ApiProvider,
+  type ModelSource,
+  type SubscriptionId,
+} from "../agent/lib/subscriptions/store";
+import { API_PROVIDER_INFO, apiProviderInfo, keyHint, normalizeBaseURL, redactKey } from "../agent/lib/subscriptions/api-providers";
+import { readKey, removeKey, saveKey } from "./api-keys";
 import { OWLPIN_MODEL, owlpinExpired } from "../agent/lib/owlpin";
 import { subscriptionsFile } from "../agent/lib/paths";
-import type { ModelOption, SettingsView, SignInState, TestResult, UsageView } from "./bridge-types";
+import type { ApiProfileView, ModelOption, SettingsView, SignInState, TestResult, UsageView } from "./bridge-types";
 
 function known(id: string): SubscriptionId {
   if (!subscriptionById(id)) throw new Error(`未知的订阅：${id}`);
@@ -53,6 +67,8 @@ export async function settingsView(opts: { isDev: boolean; workspace: string; ap
         model: s.model[sub.id],
       };
     }),
+    apis: (s.apis ?? []).map(apiView),
+    apiProviders: API_PROVIDER_INFO.map((p) => ({ id: p.id, label: p.label, baseURL: p.baseURL, homepage: p.homepage, hint: p.hint, models: p.models })),
     activeSummary,
     activeError,
     isDev: opts.isDev,
@@ -120,6 +136,18 @@ export async function models(id: string, fresh = false): Promise<ModelOption[]> 
 }
 
 export function setActive(id: string, model: string) {
+  const apiId = apiIdOf(id);
+  if (apiId) {
+    const profile = apiProfile(apiId);
+    const chosen = model.trim() || profile.model;
+    if (!chosen) throw new Error(`请先为「${profile.name}」选择模型`);
+    updateSubscriptions((s) => {
+      s.active = apiSource(apiId);
+      const p = s.apis?.find((a) => a.id === apiId);
+      if (p) p.model = chosen;
+    });
+    return;
+  }
   if (id === "owlpin") {
     const auth = readSubscriptions().owlpin;
     if (!auth || owlpinExpired(auth)) throw new Error("请先登录云鸮小助账号");
@@ -138,8 +166,19 @@ export function setActive(id: string, model: string) {
 
 /** A tiny streamed request through the same model the agent would build. */
 export async function testSubscription(id: string, model: string): Promise<TestResult> {
+  const apiId = apiIdOf(id);
+  if (apiId) {
+    const profile = apiProfile(apiId);
+    const chosen = model.trim() || profile.model;
+    if (!chosen) return { ok: false, message: "请先选择模型" };
+    const result = await testModel(apiSource(apiId), chosen, chosen);
+    return { ...result, message: redactKey(result.message, readKey(apiId)) };
+  }
   const source: ModelSource = id === "owlpin" ? "owlpin" : known(id);
-  const name = source === "owlpin" ? OWLPIN_MODEL.name : model;
+  return testModel(source, model, source === "owlpin" ? OWLPIN_MODEL.name : model);
+}
+
+async function testModel(source: ModelSource, model: string, name: string): Promise<TestResult> {
   const started = Date.now();
   try {
     const m = await createActiveModel({ id: source, model });
@@ -157,6 +196,100 @@ export async function testSubscription(id: string, model: string): Promise<TestR
   } catch (e) {
     return { ok: false, message: describeError(e) };
   }
+}
+
+// ---- official APIs (API key) ------------------------------------------------------
+
+function apiView(p: ApiProfile): ApiProfileView {
+  return {
+    id: p.id,
+    source: apiSource(p.id),
+    provider: p.provider,
+    providerLabel: apiProviderInfo(p.provider).label,
+    name: p.name,
+    baseURL: p.baseURL,
+    model: p.model,
+    contextWindow: p.contextWindow,
+    keyHint: p.keyHint,
+  };
+}
+
+function apiProfile(id: string): ApiProfile {
+  const p = (readSubscriptions().apis ?? []).find((a) => a.id === id);
+  if (!p) throw new Error("这个 API 配置已被删除");
+  return p;
+}
+
+function providerOf(v: unknown): ApiProvider {
+  if (!API_PROVIDERS.includes(v as ApiProvider)) throw new Error(`未知的 API 供应商：${String(v)}`);
+  return v as ApiProvider;
+}
+
+/** The Base URL to use: the preset's, or the one entered for a custom API (checked). */
+function baseURLFor(provider: ApiProvider, input: unknown): string {
+  const preset = apiProviderInfo(provider).baseURL;
+  return preset || normalizeBaseURL(String(input ?? ""));
+}
+
+/**
+ * Add (no `id`) or edit an official API. A new one needs a key; editing keeps the saved key unless a new one is
+ * given. The key goes to the OS keychain, never into the subscriptions file. Returns the profile id.
+ */
+export async function apiSave(raw: unknown, key: string | undefined): Promise<string> {
+  const input = (raw ?? {}) as Record<string, unknown>;
+  const provider = providerOf(input.provider);
+  const baseURL = baseURLFor(provider, input.baseURL);
+  const name = String(input.name ?? "").trim().slice(0, 60) || apiProviderInfo(provider).label;
+  const model = String(input.model ?? "").trim().slice(0, 200) || undefined;
+  const ctx = Number(input.contextWindow);
+  const contextWindow = Number.isInteger(ctx) && ctx >= 1000 && ctx <= 10_000_000 ? ctx : undefined;
+  const newKey = key?.trim();
+  if (newKey && /\s/.test(newKey)) throw new Error("API Key 中不能有空格或换行");
+  const editing = typeof input.id === "string" ? apiProfile(input.id) : undefined;
+  if (!editing && !newKey) throw new Error("请填写 API Key");
+  const id = editing?.id ?? `api_${randomBytes(6).toString("hex")}`;
+  if (newKey) saveKey(id, newKey);
+  // Nothing usable chosen yet: the first API added becomes the model.
+  const usable = await resolveActive().then(
+    () => true,
+    () => false,
+  );
+  updateSubscriptions((s) => {
+    const apis = (s.apis ??= []);
+    const prev = apis.find((a) => a.id === id);
+    const next: ApiProfile = {
+      id,
+      provider,
+      name,
+      baseURL,
+      ...(model ? { model } : {}),
+      ...(contextWindow ? { contextWindow } : {}),
+      keyHint: newKey ? keyHint(newKey) : (prev?.keyHint ?? ""),
+      keyVersion: (prev?.keyVersion ?? 0) + (newKey ? 1 : 0),
+    };
+    if (prev) apis[apis.indexOf(prev)] = next;
+    else apis.push(next);
+    if (!usable && model) s.active = apiSource(id);
+  });
+  return id;
+}
+
+export function apiRemove(id: string) {
+  updateSubscriptions((s) => {
+    s.apis = (s.apis ?? []).filter((a) => a.id !== id);
+    if (apiIdOf(s.active) === id) delete s.active;
+  });
+  removeKey(id);
+}
+
+/** Models offered for the API form: with the key just typed, or the saved one of profile `id`. */
+export async function apiModels(raw: unknown): Promise<ModelOption[]> {
+  const q = (raw ?? {}) as Record<string, unknown>;
+  const provider = providerOf(q.provider);
+  const baseURL = baseURLFor(provider, q.baseURL);
+  const key = (typeof q.key === "string" && q.key.trim()) || (typeof q.id === "string" ? readKey(q.id) : undefined);
+  if (!key) throw new Error("请先填写 API Key");
+  return listApiModels(provider, baseURL, key);
 }
 
 export async function usage(id: string): Promise<UsageView> {

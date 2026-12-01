@@ -1,4 +1,4 @@
-import { CheckCircle2, ChevronDown, Loader2, LogIn, XCircle } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, Loader2, LogIn, XCircle } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { bridge, type OwlpinBalance, type SettingsView, type SignInState } from "@/lib/bridge";
@@ -147,5 +147,86 @@ export function Notice({ ok, message }: Result) {
       {ok ? <CheckCircle2 className="mt-px size-3.5 shrink-0" /> : <XCircle className="mt-px size-3.5 shrink-0" />}
       {message}
     </div>
+  );
+}
+
+/** The heading of a group of model sources on the model page. */
+export function GroupHeader({
+  title,
+  description,
+  action,
+  className,
+}: {
+  title: string;
+  description?: React.ReactNode;
+  action?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <div className={cn("flex items-end gap-3", className)}>
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-semibold">{title}</div>
+        {description && <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>}
+      </div>
+      {action}
+    </div>
+  );
+}
+
+/** The card of a model source: the one in effect stands out from the rest. */
+export function sourceCardClass(active: boolean) {
+  return cn(
+    "scroll-mt-4 space-y-3 rounded-lg border p-4 transition-colors",
+    active && "border-emerald-500 bg-emerald-500/[0.04] ring-1 ring-emerald-500/30",
+  );
+}
+
+/** The DOM id of a model source's card, so the "current source" banner can scroll to it. */
+export const sourceCardId = (source: string) => `model-source-${source}`;
+
+/** Scrolls to a model source's card and flashes it. */
+export function revealSourceCard(source: string) {
+  const el = document.getElementById(sourceCardId(source));
+  if (!el) return;
+  el.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  el.animate(
+    [
+      { boxShadow: "0 0 0 4px color-mix(in oklab, var(--color-emerald-500) 35%, transparent)" },
+      { boxShadow: "0 0 0 0 transparent" },
+    ],
+    { duration: 1200, easing: "ease-out" },
+  );
+}
+
+/**
+ * The radio mark before a source's name: filled with a check when it is the one in effect, an empty circle that
+ * makes it current when it could be used, nothing when it can't be used yet (signed out, no model).
+ */
+export function ActiveMark({ active, onSelect, disabled }: { active: boolean; onSelect?: () => void; disabled?: boolean }) {
+  if (active)
+    return (
+      <span className="flex size-4 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white" title="当前使用">
+        <Check className="size-3" strokeWidth={3} />
+      </span>
+    );
+  if (!onSelect) return null;
+  return (
+    <button
+      type="button"
+      title="设为当前"
+      aria-label="设为当前"
+      disabled={disabled}
+      onClick={onSelect}
+      className="size-4 shrink-0 rounded-full border-2 border-muted-foreground/40 transition-colors hover:border-emerald-500 disabled:opacity-50"
+    />
+  );
+}
+
+/** The "current" badge at the end of a source card's title row. */
+export function CurrentBadge() {
+  return (
+    <span className="inline-flex h-5 shrink-0 items-center gap-0.5 rounded-full bg-emerald-500 px-2 text-[11px] font-medium text-white">
+      <Check className="size-3" strokeWidth={3} /> 当前使用
+    </span>
   );
 }

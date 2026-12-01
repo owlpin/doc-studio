@@ -1,8 +1,20 @@
 import type { LanguageModelV4, LanguageModelV4Content, LanguageModelV4GenerateResult, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import type { AuthorizeResult, ModelEntry, PluginAuth, PluginHooks, UsageResult } from "./plugins.mjs";
 import { createOwlpinModel, OWLPIN_LABEL, OWLPIN_MODEL, owlpinExpired } from "../owlpin";
-import { readSubscriptions, updateSubscriptions, type AuthRecord, type ModelSource, type SubscriptionId } from "./store";
+import {
+  apiIdOf,
+  apiSource,
+  readSubscriptions,
+  updateSubscriptions,
+  type ApiProfile,
+  type ApiProvider,
+  type AuthRecord,
+  type ModelSource,
+  type SubscriptionId,
+} from "./store";
 import { timedFetch } from "../timed-fetch";
+import { apiKeyFor } from "./api-keys";
+import { apiProviderInfo, redactKey } from "./api-providers";
 
 /**
  * A minimal host for the magpie community's OpenCode provider plugins (see plugins.mjs).
@@ -300,25 +312,32 @@ export async function collect(
 export type ActiveModel = { id: ModelSource; label: string; model: string; contextWindow: number };
 
 const NO_MODEL =
-  "尚未登录：请在 Doc Studio「设置」中登录云鸮小助账号，或登录 WorkBuddy / 千问办公。";
+  "尚未登录：请在 Doc Studio「设置」中登录云鸮小助账号、登录 WorkBuddy / 千问办公，或添加官方 API Key。";
 const OWLPIN_EXPIRED = "云鸮小助账号登录已过期，请在「设置」中重新登录，或切换到已登录的订阅。";
 
 /**
- * The model the agent should use now: the chosen source when it is still signed in; otherwise the
- * Owlpin account first, then the first signed-in subscription.
+ * The model the agent should use now: the chosen source when it is still signed in (or, for an API, still
+ * configured); otherwise the Owlpin account first, then the first signed-in subscription, then the first API.
  */
 export async function resolveActive(): Promise<ActiveModel> {
   const s = readSubscriptions();
+  const apis = s.apis ?? [];
+  const chosenApi = apis.find((a) => a.id === apiIdOf(s.active));
+  if (chosenApi) return apiActive(chosenApi);
   const owlpinOk = s.owlpin && !owlpinExpired(s.owlpin);
   if (s.active === "owlpin") {
     if (owlpinOk) return owlpinActive();
     // Chosen but lapsed: say so rather than silently switching to a paid subscription.
     if (s.owlpin) throw new Error(OWLPIN_EXPIRED);
   }
-  const chosen = s.active && s.active !== "owlpin" && s.auth[s.active] ? s.active : undefined;
+  const sub = s.active ? subscriptionById(s.active)?.id : undefined;
+  const chosen = sub && s.auth[sub] ? sub : undefined;
   if (!chosen && owlpinOk) return owlpinActive();
   const id = chosen ?? SUBSCRIPTIONS.find((x) => s.auth[x.id])?.id;
-  if (!id) throw new Error(s.owlpin ? OWLPIN_EXPIRED : NO_MODEL);
+  if (!id) {
+    if (apis[0] && !s.owlpin) return apiActive(apis[0]);
+    throw new Error(s.owlpin ? OWLPIN_EXPIRED : NO_MODEL);
+  }
   const label = subscriptionById(id)!.label;
   let model = s.model[id];
   if (!model) {
@@ -337,15 +356,63 @@ function owlpinActive(): ActiveModel {
   return { id: "owlpin", label: OWLPIN_LABEL, model: OWLPIN_MODEL.id, contextWindow: OWLPIN_MODEL.contextWindow };
 }
 
+/** An official API: its chosen model, and the context window the user set or the preset's. */
+function apiActive(p: ApiProfile): ActiveModel {
+  if (!p.model) throw new Error(`「${p.name}」还没有选择模型，请在「设置」中选择。`);
+  const preset = apiProviderInfo(p.provider).models.find((m) => m.id === p.model)?.context;
+  return { id: apiSource(p.id), label: p.name, model: p.model, contextWindow: p.contextWindow || preset || DEFAULT_CONTEXT };
+}
+
+/** The AI SDK model for an official API, with its key. */
+export async function createApiModel(baseURL: string, key: string, model: string): Promise<LanguageModelV4> {
+  const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
+  // A neutral provider name: eve attaches no vendor tools (web_search) to it.
+  return createOpenAICompatible({ name: "doc-studio-api", baseURL, apiKey: key, fetch: timedFetch(fetch), includeUsage: true })(
+    model,
+  ) as LanguageModelV4;
+}
+
+/**
+ * The vendor's model list (`GET /models`), falling back to the preset's when the vendor has none or the
+ * request fails; throws only when there is nothing to offer.
+ */
+export async function listApiModels(provider: ApiProvider, baseURL: string, key: string): Promise<ModelOption[]> {
+  const preset = apiProviderInfo(provider).models;
+  const toOption = (id: string): ModelOption => ({ id, name: id, context: preset.find((m) => m.id === id)?.context });
+  try {
+    const res = await fetch(`${baseURL}/models`, {
+      headers: { authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (res.status === 401 || res.status === 403) throw new Error(`API Key 无效或没有权限（HTTP ${res.status}）`);
+    if (!res.ok) throw new Error(`获取模型列表失败（HTTP ${res.status}）`);
+    const body = (await res.json()) as { data?: { id?: unknown }[] };
+    const ids = (body.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string" && id.length > 0);
+    if (ids.length) return [...new Set(ids)].sort((a, b) => a.localeCompare(b)).map(toOption);
+    if (preset.length) return preset.map((m) => toOption(m.id));
+    throw new Error("接口没有返回模型列表，请直接填写模型名");
+  } catch (e) {
+    const message = redactKey((e as Error).message ?? String(e), key);
+    if (/API Key 无效/.test(message) || !preset.length) throw new Error(message);
+    return preset.map((m) => toOption(m.id));
+  }
+}
+
 /** The AI SDK model for a resolved source. */
 export async function createActiveModel(active: Pick<ActiveModel, "id" | "model">): Promise<LanguageModelV4> {
+  const apiId = apiIdOf(active.id);
+  if (apiId) {
+    const profile = (readSubscriptions().apis ?? []).find((a) => a.id === apiId);
+    if (!profile) throw new Error("这个 API 配置已被删除，请在「设置」中重新选择模型。");
+    return createApiModel(profile.baseURL, await apiKeyFor(profile), active.model);
+  }
   if (active.id === "owlpin") {
     const auth = readSubscriptions().owlpin;
     if (!auth) throw new Error(NO_MODEL);
     if (owlpinExpired(auth)) throw new Error(OWLPIN_EXPIRED);
     return createOwlpinModel(auth);
   }
-  return createSubscriptionModel(active.id, active.model);
+  return createSubscriptionModel(active.id as SubscriptionId, active.model);
 }
 
 /** The plan's usage, as the plugin reads it. */

@@ -4,6 +4,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DocumentStore } from "../agent/lib/document-store";
 import { APP_NAME, workspaceRoot } from "../agent/lib/paths";
+import { startKeyBroker } from "./api-keys";
 import { startEve, type EveServer } from "./eve-process";
 import { registerIpc, watchDocs } from "./ipc";
 import { installMenu } from "./menu";
@@ -52,7 +53,15 @@ const eveCrashes: number[] = [];
 
 function launchEve(): Promise<EveServer> {
   // Subscriptions are read by the agent itself (agent/lib/subscriptions), so no restart on change.
-  eveStarting = startEve({ projectRoot, cwd: eveCwd, env: { DOC_STUDIO_WORKSPACE: workspace }, onExit: onEveCrash });
+  // The agent fetches API keys from the key broker (electron/api-keys.ts): its address and per-launch token.
+  eveStarting = startKeyBroker().then(({ url, token }) =>
+    startEve({
+      projectRoot,
+      cwd: eveCwd,
+      env: { DOC_STUDIO_WORKSPACE: workspace, DOC_STUDIO_KEY_BROKER: url, DOC_STUDIO_KEY_TOKEN: token },
+      onExit: onEveCrash,
+    }),
+  );
   return eveStarting.then((s) => (eve = s));
 }
 
@@ -195,6 +204,8 @@ app.whenReady().then(async () => {
   // Packaged builds get the icon from electron-builder; in dev, replace Electron's default Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(path.join(projectRoot, "resources", "icon.png"));
   installPermissionHandlers();
+  // Unpackaged, `eve dev` (started by Vite) finds the key broker through a file it writes.
+  if (devUrl) void startKeyBroker().catch((error) => console.error("[doc-studio] key broker:", error));
   registerIpc({
     store,
     isDev: Boolean(devUrl),

@@ -85,6 +85,9 @@ const bridge: DocStudioBridge = {
   setActive: (id, model) => ipcRenderer.invoke("settings:setActive", id, model),
   testSubscription: (id, model) => ipcRenderer.invoke("settings:testSubscription", id, model),
   usage: (id) => ipcRenderer.invoke("settings:usage", id),
+  apiSave: (input, key) => ipcRenderer.invoke("settings:apiSave", input, key),
+  apiRemove: (id) => ipcRenderer.invoke("settings:apiRemove", id),
+  apiModels: (query) => ipcRenderer.invoke("settings:apiModels", query),
   owlpin: {
     logout: () => ipcRenderer.invoke("owlpin:logout"),
     balance: () => ipcRenderer.invoke("owlpin:balance"),

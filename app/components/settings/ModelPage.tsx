@@ -1,23 +1,134 @@
-import { Coins, ExternalLink, Loader2, LogOut, PlugZap, RefreshCw } from "lucide-react";
+import { CheckCircle2, ChevronDown, CircleAlert, Coins, ExternalLink, Loader2, LogIn, LogOut, PlugZap, RefreshCw, Sparkles, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { bridge, type SettingsView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
-import { BrowserSignIn, cleanIpcError, Notice, type OwlpinBalanceState, type Result, useBrowserSignIn } from "./shared";
+import {
+  ActiveMark,
+  BrowserSignIn,
+  cleanIpcError,
+  CurrentBadge,
+  Notice,
+  type OwlpinBalanceState,
+  type Result,
+  revealSourceCard,
+  sourceCardClass,
+  sourceCardId,
+  useBrowserSignIn,
+} from "./shared";
+import { ApiSection } from "./ApiCard";
 import { SubscriptionCard } from "./SubscriptionCard";
 import { CREDITS_SHOP_URL, OWLPIN_BILLING_URL } from "../../../electron/links";
 
-/** Every model source in one list: 云鸮小助 first, then the third-party subscriptions. */
+/**
+ * Every model source, in the order we recommend them: 云鸮小助 (no key needed), then official APIs with the
+ * user's own key, then the third-party subscriptions (unofficial clients, account risk), folded away unless used.
+ * The banner on top and the checked card say which one is in effect.
+ */
 export function ModelPage(props: { view: SettingsView; balance: OwlpinBalanceState; onChanged: (v?: SettingsView) => void }) {
   const { view, onChanged } = props;
   return (
-    <>
-      <OwlpinCard {...props} />
-      {view.subscriptions.map((sub) => (
-        <SubscriptionCard key={sub.id} sub={sub} active={view.active === sub.id} onChanged={onChanged} />
-      ))}
-    </>
+    <div className="space-y-8">
+      <div className="space-y-4">
+        <CurrentSourceBanner view={view} />
+        <OwlpinCard {...props} />
+      </div>
+      <ApiSection view={view} onChanged={onChanged} />
+      <SubscriptionGroup view={view} onChanged={onChanged} />
+    </div>
+  );
+}
+
+function sourceKind(view: SettingsView): string | null {
+  const a = view.active;
+  if (!a) return null;
+  if (a === "owlpin") return "云鸮小助";
+  if (a.startsWith("api:")) return "官方 API";
+  if (view.subscriptions.some((s) => s.id === a)) return "第三方订阅";
+  return null;
+}
+
+/** Which source the next message goes to, or why there is none; "查看" scrolls to its card. */
+function CurrentSourceBanner({ view }: { view: SettingsView }) {
+  if (!view.activeSummary) {
+    return (
+      <div className="flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/[0.05] px-4 py-3">
+        <CircleAlert className="mt-0.5 size-5 shrink-0 text-destructive" />
+        <div className="min-w-0 space-y-0.5">
+          <div className="text-sm font-medium text-destructive">{view.activeError || "还没有可用的模型"}</div>
+          <div className="text-xs text-muted-foreground">请在下方登录或添加一个模型来源，并设为当前。</div>
+        </div>
+      </div>
+    );
+  }
+  const kind = sourceKind(view);
+  const active = view.active;
+  return (
+    <div className="flex items-center gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/[0.07] px-4 py-3">
+      <CheckCircle2 className="size-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+          当前使用
+          {kind && <span className="rounded bg-background/80 px-1.5 py-px text-[10px] ring-1 ring-border">{kind}</span>}
+        </div>
+        <div className="truncate text-sm font-semibold" title={view.activeSummary}>
+          {view.activeSummary}
+        </div>
+      </div>
+      {active && (
+        <Button variant="ghost" size="sm" className="shrink-0 text-muted-foreground" onClick={() => revealSourceCard(active)}>
+          查看
+        </Button>
+      )}
+    </div>
+  );
+}
+
+/** WorkBuddy / 千问办公: unofficial clients, so last and quiet, folded until one is used; the risk shows when opened. */
+function SubscriptionGroup({ view, onChanged }: { view: SettingsView; onChanged: (v?: SettingsView) => void }) {
+  const inUse = view.subscriptions.some((s) => s.signedIn || view.active === s.id);
+  const [open, setOpen] = useState(inUse);
+  useEffect(() => {
+    if (inUse) setOpen(true);
+  }, [inUse]);
+  const names = view.subscriptions.map((s) => s.label).join(" / ");
+  return (
+    <div className="space-y-3">
+      <button
+        type="button"
+        className={cn(
+          "flex w-full items-center gap-3 rounded-lg px-4 py-3 text-left transition-colors hover:bg-muted/50",
+          open ? "bg-muted/30" : "border border-dashed",
+        )}
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-semibold">第三方订阅</div>
+          <div className="mt-0.5 flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span className="truncate">{names}</span>
+            {!open && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 text-amber-600 dark:text-amber-400">
+                <TriangleAlert className="size-3" /> 有风险
+              </span>
+            )}
+          </div>
+        </div>
+        <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <>
+          <p className="flex items-start gap-1.5 rounded-md bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+            <TriangleAlert className="mt-px size-3.5 shrink-0" />
+            通过非官方客户端使用 {names} 订阅，可能违反其服务条款，账号存在被限制的风险。
+          </p>
+          {view.subscriptions.map((sub) => (
+            <SubscriptionCard key={sub.id} sub={sub} active={view.active === sub.id} onChanged={onChanged} />
+          ))}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -70,37 +181,55 @@ function OwlpinCard({
   const { balance } = balanceState;
   const empty = balance !== null && balance.balance <= 0;
 
-  return (
-    <section className={cn("space-y-3 rounded-lg border p-4", active && !o.expired && "border-primary/50 bg-primary/[0.03]")}>
-      <div className="flex items-center gap-2">
-        <div className="font-medium">云鸮小助</div>
-        {active && !o.expired && <Badge className="h-5 px-1.5 text-[10px]">使用中</Badge>}
-        {o.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{o.email}</span>}
-      </div>
+  const current = active && !o.expired;
+  const use = () =>
+    run("use", async () => {
+      onChanged(await bridge!.setActive("owlpin", ""));
+      return { ok: true, message: "已切换到云鸮小助，下一条消息起生效" };
+    });
 
-      {signedOut ? (
-        <div className="space-y-2">
-          <p className="text-xs text-muted-foreground">
-            {o.expired ? "登录已过期，请重新登录。" : "在浏览器中登录或注册云鸮小助账号，按积分计费。"}
+  return (
+    <section id={sourceCardId("owlpin")} className={sourceCardClass(current)}>
+      <div className="flex items-center gap-3">
+        <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+          <Sparkles className="size-4.5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <ActiveMark active={current} onSelect={signedOut ? undefined : () => void use()} disabled={busy !== null} />
+            <span className="font-medium">云鸮小助</span>
+            <Badge variant="secondary" className="h-5 bg-primary/10 px-1.5 text-[10px] font-normal text-primary">
+              推荐
+            </Badge>
+            {o.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{o.email}</span>}
+          </div>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {o.expired ? "登录已过期，请重新登录。" : "登录即用，无需申请 API Key，按积分计费。"}
           </p>
-          <div className="flex items-start gap-2">
-            <div className="min-w-0 flex-1">
-              <BrowserSignIn flow={flow} label={o.expired ? "重新登录" : "在浏览器中登录"} />
-            </div>
-            {o.expired && flow.signIn.state !== "waiting" && (
+        </div>
+        {current && <CurrentBadge />}
+        {signedOut && flow.signIn.state !== "waiting" && (
+          <div className="flex shrink-0 items-center gap-1">
+            {o.expired && (
               <Button variant="ghost" size="sm" disabled={busy !== null} onClick={() => void logout()}>
                 退出登录
               </Button>
             )}
+            <Button size="sm" onClick={() => void flow.start()}>
+              <LogIn /> {o.expired ? "重新登录" : "登录 / 注册"}
+            </Button>
           </div>
-        </div>
+        )}
+      </div>
+
+      {signedOut ? (
+        flow.signIn.state === "waiting" ? (
+          <BrowserSignIn flow={flow} label="登录" />
+        ) : (
+          flow.signIn.state === "error" && <Notice ok={false} message={`登录失败：${flow.signIn.error}`} />
+        )
       ) : (
         <div className="space-y-3">
-          <div className="flex items-center gap-2 text-xs">
-            <span className="shrink-0 text-muted-foreground">模型</span>
-            <span className="font-medium">{o.model}</span>
-          </div>
-
           <div className="flex w-full items-center gap-2 rounded-md bg-muted/40 px-3 py-2 text-xs">
             <Coins className="size-3.5 text-muted-foreground" />
             <span className="font-medium">积分</span>
@@ -143,16 +272,7 @@ function OwlpinCard({
               {busy === "test" ? <Loader2 className="animate-spin" /> : <PlugZap />} 测试连接
             </Button>
             {!active && (
-              <Button
-                size="sm"
-                disabled={busy !== null}
-                onClick={() =>
-                  void run("use", async () => {
-                    onChanged(await bridge!.setActive("owlpin", ""));
-                    return { ok: true, message: "已切换到云鸮小助，下一条消息起生效" };
-                  })
-                }
-              >
+              <Button size="sm" disabled={busy !== null} onClick={() => void use()}>
                 {busy === "use" && <Loader2 className="animate-spin" />} 设为当前
               </Button>
             )}

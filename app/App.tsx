@@ -67,7 +67,7 @@ export function App() {
       .then((v) => {
         if (n !== modelCheck.current) return;
         // By sign-in state, not by whether a model resolved: a signed-in user offline is not asked to sign in.
-        setNeedsModel(!(v.owlpin.signedIn && !v.owlpin.expired) && !v.subscriptions.some((s) => s.signedIn));
+        setNeedsModel(!(v.owlpin.signedIn && !v.owlpin.expired) && !v.subscriptions.some((s) => s.signedIn) && !v.apis.some((a) => a.model));
       })
       .catch(() => {});
   }, []);

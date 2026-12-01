@@ -102,11 +102,49 @@ export type OwlpinBalance = {
   balance: number;
 };
 
+/** A vendor whose official API can be added with an API key. */
+export type ApiProviderView = {
+  id: string;
+  label: string;
+  /** Empty for "custom". */
+  baseURL: string;
+  /** Where to create an API key (empty for "custom"). */
+  homepage: string;
+  hint?: string;
+  models: { id: string; context?: number }[];
+};
+
+/** An official API the user added. The key never leaves the main process: only `keyHint` (`sk-…a1b2`). */
+export type ApiProfileView = {
+  id: string;
+  /** The model source id: `api:<id>`. */
+  source: string;
+  provider: string;
+  providerLabel: string;
+  name: string;
+  baseURL: string;
+  model?: string;
+  contextWindow?: number;
+  keyHint: string;
+};
+
+/** What the API form saves; `id` when editing. */
+export type ApiProfileInput = {
+  id?: string;
+  provider: string;
+  name: string;
+  baseURL: string;
+  model?: string;
+  contextWindow?: number;
+};
+
 export type SettingsView = {
-  /** The model source in effect. */
-  active?: "owlpin" | "workbuddy" | "qwenwork";
+  /** The model source in effect: "owlpin", a subscription id, or `api:<id>`. */
+  active?: string;
   owlpin: OwlpinView;
   subscriptions: SubscriptionView[];
+  apis: ApiProfileView[];
+  apiProviders: ApiProviderView[];
   activeSummary?: string;
   activeError?: string;
   isDev: boolean;
@@ -213,6 +251,11 @@ export type DocStudioBridge = {
   /** `id` may be "owlpin" (its `model` is ignored: the account has one model). */
   testSubscription(id: string, model: string): Promise<TestResult>;
   usage(id: string): Promise<UsageView>;
+  /** Add or edit an official API; `key` is required when adding, optional (unchanged) when editing. */
+  apiSave(input: ApiProfileInput, key?: string): Promise<{ id: string; view: SettingsView }>;
+  apiRemove(id: string): Promise<SettingsView>;
+  /** The vendor's models: with the key typed in the form, or the saved profile's (`id`). */
+  apiModels(query: { provider: string; baseURL: string; key?: string; id?: string }): Promise<ModelOption[]>;
   owlpin: {
     logout(): Promise<SettingsView>;
     /** The credit balance (refreshes the sign-in first when it is about to lapse). */
