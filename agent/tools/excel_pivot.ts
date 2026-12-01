@@ -44,6 +44,8 @@ const literal = (v: string) => `"=${v.replace(/[~*?]/g, "~$&").replace(/"/g, '""
 const keyCriterion = (k: Cell) => (typeof k === "number" ? String(k) : literal(String(k)));
 
 export default defineTool({
+  // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
+  deferred: true,
   label: { start: () => "生成透视汇总" },
   description:
     "按字段分组汇总（类似数据透视表），结果写入一张新工作表并等待用户确认：rows 为行分组字段（1-2 个），columns 为可选的列分组字段，" +

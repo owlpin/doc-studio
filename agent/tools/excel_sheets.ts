@@ -15,6 +15,8 @@ const actionSchema = z.discriminatedUnion("type", [
 ]);
 
 export default defineTool({
+  // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
+  deferred: true,
   label: { start: ({ actions }) => `管理工作表（${actions.length} 项）` },
   description:
     "新建、重命名、复制、删除、移动工作表，写入草稿并等待用户确认。重命名会自动更新其他表公式里的引用；" +

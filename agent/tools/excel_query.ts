@@ -1,6 +1,6 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { clipRows, loadSheet, toMarkdownTable } from "../lib/excel-context";
+import { clipRows, loadSheet, rowsWithinBudget, toMarkdownTable } from "../lib/excel-context";
 import { docIdSchema, querySchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { queryTable } from "../lib/formats/excel/table";
 
@@ -22,7 +22,8 @@ export default defineTool({
     return { docId, sheet: grid.name, headerRow: hr, query: spec, ...result };
   },
   toModelOutput(out) {
-    const shown = clipRows(out.rows, MODEL_ROWS);
+    const clipped = clipRows(out.rows, MODEL_ROWS);
+    const shown = clipped.slice(0, rowsWithinBudget(out.columns, clipped));
     const note =
       out.totalRows > shown.length
         ? `（共 ${out.totalRows} 行，显示前 ${shown.length} 行；需要更多请加筛选或 limit）`

@@ -4,6 +4,8 @@ import { drafts } from "../lib/excel-context";
 import { docIdSchema } from "../lib/formats/excel/schemas";
 
 export default defineTool({
+  // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
+  deferred: true,
   label: { start: () => "保存为新版本" },
   description:
     "把文档草稿中已接受的修改保存为一个新版本文档（原文件不变，草稿随之清空）。只在用户明确要求保存时调用；" +

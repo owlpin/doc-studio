@@ -64,6 +64,23 @@ export function clipRows(rows: Cell[][], maxRows: number, maxChars = 200): Cell[
   return rows.slice(0, maxRows).map((r) => r.map((v) => clipCell(v, maxChars)));
 }
 
+/** Characters of table text one tool result may give the model, in line with word_read / pdf_read. */
+export const MODEL_TABLE_CHARS = 12_000;
+
+/**
+ * How many leading rows fit in `budget` characters once rendered by toMarkdownTable
+ * (the header always counts; at least one row is kept so a wide row still shows).
+ */
+export function rowsWithinBudget(columns: string[], rows: Cell[][], budget = MODEL_TABLE_CHARS): number {
+  const header = toMarkdownTable(columns, []).length;
+  let used = header;
+  for (let i = 0; i < rows.length; i++) {
+    used += toMarkdownTable(columns, [rows[i]]).length - header;
+    if (used > budget && i > 0) return i;
+  }
+  return rows.length;
+}
+
 /** Compact markdown table for model output (cheaper than JSON for tabular data). */
 export function toMarkdownTable(columns: string[], rows: Cell[][]): string {
   const esc = (v: Cell) => (v === null ? "" : String(v).replace(/\|/g, "\\|").replace(/\n/g, " "));

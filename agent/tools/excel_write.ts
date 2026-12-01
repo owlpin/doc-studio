@@ -16,6 +16,8 @@ const sourceSchema = z.object({
 const MAX_SPLIT_SHEETS = 50;
 
 export default defineTool({
+  // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
+  deferred: true,
   label: { start: ({ name }) => `生成工作簿：${name}` },
   description:
     "生成一个新的 xlsx 工作簿：\n" +

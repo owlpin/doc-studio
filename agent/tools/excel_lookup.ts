@@ -16,6 +16,8 @@ const SAMPLE = 20;
 const norm = (v: Cell) => (v === null ? "" : String(v).trim().toLowerCase());
 
 export default defineTool({
+  // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
+  deferred: true,
   label: { start: ({ columns }) => `匹配数据（${columns.length} 列）` },
   description:
     "类似 VLOOKUP：按关键列把另一张表（同一文件的其他工作表，或另一个文档）里的列匹配过来，追加到当前表的右侧，写入草稿等待确认。" +

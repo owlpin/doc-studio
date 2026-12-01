@@ -9,6 +9,8 @@ import type { SheetGrid } from "../lib/formats/excel/read";
 import { uniqueSheetName, writeAppendingSheets, writeNewWorkbook } from "../lib/formats/excel/write";
 
 export default defineTool({
+  // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
+  deferred: true,
   label: { start: ({ title }) => `生成图表：${title}` },
   description:
     "基于工作表数据生成图表（柱状/折线/面积/饼图/散点），按横轴列分组聚合，图表直接显示给用户。" +

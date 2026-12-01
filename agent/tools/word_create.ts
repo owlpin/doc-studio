@@ -5,6 +5,8 @@ import { createDocx } from "../lib/formats/word/create";
 import { countWords } from "../lib/formats/word/text";
 
 export default defineTool({
+  // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
+  deferred: true,
   label: { start: ({ name }) => `生成 Word 文档${name ? `「${name}」` : ""}` },
   description:
     "从零生成一个新的 Word 文档（.docx），保存到工作区并在预览中打开。用于写通知、方案、总结、报告等新文档；" +

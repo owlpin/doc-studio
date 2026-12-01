@@ -24,6 +24,8 @@ const sectionSchema = z.object({
 });
 
 export default defineTool({
+  // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
+  deferred: true,
   label: { start: ({ title }) => `生成报告：${title}` },
   description:
     "把分析结论整理成一份报告文档（可含图表与数据表），保存到工作区供用户预览和另存为。" +

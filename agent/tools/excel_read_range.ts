@@ -1,6 +1,6 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { clipRows, loadExcelDoc, toMarkdownTable } from "../lib/excel-context";
+import { clipRows, loadExcelDoc, rowsWithinBudget, toMarkdownTable } from "../lib/excel-context";
 import { colLetter, parseRange, rangeRef } from "../lib/formats/excel/a1";
 import type { CellStyle, ConditionalFormat, DataValidation } from "../lib/drafts/ops";
 import { findSheet } from "../lib/formats/excel/read";
@@ -66,11 +66,15 @@ export default defineTool({
   },
   toModelOutput(out) {
     const cols = ["行", ...out.columns];
-    const rows = clipRows(out.rows, out.rows.length).map((r, i) => [out.firstRow + i, ...r]);
+    const all = clipRows(out.rows, out.rows.length).map((r, i) => [out.firstRow + i, ...r]);
+    const rows = all.slice(0, rowsWithinBudget(cols, all));
+    // Rows dropped to stay within the character budget: say where to resume.
+    const budgetNote =
+      rows.length < all.length ? `（内容较多，只显示到第 ${out.firstRow + rows.length - 1} 行，从第 ${out.firstRow + rows.length} 行继续读取）` : "";
     return {
       type: "text",
       value:
-        `「${out.sheet}」${out.range}${out.truncated ? "（已截断，可缩小范围继续读取）" : ""}` +
+        `「${out.sheet}」${out.range}${out.truncated ? "（已截断，可缩小范围继续读取）" : ""}${budgetNote}` +
         `${out.nextCol ? `（列过多，只读了前 ${out.columns.length} 列，从 ${out.nextCol} 列继续读取）` : ""}\n${toMarkdownTable(cols, rows)}` +
         (out.formulas.length ? `\n公式：\n${out.formulas.join("\n")}` : "") +
         (out.styles.length ? `\n草稿中设置的格式：\n${out.styles.join("\n")}` : "") +
