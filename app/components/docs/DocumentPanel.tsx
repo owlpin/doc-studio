@@ -107,7 +107,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
     <aside className="flex min-w-0 flex-1 flex-col bg-muted/60">
       {/* Top row is the window title bar on macOS: traffic lights sit at its left, the row drags the window. */}
       <div className={cn("flex h-13 shrink-0 items-center justify-end pr-3", isMac ? "pl-20 [-webkit-app-region:drag]" : "pl-3")}>
-        <div className="flex items-center gap-0.5 [-webkit-app-region:no-drag]">
+        <div data-tour="docs-actions" className="flex items-center gap-0.5 [-webkit-app-region:no-drag]">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button variant="ghost" size="icon-sm" onClick={onImport} disabled={!bridge} aria-label="导入文件">
@@ -144,7 +144,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
       <div className="px-4 pt-1 pb-4 text-base font-semibold">Doc Studio</div>
       <div className="px-4 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground">文档</div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+      <div data-tour="doc-list" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {groups.length === 0 && (
           <div className="mt-2 grid gap-1.5">
             {(
@@ -202,7 +202,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
       </div>
 
       <UpdateButton />
-      <div className="flex items-center gap-1 border-t p-2">
+      <div data-tour="settings" className="flex items-center gap-1 border-t p-2">
         <Button variant="ghost" size="sm" className="flex-1 justify-start text-muted-foreground" onClick={onSettings}>
           <Settings /> 设置
           <kbd className="ml-auto text-[10px] text-muted-foreground/70">{bridge?.platform === "darwin" ? "⌘," : "Ctrl+,"}</kbd>

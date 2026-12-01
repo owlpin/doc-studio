@@ -412,7 +412,7 @@ function PreviewPanelImpl({
           {doc.name}
         </span>
         {(loading || busy) && <Loader2 className="size-3.5 shrink-0 animate-spin text-muted-foreground" />}
-        <div className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
+        <div data-tour="preview-toolbar" className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
           {drafted && (
             <>
               <IconButton label={`撤销（${MOD}Z）`} disabled={!drafted.draft.canUndo || busy} onClick={undo}>

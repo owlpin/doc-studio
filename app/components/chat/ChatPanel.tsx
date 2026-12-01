@@ -812,7 +812,7 @@ export function ChatPanel({
             )}
           </div>
         )}
-        <div className="relative flex items-end gap-1 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
+        <div data-tour="chat-input" className="relative flex items-end gap-1 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
           {mention && (
             <MentionPicker
               rows={mentionDocs}

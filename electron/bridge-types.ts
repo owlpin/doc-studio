@@ -147,6 +147,8 @@ export type DocStudioBridge = {
   /** Pick files from the computer to reference in a chat message, without adding them to the workspace. */
   referenceDialog(): Promise<DocMeta[]>;
   importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[] }>;
+  /** Import the bundled sample files (first-launch guide); the spreadsheet comes first. */
+  importSamples(): Promise<DocMeta[]>;
   preview(docId: string, sheet?: string): Promise<DocPreview>;
   /** Rows [from, to) of the sheet's current draft content (lazy loading). */
   rows(docId: string, sheet: string, from: number, to: number): Promise<SheetRows>;
@@ -230,4 +232,5 @@ export type MenuCommand =
   | "toggleMaximize"
   | "newSession"
   | "focusChat"
-  | "history";
+  | "history"
+  | "tour";

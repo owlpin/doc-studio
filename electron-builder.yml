@@ -14,6 +14,10 @@ files:
   - ".output/.eve/**/*"
   # main.mjs bundles its dependencies and .output is self-contained: ship no node_modules
   - "!node_modules{,/**/*}"
+# Sample files offered on first launch ("用示例试试"; regenerate: scripts/make-samples.ts)
+extraResources:
+  - from: resources/samples
+    to: samples
 # Auto-update source (electron/updater.ts): the Tencent Cloud COS folder `npm run release:upload` fills, served by its CDN
 # (or COS's own domain: https://<bucket>-<appid>.cos.<region>.myqcloud.com/doc-studio/). The bucket is private; a bucket policy lets anyone GetObject/HeadObject under doc-studio/*.
 # Written into the package as resources/app-update.yml. Switch to the CDN domain once one is set up.

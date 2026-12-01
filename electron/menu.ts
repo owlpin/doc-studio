@@ -123,6 +123,8 @@ export function installMenu({ isDev }: { isDev: boolean }) {
       role: "help",
       label: "帮助",
       submenu: [
+        { id: "tour", label: "功能导览", click: () => sendCommand("tour") },
+        { type: "separator" },
         { label: "充值积分…", click: () => void shell.openExternal(OWLPIN_BILLING_URL) },
         { label: "购买积分兑换码…", click: () => void shell.openExternal(CREDITS_SHOP_URL) },
         { label: "意见反馈…", click: () => void shell.openExternal(FEEDBACK_URL) },

@@ -7,8 +7,12 @@ export type DraftSummary = Record<string, { changes: number; pending: number }>;
 export function useDocs() {
   const [docs, setDocs] = useState<DocMeta[]>([]);
   const [drafts, setDrafts] = useState<DraftSummary>({});
+  /** The list has been read at least once (an empty list before that means nothing). */
+  const [loaded, setLoaded] = useState(false);
   const refresh = useCallback(async () => {
-    if (bridge) setDocs(await bridge.listDocs());
+    if (!bridge) return;
+    setDocs(await bridge.listDocs());
+    setLoaded(true);
   }, []);
   const refreshDrafts = useCallback(async () => {
     if (bridge) setDrafts(await bridge.drafts.summary());
@@ -26,5 +30,5 @@ export function useDocs() {
       offDrafts?.();
     };
   }, [refresh, refreshDrafts]);
-  return { docs, drafts, refresh };
+  return { docs, drafts, refresh, loaded };
 }

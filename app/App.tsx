@@ -19,6 +19,9 @@ import { modOnly, openLayer } from "@/lib/keys";
 import { type ContextSelection, type PinnedSelection, pinSelection, toContextSelection } from "@/lib/selections";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
+import { markOnboardingDone, shouldShowOnboarding } from "@/lib/onboarding";
+import { Tour } from "@/components/onboarding/Tour";
+import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
 import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
 
 const LAST_DOC_KEY = "doc-studio.lastDoc";
@@ -39,7 +42,7 @@ function writeLastDoc(id: string | null) {
 }
 
 export function App() {
-  const { docs: allDocs, drafts, refresh: refreshDocs } = useDocs();
+  const { docs: allDocs, drafts, refresh: refreshDocs, loaded: docsLoaded } = useDocs();
   // Backups kept by "保存" only show up in the preview's version comparison; files referenced from
   // the computer for a chat message (`external`) aren't part of the workspace.
   const docs = useMemo(() => allDocs.filter((d) => !d.backupOf && !d.external), [allDocs]);
@@ -421,6 +424,26 @@ export function App() {
   }, [docs, watched, stopWatching]);
   const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);
 
+  // First launch on an empty workspace: the welcome dialog, then the tour; again from 帮助 → 功能导览.
+  const [onboarding, setOnboarding] = useState<"welcome" | "tour" | null>(null);
+  const onboardingChecked = useRef(false);
+  useEffect(() => {
+    if (!docsLoaded || onboardingChecked.current) return;
+    onboardingChecked.current = true;
+    if (!location.hash.includes("doc=") && shouldShowOnboarding(allDocs.length)) setOnboarding("welcome");
+  }, [docsLoaded, allDocs.length]);
+  useEffect(() => bridge?.onMenuCommand((cmd) => cmd === "tour" && setOnboarding("welcome")), []);
+  const endOnboarding = useCallback(() => {
+    markOnboardingDone();
+    setOnboarding(null);
+  }, []);
+  const trySamples = useCallback(async () => {
+    const imported = (await bridge?.importSamples()) ?? [];
+    await refreshDocs();
+    if (imported[0]) setActiveId(imported[0].id);
+    setOnboarding("tour");
+  }, [refreshDocs]);
+
   return (
     <DocActionsContext.Provider value={actions}>
       <div
@@ -512,7 +535,7 @@ export function App() {
               minSize={320}
               className="flex min-w-0"
             >
-              <aside className="flex min-w-0 flex-1 flex-col">
+              <aside data-tour="preview" className="flex min-w-0 flex-1 flex-col">
                 <PreviewPanel
                   doc={activeDoc}
                   opening={opening}
@@ -547,6 +570,20 @@ export function App() {
             {notice}
           </div>
         )}
+        <WelcomeDialog
+          // Hidden while signing in from it (Settings opens on top), back once that closes.
+          open={onboarding === "welcome" && !settingsOpen}
+          needsModel={needsModel}
+          onSignIn={openSettings}
+          onTrySamples={trySamples}
+          onImport={() => {
+            endOnboarding();
+            void importDialog();
+          }}
+          onTour={() => setOnboarding("tour")}
+          onSkip={endOnboarding}
+        />
+        {onboarding === "tour" && <Tour onClose={endOnboarding} />}
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab={settingsTab} />
         <NewDocDialog kind={newKind} onClose={() => setNewKind(null)} onCreate={createBlank} />
       </div>

@@ -195,7 +195,13 @@ app.whenReady().then(async () => {
   // Packaged builds get the icon from electron-builder; in dev, replace Electron's default Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(path.join(projectRoot, "resources", "icon.png"));
   installPermissionHandlers();
-  registerIpc({ store, isDev: Boolean(devUrl), appUrl });
+  registerIpc({
+    store,
+    isDev: Boolean(devUrl),
+    appUrl,
+    // First-launch samples: shipped as extraResources (electron-builder.yml), read from the repo in development.
+    samplesDir: app.isPackaged ? path.join(process.resourcesPath, "samples") : path.join(projectRoot, "resources", "samples"),
+  });
   installMenu({ isDev: Boolean(devUrl) });
   // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
   initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(updateUrlOverride())) && !devEnv("DOC_STUDIO_EXPORT_PDF") });

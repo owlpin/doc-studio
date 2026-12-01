@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from "electron";
 import { watch, type FSWatcher } from "node:fs";
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createBlankDoc } from "../agent/lib/blank";
 import { DocumentStore, type DocMeta } from "../agent/lib/document-store";
@@ -37,7 +37,14 @@ async function shrinkImage(store: DocumentStore, meta: DocMeta): Promise<DocMeta
   }
 }
 
-export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Origin the renderer is served from (print views load it too). */ appUrl: string }) {
+export function registerIpc(opts: {
+  store: DocumentStore;
+  isDev: boolean;
+  /** Origin the renderer is served from (print views load it too). */
+  appUrl: string;
+  /** Sample files offered on first launch. */
+  samplesDir: string;
+}) {
   const { store } = opts;
   // Parsing, replaying and saving spreadsheets is CPU-heavy: it runs in a worker thread.
   const drafts = new DraftsClient(store.root);
@@ -119,6 +126,14 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
       }
     }
     return { imported, errors };
+  });
+
+  // First launch: "用示例试试" imports the bundled samples (spreadsheet first).
+  handle("docs:importSamples", async () => {
+    const names = (await readdir(opts.samplesDir)).filter((n) => !n.startsWith(".")).sort((a, b) => Number(b.endsWith(".xlsx")) - Number(a.endsWith(".xlsx")));
+    const imported: DocMeta[] = [];
+    for (const n of names) imported.push(await store.importFile(path.join(opts.samplesDir, n)));
+    return imported;
   });
 
   const preview = async (docId: string, sheet?: string): Promise<DocPreview> => {
