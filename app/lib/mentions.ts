@@ -6,8 +6,30 @@
 /** Drag payload of a document row (dropped on the chat input, it becomes an @ reference). */
 export const DOC_DRAG_TYPE = "application/x-doc-studio-doc";
 
-export type MentionDoc = { id: string; name: string; format: string; createdAt?: string };
-export type MentionRef = { docId: string; name: string; format: string };
+export type MentionDoc = { id: string; name: string; format: string; createdAt?: string; external?: boolean };
+/**
+ * `external`: picked from the computer for this message, not in the workspace (read-only to the
+ * agent); `token` is how the message refers to it: `[文件名]`, or `[<its path>]` for one from the computer.
+ */
+export type MentionRef = { docId: string; name: string; format: string; external?: true; token?: string };
+
+/**
+ * A file referenced in the chat input by `token`: a workspace document as `[文件名]`, a file picked
+ * from the computer as `[<its path>]`.
+ */
+export type FileRef<D = { id: string; name: string; format: string }> = { token: string; doc: D };
+
+/** A file reference in a message: a name or path with an extension, in brackets (`[销售.xlsx]`, `[/Users/…/a.csv]`). */
+export const FILE_TOKEN_PATTERN = /\[[^[\]\n]+\.[A-Za-z0-9]{1,5}\]/gu;
+
+/** The input token for a file: its name, or its path for one from the computer. */
+export const fileToken = (nameOrPath: string) => `[${nameOrPath}]`;
+
+/** A file token for `doc`: the path it was picked from when it is from the computer, else its name. */
+export function docToken(doc: { name: string; external?: boolean; source: { kind: string; originalPath?: string } }): string {
+  return fileToken(doc.external && doc.source.originalPath ? doc.source.originalPath : doc.name);
+}
+
 export type Segment = { text: string } | { doc: MentionDoc; text: string };
 
 const startsMention = (text: string, at: number) => text[at] === "@" && (at === 0 || /\s/.test(text[at - 1]!));
@@ -36,17 +58,30 @@ export function startMention(text: string, caret: number): { text: string; caret
   return { text: before + lead + text.slice(caret), caret: caret + lead.length };
 }
 
-/** Docs matching a typed query: by name, case-insensitive; the active doc first, then newest. */
-export function filterDocs<T extends MentionDoc>(docs: T[], query: string, activeId?: string | null): T[] {
+export type MentionRow<T> = { doc: T; child: boolean };
+
+/**
+ * The picker's rows, grouped like the document panel: each original, then its versions indented.
+ * A group shows when any of its documents matches (its original always heads it, for context);
+ * the open document's group first, then the newest originals.
+ */
+export function groupDocs<T extends MentionDoc & { rootId?: string }>(docs: T[], query: string, activeId?: string | null): MentionRow<T>[] {
   const q = query.toLowerCase();
-  return docs
-    .filter((d) => d.name.toLowerCase().includes(q))
+  const hit = (d: T) => d.name.toLowerCase().includes(q);
+  const ids = new Set(docs.map((d) => d.id));
+  const rootOf = (d: T) => (d.rootId && ids.has(d.rootId) ? d.rootId : d.id);
+  const members = new Map<string, T[]>();
+  for (const d of docs) members.set(rootOf(d), [...(members.get(rootOf(d)) ?? []), d]);
+  const active = docs.find((d) => d.id === activeId);
+  const activeRoot = active ? rootOf(active) : undefined;
+  return [...members.entries()]
+    .map(([id, all]) => ({ root: all.find((d) => d.id === id)!, children: all.filter((d) => d.id !== id) }))
+    .filter((g) => hit(g.root) || g.children.some(hit))
     .sort(
       (a, b) =>
-        Number(b.id === activeId) - Number(a.id === activeId) ||
-        Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)) ||
-        (b.createdAt ?? "").localeCompare(a.createdAt ?? ""),
-    );
+        Number(b.root.id === activeRoot) - Number(a.root.id === activeRoot) || (b.root.createdAt ?? "").localeCompare(a.root.createdAt ?? ""),
+    )
+    .flatMap((g) => [{ doc: g.root, child: false }, ...g.children.filter((d) => !q || hit(d)).map((doc) => ({ doc, child: true }))]);
 }
 
 /**
@@ -84,7 +119,7 @@ export function resolveMentions(text: string, docs: MentionDoc[], picked?: Reado
   for (const s of splitMentions(text, docs, picked)) {
     if (!("doc" in s) || seen.has(s.doc.id)) continue;
     seen.add(s.doc.id);
-    refs.push({ docId: s.doc.id, name: s.doc.name, format: s.doc.format });
+    refs.push({ docId: s.doc.id, name: s.doc.name, format: s.doc.format, ...(s.doc.external ? { external: true as const } : {}) });
   }
   return refs;
 }

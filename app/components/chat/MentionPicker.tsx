@@ -1,22 +1,24 @@
 import { FolderOpen } from "lucide-react";
 import { useEffect, useRef } from "react";
 import type { DocMeta } from "@/lib/bridge";
+import type { MentionRow } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
 import { docIcon } from "../docs/docIcon";
 
 /**
- * The list shown while typing `@…` in the chat input: workspace documents, plus importing one
- * from the computer. Keyboard handling stays in the input; `index` is the highlighted row
- * (`docs.length` is the import row).
+ * The list shown while typing `@…` in the chat input: workspace documents grouped like the
+ * document panel (versions indented under their original), plus a file from the computer.
+ * Keyboard handling stays in the input; `index` is the highlighted row (`rows.length` is the
+ * computer row).
  */
 export function MentionPicker({
-  docs,
+  rows,
   index,
   onHover,
   onPick,
   onImport,
 }: {
-  docs: DocMeta[];
+  rows: MentionRow<DocMeta>[];
   index: number;
   onHover: (index: number) => void;
   onPick: (doc: DocMeta) => void;
@@ -36,20 +38,28 @@ export function MentionPicker({
     >
       <div className="px-2 pt-1 pb-1.5 text-[11px] text-muted-foreground">引用文件 · ↑↓ 选择，回车确认，Esc 取消</div>
       <div ref={list} className="max-h-72 overflow-y-auto">
-        {docs.length === 0 && <div className="px-2 py-1.5 text-sm text-muted-foreground">没有匹配的文件</div>}
-        {docs.map((d, i) => {
+        {rows.length === 0 && <div className="px-2 py-1.5 text-sm text-muted-foreground">没有匹配的文件</div>}
+        {rows.map(({ doc: d, child }, i) => {
           const { Icon, color } = docIcon(d.format);
           const summary = d.source.kind === "derived" ? d.source.summary : undefined;
-          return (
-            <button key={d.id} type="button" data-index={i} className={row(i)} onMouseEnter={() => onHover(i)} onClick={() => onPick(d)}>
-              <Icon className={cn("size-4 shrink-0", color)} />
-              <span className="truncate">{d.name}</span>
+          const button = (
+            <button key={d.id} type="button" data-index={i} className={row(i)} onMouseEnter={() => onHover(i)} onClick={() => onPick(d)} title={summary ?? d.name}>
+              <Icon className={cn("shrink-0", color, child ? "size-3.5" : "size-4")} />
+              <span className={cn("truncate", child && "text-xs")}>{d.name}</span>
               {summary && <span className="ml-auto max-w-[45%] shrink-0 truncate pl-2 text-xs text-muted-foreground">{summary}</span>}
             </button>
           );
+          // Versions sit under their original, as in the document panel.
+          return child ? (
+            <div key={d.id} className="ml-4 border-l pl-1.5">
+              {button}
+            </div>
+          ) : (
+            button
+          );
         })}
         <div className="my-1 h-px bg-border" />
-        <button type="button" data-index={docs.length} className={row(docs.length)} onMouseEnter={() => onHover(docs.length)} onClick={onImport}>
+        <button type="button" data-index={rows.length} className={row(rows.length)} onMouseEnter={() => onHover(rows.length)} onClick={onImport}>
           <FolderOpen className="size-4 shrink-0 text-muted-foreground" />
           从电脑选择文件…
         </button>

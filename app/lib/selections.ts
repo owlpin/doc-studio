@@ -191,6 +191,11 @@ export function tokenAt(text: string, caret: number, tokens: readonly string[]):
   return undefined;
 }
 
+/** [start, end) of the token the caret is inside of (not at its edges). */
+export function tokenRangeAt(text: string, caret: number, tokens: readonly string[]): [number, number] | undefined {
+  return tokenRanges(text, tokens).find(([s, e]) => caret > s && caret < e);
+}
+
 /** [start, end) of each token occurrence in `text`. */
 function tokenRanges(text: string, tokens: readonly string[]): [number, number][] {
   const out: [number, number][] = [];

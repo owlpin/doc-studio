@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterDocs, insertMention, mentionQuery, resolveMentions, splitMentions, startMention } from "../app/lib/mentions";
+import { docToken, fileToken, FILE_TOKEN_PATTERN, groupDocs, insertMention, mentionQuery, resolveMentions, splitMentions, startMention } from "../app/lib/mentions";
 
 const docs = [
   { id: "d_a", name: "销售.xlsx", format: "excel", createdAt: "2026-01-01" },
@@ -23,18 +23,38 @@ describe("mentions", () => {
     expect(startMention("", 0)).toEqual({ text: "@", caret: 1 });
   });
 
-  it("filters by name: active first, then prefix matches, then newest", () => {
-    expect(filterDocs(docs, "销售").map((d) => d.id)).toEqual(["d_d", "d_b", "d_a"]);
-    expect(filterDocs(docs, "", "d_c")[0]!.id).toBe("d_c");
-    expect(filterDocs(docs, "XLSX").length).toBe(3);
-  });
-
   it("resolves mentions: longest name, picked id for duplicate names, names with spaces, no duplicates", () => {
     const text = "把 @销售（编辑）.xlsx 和 @销售.xlsx 合并，参考 @季度 报告.docx，再看 @销售.xlsx";
     expect(resolveMentions(text, docs).map((r) => r.docId)).toEqual(["d_b", "d_d", "d_c"]);
     expect(resolveMentions(text, docs, new Map([["销售.xlsx", "d_a"]])).map((r) => r.docId)).toEqual(["d_b", "d_a", "d_c"]);
     expect(resolveMentions("没有引用 @不存在.xlsx", docs)).toEqual([]);
     expect(resolveMentions("邮箱 a@销售.xlsx", docs)).toEqual([]);
+    const ext = { id: "d_e", name: "外部.csv", format: "excel", external: true };
+    expect(resolveMentions("对照 @外部.csv", [...docs, ext])).toEqual([{ docId: "d_e", name: "外部.csv", format: "excel", external: true }]);
+  });
+
+  it("groups picker rows by original, versions indented", () => {
+    const tree = [
+      { id: "d_1", rootId: "d_1", name: "销售.xlsx", format: "excel", createdAt: "2026-01-01" },
+      { id: "d_2", rootId: "d_1", name: "销售（清洗）.xlsx", format: "excel", createdAt: "2026-01-02" },
+      { id: "d_3", rootId: "d_3", name: "报告.docx", format: "word", createdAt: "2026-01-03" },
+      { id: "d_4", rootId: "d_1", name: "汇总.xlsx", format: "excel", createdAt: "2026-01-04" },
+    ];
+    const rows = (q: string, active?: string) => groupDocs(tree, q, active).map((r) => `${r.child ? "  " : ""}${r.doc.id}`);
+    expect(rows("")).toEqual(["d_3", "d_1", "  d_2", "  d_4"]);
+    expect(rows("", "d_4")).toEqual(["d_1", "  d_2", "  d_4", "d_3"]);
+    // A matching version brings its original along.
+    expect(rows("汇总")).toEqual(["d_1", "  d_4"]);
+    expect(rows("报告")).toEqual(["d_3"]);
+  });
+
+  it("recognises file tokens by their absolute path", () => {
+    const text = `对照 ${fileToken("/Users/me/销售 2026.xlsx")} 和 ${fileToken("C:\\data\\a.csv")}，看 [汇总!A1:B2]`;
+    expect([...text.matchAll(FILE_TOKEN_PATTERN)].map((m) => m[0])).toEqual(["[/Users/me/销售 2026.xlsx]", "[C:\\data\\a.csv]"]);
+    // Workspace documents by name; selection tokens are not file tokens.
+    expect([..."看 [季度 报告.docx] 与 [考勤.xlsx 汇总!A7:B10]".matchAll(FILE_TOKEN_PATTERN)].map((m) => m[0])).toEqual(["[季度 报告.docx]"]);
+    expect(docToken({ name: "a.csv", external: true, source: { kind: "import", originalPath: "/x/a.csv" } })).toBe("[/x/a.csv]");
+    expect(docToken({ name: "a.csv", source: { kind: "import", originalPath: "/x/a.csv" } })).toBe("[a.csv]");
   });
 
   it("splits text for rendering", () => {

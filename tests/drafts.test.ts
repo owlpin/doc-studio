@@ -286,6 +286,21 @@ describe("draft service + writer", () => {
     expect(ws.getCell("A4").value).toBeInstanceOf(Date);
   });
 
+  it("files referenced from the computer are read-only and kept out of doc_list", async () => {
+    const src = path.join(dir, "外部.xlsx");
+    await makeSalesXlsx(src);
+    const meta = await new DocumentStore().importFile(src, { external: true });
+    expect(meta.external).toBe(true);
+    const service = drafts();
+    const sheet = (await service.preview(meta.id)).sheet;
+    await expect(
+      service.addEntry(meta.id, { author: "agent", label: "x", ops: [{ kind: "setCells", sheet, cells: [{ r: 1, c: 1, v: 5 }] }] }),
+    ).rejects.toThrow(/只能读取/);
+    const docList = (await import("../agent/tools/doc_list")).default as any;
+    const listed = (await run(docList, {})).docs.map((d: { docId: string }) => d.docId);
+    expect(listed).not.toContain(meta.id);
+  });
+
   it("csv drafts save as csv", async () => {
     const src = path.join(dir, "t.csv");
     (await import("node:fs")).writeFileSync(src, "名称,数量\nA,1\nB,2\n");

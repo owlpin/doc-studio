@@ -6,6 +6,7 @@ const bridge: DocStudioBridge = {
   platform: process.platform,
   listDocs: () => ipcRenderer.invoke("docs:list"),
   importDialog: () => ipcRenderer.invoke("docs:importDialog"),
+  referenceDialog: () => ipcRenderer.invoke("docs:referenceDialog"),
   importFiles: (files) => ipcRenderer.invoke("docs:importPaths", files.map((f) => webUtils.getPathForFile(f))),
   preview: (docId, sheet) => ipcRenderer.invoke("docs:preview", docId, sheet),
   rows: (docId, sheet, from, to) => ipcRenderer.invoke("docs:rows", docId, sheet, from, to),

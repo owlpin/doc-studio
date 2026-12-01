@@ -56,6 +56,18 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     if (res.canceled) return [];
     return Promise.all(res.filePaths.map((p) => store.importFile(p)));
   });
+  // Files referenced in a chat message: copied in (the agent's tools read workspace documents) but
+  // marked `external`, so they stay out of the document list.
+  handle("docs:referenceDialog", async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const res = await dialog.showOpenDialog(win, {
+      title: "引用文件",
+      properties: ["openFile", "multiSelections"],
+      filters: IMPORT_FILTERS,
+    });
+    if (res.canceled) return [];
+    return Promise.all(res.filePaths.map((p) => store.importFile(p, { external: true })));
+  });
 
   // Paths dropped on the window. The renderer could send any path: only regular files of an importable type.
   handle("docs:importPaths", async (_e, paths: unknown) => {

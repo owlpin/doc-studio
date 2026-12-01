@@ -27,6 +27,11 @@ export type DocMeta = {
   backupOf?: string;
   /** When the file was last saved over in place. */
   savedAt?: string;
+  /**
+   * A file picked from the computer for one chat message (`@` → 从电脑选择文件…): read-only
+   * reference material, kept out of the workspace lists.
+   */
+  external?: boolean;
 };
 
 /** Backups kept per document; older ones are removed on the next save. */
@@ -83,7 +88,7 @@ export class DocumentStore {
     }
   }
 
-  async importFile(sourcePath: string): Promise<DocMeta> {
+  async importFile(sourcePath: string, opts: { external?: boolean } = {}): Promise<DocMeta> {
     const legacyDoc = path.extname(sourcePath).toLowerCase() === ".doc";
     const { format, ext } = legacyDoc ? { format: "word" as const, ext: "docx" } : formatForPath(sourcePath);
     const id = newId();
@@ -109,6 +114,7 @@ export class DocumentStore {
       createdAt: new Date().toISOString(),
       rootId: id,
       source: { kind: "import", originalPath: sourcePath, ...(convertedFrom ? { convertedFrom } : {}) },
+      ...(opts.external ? { external: true } : {}),
     };
     await writeJsonAtomic(path.join(dir, "meta.json"), meta);
     return meta;

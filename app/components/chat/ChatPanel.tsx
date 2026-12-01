@@ -15,8 +15,8 @@ import { isMac, MOD, modOnly } from "@/lib/keys";
 import { InputHistory, type Snap } from "@/lib/input-history";
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
-import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenSegments, tokenStep } from "@/lib/selections";
-import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
+import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep } from "@/lib/selections";
+import { DOC_DRAG_TYPE, docToken, type FileRef, groupDocs, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
 import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
 import { pendingIndicator } from "@/lib/turn-activity";
@@ -84,6 +84,9 @@ type Props = {
   onClearSelection: () => void;
   /** Selections added to the conversation, from any document; their tokens are in the input (sent as `selections`). */
   pinned: PinnedSelection[];
+  /** Files from the computer referenced in the input by their `[路径]` tokens (not in the workspace list). */
+  fileRefs: FileRef<DocMeta>[];
+  onFileRefs: (next: FileRef<DocMeta>[]) => void;
   /** A message went out with the added selections. */
   onSent: () => void;
   /** The panel is going away with text in the input: hand the draft to the next panel. */
@@ -125,6 +128,8 @@ export function ChatPanel({
   selection,
   onClearSelection,
   pinned,
+  fileRefs,
+  onFileRefs,
   onSent,
   onCarryDraft,
   onRevealSelection,
@@ -238,12 +243,12 @@ export function ChatPanel({
       }),
     [],
   );
-  // `@` references: which document each inserted name meant, and the picker while typing one.
-  const picked = useRef(new Map<string, string>());
-  const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
+  // The `@` picker while typing a reference.
+  /** `replace`: the picker was opened by clicking a file token, and the pick takes that token's place. */
+  const [mention, setMention] = useState<{ start: number; query: string; index: number; replace?: [number, number] } | null>(null);
   const activeId = activeDoc?.id ?? null;
   const mentionDocs = useMemo(
-    () => (mention ? filterDocs(docs, mention.query, activeId).slice(0, 50) : []),
+    () => (mention ? groupDocs(docs, mention.query, activeId).slice(0, 80) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mention?.query, docs, activeId],
   );
@@ -304,44 +309,66 @@ export function ChatPanel({
   /** Open, update or close the picker for the text and caret. */
   function syncMention(text: string, caret: number) {
     const q = mentionQuery(text, caret);
-    setMention((m) => (q ? { ...q, index: m && m.start === q.start && m.query === q.query ? m.index : 0 } : null));
+    setMention((m) => {
+      // Opened from a token: stays until the text changes or the caret leaves the token.
+      if (m?.replace && !q && text === input && caret >= m.replace[0] && caret <= m.replace[1]) return m;
+      return q ? { ...q, index: m && m.start === q.start && m.query === q.query ? m.index : 0 } : null;
+    });
+  }
+
+  /**
+   * Put `[文件名]` / `[路径]` tokens for `picks` in the place of [from, to) (the `@query` typed, or
+   * nothing), and remember which document each token means.
+   */
+  function insertFileTokens(picks: DocMeta[], from: number, to: number) {
+    const refs = picks.map((doc) => ({ token: docToken(doc), doc }));
+    let text = input.slice(0, from) + input.slice(to);
+    let at = from;
+    for (const r of refs) ({ text, caret: at } = insertToken(text, at, r.token));
+    onFileRefs([...fileRefs.filter((p) => !refs.some((r) => r.token === p.token)), ...refs]);
+    changeInput(text, at, "edit", { text: input, caret: to });
+    setMention(null);
+    setCaret(at);
+    return at;
   }
 
   /** Replace the `@query` starting at `start` (up to the caret) with a reference to `doc`. */
-  function pickMention(doc: DocMeta, start = mention?.start) {
-    if (start === undefined) return;
+  function pickMention(doc: DocMeta) {
+    const range = pickRange();
+    if (range) insertFileTokens([doc], ...range);
+  }
+
+  /** What a pick replaces: the clicked token, or the `@query` up to the caret. */
+  function pickRange(): [number, number] | undefined {
+    if (!mention) return undefined;
+    if (mention.replace) return mention.replace;
     const caret = inputRef.current?.selectionStart ?? input.length;
-    const next = insertMention(input, start, Math.max(caret, start + 1), doc.name);
-    picked.current.set(doc.name, doc.id);
-    changeInput(next.text, next.caret);
-    setMention(null);
-    setCaret(next.caret);
+    return [mention.start, Math.max(caret, mention.start + 1)];
   }
 
   /** Insert a reference at the caret (the "@" button / a document dropped on the input). */
   function mentionAtCaret(doc?: DocMeta) {
     const caret = inputRef.current?.selectionStart ?? input.length;
-    const at = startMention(input, caret);
-    if (!doc) {
-      changeInput(at.text, at.caret);
-      setMention({ start: at.caret - 1, query: "", index: 0 });
-      setCaret(at.caret);
+    if (doc) {
+      insertFileTokens([doc], caret, caret);
       return;
     }
-    const next = insertMention(at.text, at.caret - 1, at.caret, doc.name);
-    picked.current.set(doc.name, doc.id);
-    changeInput(next.text, next.caret);
-    setMention(null);
-    setCaret(next.caret);
+    const at = startMention(input, caret);
+    changeInput(at.text, at.caret);
+    setMention({ start: at.caret - 1, query: "", index: 0 });
+    setCaret(at.caret);
   }
 
   async function importAndMention() {
-    const start = mention?.start;
+    const range = pickRange();
     setMention(null);
-    const imported = (await bridge?.importDialog()) ?? [];
-    const doc = imported.at(-1);
-    if (doc && start !== undefined) pickMention(doc, start);
-    else setCaret(inputRef.current?.selectionStart ?? input.length);
+    const picks = (await bridge?.referenceDialog()) ?? [];
+    let at = inputRef.current?.selectionStart ?? input.length;
+    // All of them, as `[路径]` tokens in the place of the `@` typed (or of the token clicked).
+    if (picks.length && range) at = insertFileTokens(picks, ...range);
+    else setCaret(at);
+    // The caret set while the file dialog still had focus doesn't stick: again once the window is back.
+    window.addEventListener("focus", () => setCaret(at), { once: true });
   }
 
   const scrollerRef = useRef<HTMLDivElement>(null);
@@ -495,10 +522,15 @@ export function ChatPanel({
     const t = text.trim();
     if (!t || resuming || stuck) return;
     if (agent.messages.length === 0) titleRef.current = t;
-    refsRef.current = resolveMentions(t, docs, picked.current);
+    // `[文件名]` / `[路径]` tokens in the order they appear, then any `@文件名` typed by hand.
+    const tokenRefs: MentionRef[] = fileRefs
+      .map((r) => ({ r, at: t.indexOf(r.token) }))
+      .filter((x) => x.at >= 0)
+      .sort((a, b) => a.at - b.at)
+      .map(({ r }) => ({ docId: r.doc.id, name: r.doc.name, format: r.doc.format, token: r.token, ...(r.doc.external ? { external: true as const } : {}) }));
+    refsRef.current = [...tokenRefs, ...resolveMentions(t, docs).filter((m) => !tokenRefs.some((r) => r.docId === m.docId))];
     selectionsRef.current = sentSelections(pinned, t, selection);
-    if (pinned.length) onSent();
-    picked.current = new Map();
+    if (pinned.length || fileRefs.length) onSent();
     setMention(null);
     setInput("");
     history.current.reset();
@@ -528,7 +560,7 @@ export function ChatPanel({
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
-        const doc = mentionDocs[mention.index];
+        const doc = mentionDocs[mention.index]?.doc;
         return doc ? pickMention(doc) : void importAndMention();
       }
       if (event.key === "Escape") {
@@ -585,7 +617,7 @@ export function ChatPanel({
 
   const chosen = sentSelections(pinned, input, selection);
   /** Tokens of added selections present in the input (highlighted there). */
-  const inputTokens = pinned.map((p) => p.token).filter((t) => input.includes(t));
+  const inputTokens = [...pinned.map((p) => p.token), ...fileRefs.map((r) => r.token)].filter((t) => input.includes(t));
   const quickActions = chosen.length && chosen.every((s) => s.format === "word") ? WORD_QUICK_ACTIONS : QUICK_ACTIONS;
   const livePinned = selection !== null && pinned.some((s) => s.key === selection.key && input.includes(s.token));
 
@@ -770,7 +802,7 @@ export function ChatPanel({
         <div className="relative flex items-end gap-1 rounded-xl border bg-card p-2 shadow-xs focus-within:ring-[3px] focus-within:ring-ring/30">
           {mention && (
             <MentionPicker
-              docs={mentionDocs}
+              rows={mentionDocs}
               index={mention.index}
               onHover={(index) => setMention({ ...mention, index })}
               onPick={(d) => pickMention(d)}
@@ -801,7 +833,8 @@ export function ChatPanel({
                 ref={backdropRef}
                 aria-hidden
                 title="点击引用可跳到对应位置"
-                className="pointer-events-none absolute inset-0 overflow-hidden px-3 py-2 text-base break-words whitespace-pre-wrap text-transparent md:text-sm"
+                // Same scrollbar gutter as the textarea, so its lines wrap at the same width once that scrolls.
+                className="pointer-events-none absolute inset-0 overflow-hidden px-3 py-2 text-base break-words whitespace-pre-wrap text-transparent [scrollbar-gutter:stable] md:text-sm"
               >
                 {tokenSegments(input, inputTokens).map((seg, k) =>
                   seg.token ? (
@@ -809,8 +842,9 @@ export function ChatPanel({
                       key={k}
                       className={cn(
                         "rounded-sm text-transparent [box-decoration-break:clone] shadow-[0_0_0_1px]",
-                        // In the document open now: blue; from other files: grey.
-                        pinned.some((p) => p.token === seg.text && p.docId === activeDoc?.id)
+                        // The document open now (or a selection in it): blue; other files: grey.
+                        pinned.some((p) => p.token === seg.text && p.docId === activeDoc?.id) ||
+                          fileRefs.some((r) => r.token === seg.text && r.doc.id === activeDoc?.id)
                           ? "bg-sky-500/20 shadow-sky-500/50"
                           : "bg-muted-foreground/15 shadow-muted-foreground/30",
                       )}
@@ -866,6 +900,15 @@ export function ChatPanel({
                 const el = e.currentTarget;
                 if (el.selectionStart !== el.selectionEnd) return;
                 const token = tokenAt(el.value, el.selectionStart, inputTokens);
+                const file = token && fileRefs.find((r) => r.token === token);
+                const range = file && tokenRangeAt(el.value, el.selectionStart, inputTokens);
+                if (file && range) {
+                  // A file token: the picker, to put another file in its place (the caret stays where clicked).
+                  const rows = groupDocs(docs, "", activeId);
+                  const index = Math.max(0, rows.slice(0, 80).findIndex((r) => r.doc.id === file.doc.id));
+                  setMention({ start: range[0], query: "", index, replace: range });
+                  return;
+                }
                 const sel = token && pinned.find((p) => p.token === token);
                 if (!sel) return;
                 // The caret never rests inside a token: put it after the one clicked.
@@ -880,7 +923,7 @@ export function ChatPanel({
               placeholder="输入消息，Enter 发送，Shift+Enter 换行"
               disabled={resuming}
               rows={1}
-              className="relative max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+              className="relative max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none [scrollbar-gutter:stable] focus-visible:ring-0 dark:bg-transparent"
             />
           </div>
           {turnOpen ? (

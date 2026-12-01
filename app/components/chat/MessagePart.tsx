@@ -3,8 +3,9 @@ import { ChevronRight, Loader2 } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
 import { Markdown } from "@/components/Markdown";
 import { useDocActions } from "@/hooks/useDocActions";
-import { splitMentions } from "@/lib/mentions";
+import { FILE_TOKEN_PATTERN, splitMentions } from "@/lib/mentions";
 import { TOKEN_PATTERN } from "@/lib/selections";
+import { cn } from "@/lib/utils";
 import { docIcon } from "../docs/docIcon";
 import { ToolCard, type ToolPart } from "./ToolCard";
 
@@ -67,26 +68,54 @@ function UserText({ text }: { text: string }) {
   );
 }
 
-/** Plain text with selection tokens (`[汇总!A7:B10]`) set off as chips. */
+/** Selection tokens, or files (`[销售.xlsx]`, `[/Users/…/a.xlsx]`). */
+const ANY_TOKEN = new RegExp(`${TOKEN_PATTERN.source}|${FILE_TOKEN_PATTERN.source}`, "gu");
+const IS_FILE_TOKEN = new RegExp(`^${FILE_TOKEN_PATTERN.source}$`, "u");
+const CHIP = "mx-0.5 rounded bg-primary-foreground/15 px-1 align-baseline font-mono text-[0.92em]";
+
+/** Plain text with selection tokens (`[汇总!A7:B10]`) and referenced files set off as chips. */
 function WithTokens({ text }: { text: string }) {
-  const { revealToken } = useDocActions();
+  const { revealToken, docs, openDoc } = useDocActions();
   if (!text.includes("[")) return <span>{text}</span>;
   const out: ReactNode[] = [];
   let last = 0;
-  for (const m of text.matchAll(TOKEN_PATTERN)) {
+  for (const m of text.matchAll(ANY_TOKEN)) {
     if (m.index > last) out.push(text.slice(last, m.index));
+    last = m.index + m[0].length;
+    if (IS_FILE_TOKEN.test(m[0])) {
+      const name = m[0].slice(1, -1);
+      // A workspace document (the newest of that name) opens; a file from the computer only shows.
+      const doc = docs.filter((d) => d.name === name).at(-1);
+      out.push(
+        doc ? (
+          <button
+            key={m.index}
+            type="button"
+            title={`在预览中打开「${name}」`}
+            onClick={() => openDoc(doc.id)}
+            className={cn(CHIP, "underline-offset-2 hover:underline")}
+          >
+            {name}
+          </button>
+        ) : (
+          <span key={m.index} className={CHIP} title="从电脑引用的文件">
+            {name}
+          </span>
+        ),
+      );
+      continue;
+    }
     out.push(
       <button
         key={m.index}
         type="button"
         title="跳到这个选区"
         onClick={() => revealToken(m[0])}
-        className="mx-0.5 rounded bg-primary-foreground/15 px-1 align-baseline font-mono text-[0.92em] underline-offset-2 hover:underline"
+        className={cn(CHIP, "underline-offset-2 hover:underline")}
       >
         {m[0].slice(1, -1)}
       </button>,
     );
-    last = m.index + m[0].length;
   }
   if (last < text.length) out.push(text.slice(last));
   return <span>{out}</span>;

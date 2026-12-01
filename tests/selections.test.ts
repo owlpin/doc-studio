@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { insertToken, pinSelection, retoken, sentSelections, shortDocName, tokenAt, tokenDelete, tokenSegments, tokenStep, TOKEN_PATTERN, toContextSelection } from "../app/lib/selections";
+import { insertToken, pinSelection, retoken, sentSelections, shortDocName, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep, TOKEN_PATTERN, toContextSelection } from "../app/lib/selections";
 
 const doc = { id: "d_a", name: "销售.xlsx" };
 
@@ -101,6 +101,8 @@ describe("selections added to the conversation", () => {
     expect(tokenAt(text, 4, toks)).toBe("[S!A1]");
     expect(tokenAt(text, 2, toks)).toBeUndefined(); // at its edge: placing the caret, not clicking it
     expect(tokenAt(text, 15, toks)).toBe("[T!B2]");
+    expect(tokenRangeAt(text, 4, toks)).toEqual([2, 8]);
+    expect(tokenRangeAt(text, 2, toks)).toBeUndefined();
     expect(tokenAt(text, 10, toks)).toBeUndefined();
   });
 

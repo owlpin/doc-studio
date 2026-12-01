@@ -144,6 +144,8 @@ export type DocStudioBridge = {
   platform: string;
   listDocs(): Promise<DocMeta[]>;
   importDialog(): Promise<DocMeta[]>;
+  /** Pick files from the computer to reference in a chat message, without adding them to the workspace. */
+  referenceDialog(): Promise<DocMeta[]>;
   importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[] }>;
   preview(docId: string, sheet?: string): Promise<DocPreview>;
   /** Rows [from, to) of the sheet's current draft content (lazy loading). */

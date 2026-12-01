@@ -14,6 +14,7 @@ import { DocActionsContext, type DocActions } from "@/hooks/useDocActions";
 import { useDocs } from "@/hooks/useDocs";
 import { isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
+import type { FileRef } from "@/lib/mentions";
 import { modOnly, openLayer } from "@/lib/keys";
 import { type ContextSelection, type PinnedSelection, pinSelection, toContextSelection } from "@/lib/selections";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
@@ -39,8 +40,9 @@ function writeLastDoc(id: string | null) {
 
 export function App() {
   const { docs: allDocs, drafts, refresh: refreshDocs } = useDocs();
-  // Backups kept by "保存" only show up in the preview's version comparison.
-  const docs = useMemo(() => allDocs.filter((d) => !d.backupOf), [allDocs]);
+  // Backups kept by "保存" only show up in the preview's version comparison; files referenced from
+  // the computer for a chat message (`external`) aren't part of the workspace.
+  const docs = useMemo(() => allDocs.filter((d) => !d.backupOf && !d.external), [allDocs]);
   // `#doc=<id>` deep link (also used by the smoke test) selects a document on launch; otherwise
   // the document open when the app was last closed.
   const [restoredId] = useState(() => (/doc=d_/.test(location.hash) ? null : readLastDoc()));
@@ -97,7 +99,12 @@ export function App() {
     chatRef.current?.insertToken(next.token);
     return true;
   }, [chatSelection, activeId]);
-  const clearPinned = useCallback(() => setPinned([]), []);
+  /** Files from the computer referenced in the input (`[路径]`); here so a draft carried to another group keeps them. */
+  const [fileRefs, setFileRefs] = useState<FileRef<DocMeta>[]>([]);
+  const clearPinned = useCallback(() => {
+    setPinned([]);
+    setFileRefs([]);
+  }, []);
   /** The chat input rewrote its tokens for the document open now (file names on or off). */
   const retokened = useCallback((next: PinnedSelection[]) => {
     for (const p of next) tokens.current.set(p.token, p);
@@ -475,6 +482,8 @@ export function App() {
                   selection={chatSelection}
                   onClearSelection={() => setSelection(null)}
                   pinned={pinned}
+                  fileRefs={fileRefs}
+                  onFileRefs={setFileRefs}
                   onSent={clearPinned}
                   onCarryDraft={carryDraft}
                   onRevealSelection={revealSelection}

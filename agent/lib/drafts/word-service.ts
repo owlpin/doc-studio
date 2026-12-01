@@ -78,6 +78,7 @@ export class WordDraftService {
   async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[]}): Promise<WordEntryResult> {
     return this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
+      if (m.meta.external) throw new Error(`「${m.meta.name}」是从电脑临时引用的文件，只能读取，不能修改。需要修改时请让用户先把它导入工作区。`);
       const before = m.current;
       const after = [...before];
       const logs = applyWordOps(after, input.ops);
