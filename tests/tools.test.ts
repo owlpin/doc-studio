@@ -39,7 +39,7 @@ beforeAll(async () => {
 
 describe("tools", () => {
   it("doc_list", async () => {
-    const { out } = await run(docList, {});
+    const { out } = await run(docList, { docId });
     expect(out.docs).toHaveLength(1);
     expect(out.docs[0].name).toBe("销售明细.xlsx");
   });

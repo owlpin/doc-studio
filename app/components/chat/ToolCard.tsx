@@ -227,7 +227,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
     case "word_create":
       return <DocResult docId={out.newDocId} name={out.name} extra={`约 ${out.words} 字`} />;
     case "doc_list":
-      return <p className="text-muted-foreground">工作区共 {(out.docs as unknown[]).length} 个文档</p>;
+      return <p className="text-muted-foreground">共 {(out.docs as unknown[]).length} 个版本</p>;
     case "web_search": {
       const sources = searchSources(out);
       if (!sources.length) return null;

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { readFile } from "node:fs/promises";
+import { copyFile, readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { makeSalesXlsx, tmpDir } from "./helpers";
 
@@ -297,8 +297,21 @@ describe("draft service + writer", () => {
       service.addEntry(meta.id, { author: "agent", label: "x", ops: [{ kind: "setCells", sheet, cells: [{ r: 1, c: 1, v: 5 }] }] }),
     ).rejects.toThrow(/只能读取/);
     const docList = (await import("../agent/tools/doc_list")).default as any;
-    const listed = (await run(docList, {})).docs.map((d: { docId: string }) => d.docId);
-    expect(listed).not.toContain(meta.id);
+    expect((await run(docList, { docId: meta.id })).docs).toEqual([]);
+  });
+
+  it("doc_list lists only the given document's versions, never other workspace files", async () => {
+    const store = new DocumentStore();
+    const src = path.join(dir, "甲.xlsx");
+    await makeSalesXlsx(src);
+    const a = await store.importFile(src);
+    const other = await store.importFile(src);
+    const version = await store.create({ name: "甲（合并）.xlsx", ext: "xlsx", parentIds: [a.id, other.id], tool: "t", summary: "s", write: (f) => copyFile(src, f) });
+    const docList = (await import("../agent/tools/doc_list")).default as any;
+    const listed = (await run(docList, { docId: a.id })).docs;
+    expect(listed.map((d: { docId: string }) => d.docId)).toEqual([a.id, version.id]);
+    // The other parent of the merge isn't revealed either.
+    expect(listed[1].parentIds).toEqual([a.id]);
   });
 
   it("csv drafts save as csv", async () => {

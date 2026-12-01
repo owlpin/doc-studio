@@ -4,7 +4,7 @@ description: 回答关于表格数据的问题、做统计分析或对比时使�
 
 # 表格分析流程
 
-1. **定位文档**：优先使用用户消息附带的当前文档（clientContext.activeDoc）；不明确时调用 `doc_list`，仍有歧义就问用户。
+1. **定位文档**：优先使用用户消息附带的当前文档（clientContext.activeDoc）；引用了其他文件时用 `refs` / `selections` 里的 docId；用户提到的文件不在这些里时，请用户在输入框中引用它，不要猜。
 2. **了解结构**：调用 `excel_inspect`。确认表头行是否识别正确（标题行、多级表头时可在后续调用中传 `headerRow`），留意类型为 `mixed` 的列和空值比例。
 3. **计算**：所有数字都用 `excel_query` 算出来——筛选用 `filters`，分组汇总用 `groupBy` + `aggregates`，排名用 `sort` + `limit`。不要心算或从样例推断总体。
 4. **核对**：结果异常（如合计为 0、分组过多）时，用 `excel_read_range` 查看原始单元格确认是否为文本数字、合并单元格或隐藏行导致。

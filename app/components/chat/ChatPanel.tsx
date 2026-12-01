@@ -146,8 +146,10 @@ export function ChatPanel({
   ref,
 }: Props) {
   // The agent learns which document the user is looking at through clientContext on every turn.
-  const ctxRef = useRef({ activeDoc, docs, selection, activeBlank, groupDoc });
-  ctxRef.current = { activeDoc, docs, selection, activeBlank, groupDoc };
+  // Only what the user chose reaches the agent: the open document, this conversation's document, the
+  // selections and the files referenced in the message. Never the rest of the workspace.
+  const ctxRef = useRef({ activeDoc, selection, activeBlank, groupDoc });
+  ctxRef.current = { activeDoc, selection, activeBlank, groupDoc };
   /** The selections the message being sent carries (taken when it is submitted). */
   const selectionsRef = useRef<ReturnType<typeof sentSelections>>([]);
   /** Documents the message being sent refers to with `@文件名`. */
@@ -177,7 +179,7 @@ export function ChatPanel({
       }
     },
     prepareSend: (input) => {
-      const { activeDoc: a, docs: all, selection: sel, activeBlank: blank, groupDoc: g } = ctxRef.current;
+      const { activeDoc: a, selection: sel, activeBlank: blank, groupDoc: g } = ctxRef.current;
       return {
         ...input,
         clientContext: {
@@ -196,7 +198,6 @@ export function ChatPanel({
                 })),
               }
             : {}),
-          docs: all.slice(-20).map((d) => ({ docId: d.id, name: d.name, format: d.format })),
         },
       };
     },
