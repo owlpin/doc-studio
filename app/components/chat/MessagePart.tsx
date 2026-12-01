@@ -36,6 +36,9 @@ export function MessagePart({ part, role }: { part: EveMessagePart; role: string
       );
     case "tool":
       if (part.kind === "control") return null;
+      // Looking up a deferred tool (excel_pivot, report_generate, …) is plumbing, not something the user did;
+      // the tool it finds gets its own card.
+      if ((part as { name?: string }).name === "eve__search") return null;
       return <ToolCard part={part as unknown as ToolPart} />;
     default:
       return null;
