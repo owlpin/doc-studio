@@ -22,7 +22,7 @@ import { SubscriptionCard } from "./SubscriptionCard";
 import { CREDITS_SHOP_URL, OWLPIN_BILLING_URL } from "../../../electron/links";
 
 /**
- * Every model source, in the order we recommend them: 云鸮小助 (no key needed), then official APIs with the
+ * Every model source, in the order we recommend them: Owlpin Gateway (no key needed), then official APIs with the
  * user's own key, then the third-party subscriptions (unofficial clients, account risk), folded away unless used.
  * The banner on top and the checked card say which one is in effect.
  */
@@ -43,7 +43,7 @@ export function ModelPage(props: { view: SettingsView; balance: OwlpinBalanceSta
 function sourceKind(view: SettingsView): string | null {
   const a = view.active;
   if (!a) return null;
-  if (a === "owlpin") return "云鸮小助";
+  if (a === "owlpin") return "Owlpin Gateway";
   if (a.startsWith("api:")) return "官方 API";
   if (view.subscriptions.some((s) => s.id === a)) return "第三方订阅";
   return null;
@@ -185,7 +185,7 @@ function OwlpinCard({
   const use = () =>
     run("use", async () => {
       onChanged(await bridge!.setActive("owlpin", ""));
-      return { ok: true, message: "已切换到云鸮小助，下一条消息起生效" };
+      return { ok: true, message: "已切换到 Owlpin Gateway，下一条消息起生效" };
     });
 
   return (
@@ -197,7 +197,7 @@ function OwlpinCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
             <ActiveMark active={current} onSelect={signedOut ? undefined : () => void use()} disabled={busy !== null} />
-            <span className="font-medium">云鸮小助</span>
+            <span className="font-medium">Owlpin Gateway</span>
             <Badge variant="secondary" className="h-5 bg-primary/10 px-1.5 text-[10px] font-normal text-primary">
               推荐
             </Badge>

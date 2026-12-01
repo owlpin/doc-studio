@@ -23,7 +23,7 @@ function sse(chunks: unknown[]) {
 describe("subscription store", () => {
   it("starts empty, writes 0600, and requires a sign-in", async () => {
     expect(readSubscriptions()).toEqual({ model: {}, auth: {} });
-    await expect(resolveActive()).rejects.toThrow(/登录云鸮小助账号/);
+    await expect(resolveActive()).rejects.toThrow(/登录 Owlpin Gateway 账号/);
     writeSubscriptions({ model: {}, auth: {} });
     expect(statSync(process.env.DOC_STUDIO_SUBSCRIPTIONS!).mode & 0o777).toBe(0o600);
   });

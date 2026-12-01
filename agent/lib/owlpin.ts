@@ -39,7 +39,7 @@ export const OWLPIN_OAUTH_CLIENT_ID = "doc-studio";
 /** `model` scope calls the model, `account` reads the credit balance. */
 export const OWLPIN_SCOPE = "model account";
 
-export const OWLPIN_LABEL = "云鸮小助账号";
+export const OWLPIN_LABEL = "Owlpin Gateway 账号";
 
 /**
  * The Owlpin account's model. `auto` lets the gateway choose; its default models have at least this context

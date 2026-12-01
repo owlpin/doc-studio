@@ -683,7 +683,7 @@ export function ChatPanel({
           {agent.messages.length === 0 && needsModel && (
             <div className="mx-auto mt-6 flex w-full max-w-xl items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-4 py-3 text-sm">
               <div className="min-w-0 flex-1">
-                <div className="font-medium">登录云鸮小助账号，开始使用</div>
+                <div className="font-medium">登录 Owlpin Gateway 账号，开始使用</div>
                 <div className="text-xs text-muted-foreground">在浏览器中登录，新用户可直接注册。也可以登录 WorkBuddy / 千问办公订阅，或添加 DeepSeek 等官方 API Key。</div>
               </div>
               <Button size="sm" className="shrink-0" onClick={onOpenSettings}>
@@ -1081,7 +1081,7 @@ const GATEWAY_MESSAGES: [RegExp, string][] = [
   [/No upstream is available|No default model is configured|Service temporarily unavailable/i, "模型服务暂时不可用，请稍后再试。"],
   [/The upstream model service failed/i, "模型服务出错了，请重试。"],
   [/exceeds the model's context window/i, "这次的内容太长，超出了模型能处理的长度。可以新开对话，或只选中需要的部分再试。"],
-  [/Invalid or expired access token|Missing bearer token/i, "云鸮小助账号登录已失效，请在「设置」中重新登录。"],
+  [/Invalid or expired access token|Missing bearer token/i, "Owlpin Gateway 账号登录已失效，请在「设置」中重新登录。"],
 ];
 
 /**

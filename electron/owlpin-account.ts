@@ -31,7 +31,7 @@ export function errorMessage(status: number, data: Json): string {
   const message =
     typeof data.error_description === "string" ? data.error_description : typeof (err as Json | undefined)?.message === "string" ? ((err as Json).message as string) : "";
   if (status === 429) return "操作太频繁，请稍后再试";
-  if (status === 401 || code === "invalid_grant" || code === "invalid_token") return "云鸮小助账号登录已失效，请重新登录";
+  if (status === 401 || code === "invalid_grant" || code === "invalid_token") return "Owlpin Gateway 账号登录已失效，请重新登录";
   if (code === "insufficient_quota") return "积分不足，请充值后再试";
   return message || `请求失败（HTTP ${status}）`;
 }
@@ -41,7 +41,7 @@ async function request(path: string, init: RequestInit): Promise<Json> {
   try {
     res = await fetch(`${owlpinApiBase()}${path}`, { ...init, signal: AbortSignal.timeout(30_000) });
   } catch (e) {
-    throw new Error(`无法连接云鸮小助服务器：${(e as Error).message}`);
+    throw new Error(`无法连接 Owlpin Gateway 服务器：${(e as Error).message}`);
   }
   const data = (await res.json().catch(() => ({}))) as Json;
   if (!res.ok) throw new OwlpinError(res.status, errorMessage(res.status, data));
@@ -339,10 +339,10 @@ async function runRefresh({ force = false, now = Date.now() }: { force?: boolean
 
 /** A usable access token, refreshing first when it is about to lapse. */
 async function currentAccess(): Promise<string> {
-  if (!currentAuth()) throw new Error("请先登录云鸮小助账号");
-  if ((await refreshIfNeeded()) === "signed-out") throw new Error("云鸮小助账号登录已失效，请重新登录");
+  if (!currentAuth()) throw new Error("请先登录 Owlpin Gateway 账号");
+  if ((await refreshIfNeeded()) === "signed-out") throw new Error("Owlpin Gateway 账号登录已失效，请重新登录");
   const cur = currentAuth();
-  if (!cur) throw new Error("请先登录云鸮小助账号");
+  if (!cur) throw new Error("请先登录 Owlpin Gateway 账号");
   return cur.auth.access;
 }
 
@@ -357,7 +357,7 @@ export async function balance(): Promise<OwlpinAccount> {
     account = await fetchAccount(access);
   } catch (e) {
     if (!(e instanceof OwlpinError && e.status === 401)) throw e;
-    if ((await refreshIfNeeded({ force: true })) !== "renewed") throw new Error("云鸮小助账号登录已失效，请重新登录");
+    if ((await refreshIfNeeded({ force: true })) !== "renewed") throw new Error("Owlpin Gateway 账号登录已失效，请重新登录");
     access = await currentAccess();
     account = await fetchAccount(access);
   }

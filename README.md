@@ -8,7 +8,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/owlpin/doc-studio/releases) 下载 macOS 版：Apple 芯片用 `Doc Studio-<版本>-mac-arm64.dmg`，Intel 芯片用 `Doc Studio-<版本>-mac-x64.dmg`。安装包不带任何 API Key，也不需要自己填写。首次打开后按 `⌘,` 打开设置，点「在浏览器中登录」登录或注册云鸮小助账号，按积分计费（在 [Owlpin 控制台](https://gateway.owlpin.cn/billing) 用兑换码充值）；也可以登录 WorkBuddy / 千问办公订阅。
+到 [Releases](https://github.com/owlpin/doc-studio/releases) 下载 macOS 版：Apple 芯片用 `Doc Studio-<版本>-mac-arm64.dmg`，Intel 芯片用 `Doc Studio-<版本>-mac-x64.dmg`。安装包不带任何 API Key，也不需要自己填写。首次打开后按 `⌘,` 打开设置，点「在浏览器中登录」登录或注册 Owlpin Gateway 账号，按积分计费（在 [Owlpin 控制台](https://gateway.owlpin.cn/billing) 用兑换码充值）；也可以登录 WorkBuddy / 千问办公订阅。
 
 安装包没有经过 Apple 公证，第一次打开时系统会提示"无法验证开发者"。可以在 Finder 里右键 → 打开，或者执行：
 
@@ -16,7 +16,7 @@
 xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
 ```
 
-Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 打开设置，登录云鸮小助账号即可使用。
+Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 打开设置，登录 Owlpin Gateway 账号即可使用。
 
 ## 架构
 
@@ -45,7 +45,7 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
 - **文件不进模型上下文**：用户导入的文件复制到工作区，按 `docId` 引用；界面通过 `clientContext` 告诉 agent 当前打开的文档。
 - **原件只读**：所有修改生成新版本文档（`source.parentIds` 记录血缘），界面以树形展示。删除行较多（≥100 行或 ≥30%）的变换需要用户在界面审批。
 - **确定性计算**：统计全部经 `excel_query`（筛选/分组/聚合/排序 DSL），模型不心算。
-- **云鸮小助账号（默认）**：走 Owlpin Gateway（`gateway.owlpin.cn`，仓库 `cn-owlpin-gateway`，独立账号体系，按积分计费）。设置里点「在浏览器中登录」，在网关的网页上用邮箱验证码登录或注册并授权 Doc Studio（OAuth 2.1 授权码 + PKCE，scope `model account`，回调到本机 `127.0.0.1`），换到 access token（1 小时）+ refresh token（60 天滑动）。请求发往 `/v1/chat/completions`（OpenAI 兼容，`Authorization: Bearer <access>`），模型 Key 只在网关，客户端不接触。
+- **Owlpin Gateway 账号（默认）**：网关地址（`gateway.owlpin.cn`，仓库 `cn-owlpin-gateway`，独立账号体系，按积分计费）。设置里点「在浏览器中登录」，在网关的网页上用邮箱验证码登录或注册并授权 Doc Studio（OAuth 2.1 授权码 + PKCE，scope `model account`，回调到本机 `127.0.0.1`），换到 access token（1 小时）+ refresh token（60 天滑动）。请求发往 `/v1/chat/completions`（OpenAI 兼容，`Authorization: Bearer <access>`），模型 Key 只在网关，客户端不接触。
   - **模型** 发 `auto`：网关后台勾选的默认模型（管理员随时可换，客户端不用发版），界面只显示「Auto」，按 128K 上下文压缩。
   - **刷新只在主进程**（`electron/owlpin-account.ts` 的 `refreshIfNeeded`，同一时间只跑一个）：网关每次刷新都换新的 refresh token，旧的再用会被当成重放、吊销整个会话。启动时、每 5 分钟、睡眠唤醒时检查，剩不到 15 分钟就刷新；网关拒绝（`invalid_grant`）就退出登录，断网则保留。eve 进程不刷新：收到 401 时等主进程把新 token 写进 `subscriptions.json` 再重试一次（`agent/lib/owlpin.ts` 的 `owlpinFetch`）。退出登录时调 `/oauth/revoke`。
   - **积分**：卡片上显示剩余积分（`GET /v1/account`）；充值、用量明细在网关控制台（`/billing`、`/usage`），兑换码在 catfk 店铺买。积分不足时网关回 402 `insufficient_quota`，聊天框里给出「去充值」「购买兑换码」。网关的报错是英文，常见的在 `ChatPanel.tsx` 的 `GATEWAY_MESSAGES` 里换成中文。
@@ -62,7 +62,7 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
 
 ```sh
 npm install
-npm run dev        # Vite + eve dev + Electron；在应用左下角「设置」里登录云鸮小助账号（Owlpin Gateway，按积分计费），或 WorkBuddy / 千问办公
+npm run dev        # Vite + eve dev + Electron；在应用左下角「设置」里登录 Owlpin Gateway 账号（按积分计费），或 WorkBuddy / 千问办公
 npm test           # vitest（不需要模型）
 npm run typecheck
 npm run build      # eve build + vite build + 打包 electron 主进程
