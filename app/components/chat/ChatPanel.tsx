@@ -154,6 +154,8 @@ export function ChatPanel({
   const selectionsRef = useRef<ReturnType<typeof sentSelections>>([]);
   /** Documents the message being sent refers to with `@文件名`. */
   const refsRef = useRef<MentionRef[]>([]);
+  /** The last message sent and what it referenced, for sending it again in a new conversation. */
+  const lastSent = useRef<{ text: string; refs: MentionRef[]; selections: ReturnType<typeof sentSelections> } | null>(null);
 
   const [savedSession] = useState(() => loadGroupSession(groupKey));
   // Still streaming after its group was dropped: recording the session would bring the group back.
@@ -515,14 +517,23 @@ export function ChatPanel({
     if (resend === null || agent.session || agent.messages.length > 0 || resuming) return;
     const t = resend;
     setResend(null);
-    submit(t);
+    submit(t, { resend: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resend, agent.session, agent.messages.length, resuming]);
 
-  function submit(text = input) {
+  function submit(text = input, opts: { resend?: boolean } = {}) {
     const t = text.trim();
     if (!t || resuming || stuck) return;
     if (agent.messages.length === 0) titleRef.current = t;
+    // Sent again in a new conversation: the files and selections it referenced were cleared when it was
+    // first sent, so it carries what it carried then (and leaves the input and its references alone).
+    const last = lastSent.current;
+    if (opts.resend && last?.text === t) {
+      refsRef.current = last.refs;
+      selectionsRef.current = last.selections;
+      agent.send(t).catch((error: unknown) => console.warn("[doc-studio] sending failed", error));
+      return;
+    }
     // `[文件名]` / `[路径]` tokens in the order they appear, then any `@文件名` typed by hand.
     const tokenRefs: MentionRef[] = fileRefs
       .map((r) => ({ r, at: t.indexOf(r.token) }))
@@ -531,6 +542,7 @@ export function ChatPanel({
       .map(({ r }) => ({ docId: r.doc.id, name: r.doc.name, format: r.doc.format, token: r.token, ...(r.doc.external ? { external: true as const } : {}) }));
     refsRef.current = [...tokenRefs, ...resolveMentions(t, docs).filter((m) => !tokenRefs.some((r) => r.docId === m.docId))];
     selectionsRef.current = sentSelections(pinned, t, selection);
+    lastSent.current = { text: t, refs: refsRef.current, selections: selectionsRef.current };
     if (pinned.length || fileRefs.length) onSent();
     setMention(null);
     setInput("");
