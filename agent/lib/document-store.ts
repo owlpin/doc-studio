@@ -90,7 +90,7 @@ export class DocumentStore {
 
   async importFile(sourcePath: string, opts: { external?: boolean } = {}): Promise<DocMeta> {
     const legacyDoc = path.extname(sourcePath).toLowerCase() === ".doc";
-    const { format, ext } = legacyDoc ? { format: "word" as const, ext: "docx" } : formatForPath(sourcePath);
+    const { format, ext } = legacyDoc ? { format: "word" as const, ext: "docx" } : formatForPath(sourcePath, { reference: opts.external });
     const id = newId();
     const dir = this.dirOf(id);
     await mkdir(dir, { recursive: true });

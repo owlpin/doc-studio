@@ -1,10 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from "electron";
 import { watch, type FSWatcher } from "node:fs";
-import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createBlankDoc } from "../agent/lib/blank";
-import { DocumentStore } from "../agent/lib/document-store";
-import { IMPORT_FILTERS, IMPORTABLE_EXTENSIONS } from "../agent/lib/formats/registry";
+import { DocumentStore, type DocMeta } from "../agent/lib/document-store";
+import { IMPORT_FILTERS, IMPORTABLE_EXTENSIONS, REFERENCE_FILTERS } from "../agent/lib/formats/registry";
 import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
@@ -13,6 +13,29 @@ import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
 import { handle, printDocOf } from "./security";
 import { exportPdf } from "./pdf-export"; // static: print-preload.cjs is resolved next to main.mjs
+
+/** Longest side and size an image referenced in chat is sent to the model at (providers reject larger ones). */
+const IMAGE_MAX_SIDE = 2048;
+const IMAGE_MAX_BYTES = 3 * 1024 * 1024;
+
+/** Scale a referenced photo down to what a model accepts, in the same format (PNG or JPEG). */
+async function shrinkImage(store: DocumentStore, meta: DocMeta): Promise<DocMeta> {
+  if (meta.ext !== "png" && meta.ext !== "jpg" && meta.ext !== "jpeg") return meta;
+  const img = nativeImage.createFromPath(store.filePath(meta));
+  if (img.isEmpty()) return meta;
+  const { width, height } = img.getSize();
+  if (meta.size <= IMAGE_MAX_BYTES && Math.max(width, height) <= IMAGE_MAX_SIDE) return meta;
+  const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(width, height));
+  const small = img.resize({ width: Math.round(width * scale), height: Math.round(height * scale), quality: "best" });
+  const bytes = meta.ext === "png" ? small.toPNG() : small.toJPEG(85);
+  const tmp = path.join(app.getPath("temp"), `doc-studio-ref-${meta.id}.${meta.ext}`);
+  await writeFile(tmp, bytes);
+  try {
+    return await store.replaceFile(meta.id, tmp);
+  } finally {
+    await rm(tmp, { force: true });
+  }
+}
 
 export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Origin the renderer is served from (print views load it too). */ appUrl: string }) {
   const { store } = opts;
@@ -63,10 +86,15 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
     const res = await dialog.showOpenDialog(win, {
       title: "引用文件",
       properties: ["openFile", "multiSelections"],
-      filters: IMPORT_FILTERS,
+      filters: REFERENCE_FILTERS,
     });
     if (res.canceled) return [];
-    return Promise.all(res.filePaths.map((p) => store.importFile(p, { external: true })));
+    return Promise.all(
+      res.filePaths.map(async (p) => {
+        const meta = await store.importFile(p, { external: true });
+        return meta.format === "image" ? shrinkImage(store, meta) : meta;
+      }),
+    );
   });
 
   // Paths dropped on the window. The renderer could send any path: only regular files of an importable type.
