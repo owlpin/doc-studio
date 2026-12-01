@@ -1,5 +1,6 @@
-import { ImageOff } from "lucide-react";
-import { type CSSProperties, Fragment, type ReactNode, useMemo } from "react";
+import { ImageOff, Plus } from "lucide-react";
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { MOD } from "@/lib/keys";
 import type { WordBlock } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import type { InlineRun, Marks, Para, Run, TableBlock } from "../../../agent/lib/formats/word/model";
@@ -34,9 +35,52 @@ export type DocxPreviewProps = {
   header?: ReactNode;
   /** Text the user selected: the blocks it spans and the text itself. */
   onSelect?: (sel: { from: string; to: string; text: string } | null) => void;
+  /** Add the selected text to the conversation: shows a button by the selection (set while the app holds it). */
+  onPin?: () => void;
+  /** Scroll to this selection and select its text again (a reference in the chat was clicked); `n` makes repeats distinct. */
+  reveal?: { from: string; to: string; text: string; n: number } | null;
+  /** The selection in `reveal` was gone to. */
+  onRevealed?: () => void;
   /** Print layout (PDF export): just the page content, margins come from @page. */
   print?: boolean;
 };
+
+/**
+ * Select `text` again within the blocks from `from` to `to`: from its first line's start to its last line's
+ * end (the selected text joins blocks with line breaks the page doesn't have); the whole blocks if not found.
+ */
+function selectText(from: HTMLElement, to: HTMLElement, text: string) {
+  const sel = window.getSelection();
+  if (!sel) return;
+  const range = document.createRange();
+  range.setStartBefore(from);
+  range.setEndAfter(to);
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(range.commonAncestorContainer, NodeFilter.SHOW_TEXT);
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) if (range.intersectsNode(n)) nodes.push(n as Text);
+  const all = nodes.map((n) => n.data).join("");
+  const lines = text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
+  const start = lines.length ? all.indexOf(lines[0]!) : -1;
+  const endAt = start >= 0 ? all.indexOf(lines.at(-1)!, start) : -1;
+  if (start < 0 || endAt < 0) {
+    sel.removeAllRanges();
+    sel.addRange(range);
+    return;
+  }
+  const end = endAt + lines.at(-1)!.length;
+  const locate = (offset: number, atEnd: boolean): [Text, number] => {
+    let acc = 0;
+    for (const n of nodes) {
+      if (offset < acc + n.data.length || (atEnd && offset === acc + n.data.length)) return [n, offset - acc];
+      acc += n.data.length;
+    }
+    const last = nodes.at(-1)!;
+    return [last, last.data.length];
+  };
+  const [a, ao] = locate(start, false);
+  const [b, bo] = locate(end, true);
+  sel.setBaseAndExtent(a, ao, b, bo);
+}
 
 function blockIdOf(node: Node | null): string | undefined {
   const el = node instanceof Element ? node : node?.parentElement;
@@ -44,27 +88,63 @@ function blockIdOf(node: Node | null): string | undefined {
 }
 
 /** A read-only, Word-like rendering of the block model. */
-export default function DocxPreview({ blocks, images, decorate, header, onSelect, print }: DocxPreviewProps) {
+export default function DocxPreview({ blocks, images, decorate, header, onSelect, onPin, reveal, onRevealed, print }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
+  const articleRef = useRef<HTMLElement>(null);
+  const revealed = useRef<number | null>(null);
+  useEffect(() => {
+    const root = articleRef.current;
+    if (!reveal || !root || revealed.current === reveal.n) return;
+    const from = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(reveal.from)}"]`);
+    const to = root.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(reveal.to)}"]`) ?? from;
+    if (!from || !to) return; // not rendered yet: try again with the next blocks
+    revealed.current = reveal.n;
+    from.scrollIntoView({ block: "center", behavior: "smooth" });
+    selectText(from, to, reveal.text);
+    onRevealed?.();
+  }, [reveal, blocks, onRevealed]);
+  /** Where the "加入会话" button goes: just below the end of the selection, in viewport coordinates. */
+  const [pinAt, setPinAt] = useState<{ x: number; y: number } | null>(null);
   const report = () => {
     if (!onSelect) return;
     const sel = window.getSelection();
     const text = sel?.toString().trim() ?? "";
     const a = blockIdOf(sel?.anchorNode ?? null);
     const b = blockIdOf(sel?.focusNode ?? null);
-    if (!sel || sel.isCollapsed || !text || !a || !b) return onSelect(null);
+    if (!sel || sel.isCollapsed || !text || !a || !b) {
+      setPinAt(null);
+      return onSelect(null);
+    }
+    const rects = sel.getRangeAt(0).getClientRects();
+    const last = rects[rects.length - 1];
+    setPinAt(last ? { x: last.right, y: last.bottom } : null);
     const ia = blocks.findIndex((x) => x.id === a);
     const ib = blocks.findIndex((x) => x.id === b);
     onSelect(ia <= ib ? { from: a, to: b, text } : { from: b, to: a, text });
   };
   return (
-    <div className={print ? undefined : "min-h-0 flex-1 overflow-y-auto bg-muted/40 px-4 py-6"}>
+    <div className={print ? undefined : "min-h-0 flex-1 overflow-y-auto bg-muted/40 px-4 py-6"} onScroll={pinAt ? () => setPinAt(null) : undefined}>
+      {onPin && pinAt && (
+        <button
+          type="button"
+          className="fixed z-40 flex items-center gap-1 rounded-md border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md hover:bg-accent"
+          style={{ left: Math.max(8, Math.min(pinAt.x - 60, window.innerWidth - 140)), top: Math.min(pinAt.y + 6, window.innerHeight - 40) }}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            onPin();
+            setPinAt(null);
+          }}
+        >
+          <Plus className="size-3" /> 加入会话 <span className="text-muted-foreground">{MOD}L</span>
+        </button>
+      )}
       <article
         className={cn(
           "text-[15px] leading-7 text-foreground select-text",
           !print && "mx-auto max-w-[760px] rounded-sm bg-background px-14 py-12 shadow-sm ring-1 ring-border/60",
         )}
         data-word-doc
+        ref={articleRef}
         onMouseUp={report}
         onKeyUp={report}
       >

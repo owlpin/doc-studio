@@ -1,6 +1,6 @@
 import { activeTurn } from "eve/events";
 import { type EveMessage, useEveAgent } from "eve/react";
-import { AtSign, Check, History, MessageSquarePlus, Send, Square, Trash2, X } from "lucide-react";
+import { Check, History, MessageSquarePlus, Plus, Send, Square, Trash2, X } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { memo, useEffect, useImperativeHandle, useRef, useState, type FormEvent, type KeyboardEvent, type Ref, useMemo } from "react";
 import { MentionPicker } from "@/components/chat/MentionPicker";
@@ -14,6 +14,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { isMac, MOD } from "@/lib/keys";
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
+import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenSegments, tokenStep } from "@/lib/selections";
 import { DOC_DRAG_TYPE, filterDocs, insertMention, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
 import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
@@ -62,19 +63,11 @@ const EDITING_TOOLS = new Set([
   "word_format",
 ]);
 
-/** The selection in the preview, as the agent gets it and as the chip above the input shows it. */
-export type ChatSelection = {
-  /** What the agent gets as `selection`. */
-  ref: string;
-  label: string;
-  /** Full selected text (Word), shown on hover. */
-  title?: string;
-  word: boolean;
-};
-
 export type ChatPanelHandle = {
   /** Put the caret in the chat box (optionally with `text`). */
   focus: (text?: string) => void;
+  /** Write a selection's reference token at the caret. */
+  insertToken: (token: string) => void;
 };
 
 type Props = {
@@ -85,8 +78,19 @@ type Props = {
   docs: DocMeta[];
   activeDoc?: DocMeta;
   activeBlank: boolean;
-  selection: ChatSelection | null;
+  /** The selection in the open document right now (sent as `selection`, shown as a dashed chip). */
+  selection: ContextSelection | null;
   onClearSelection: () => void;
+  /** Selections added to the conversation, from any document; their tokens are in the input (sent as `selections`). */
+  pinned: PinnedSelection[];
+  /** A message went out with the added selections. */
+  onSent: () => void;
+  /** The panel is going away with text in the input: hand the draft to the next panel. */
+  onCarryDraft: (text: string) => void;
+  /** A selection token in the input was clicked: go to that selection in the preview. */
+  onRevealSelection: (sel: ContextSelection) => void;
+  /** The input's tokens were rewritten for the document open now (file names on or off). */
+  onRetoken: (pinned: PinnedSelection[]) => void;
   needsModel: boolean;
   onOpenSettings: () => void;
   /** The agent produced or edited a document: open it (it may belong to another group). */
@@ -119,6 +123,11 @@ export function ChatPanel({
   activeBlank,
   selection,
   onClearSelection,
+  pinned,
+  onSent,
+  onCarryDraft,
+  onRevealSelection,
+  onRetoken,
   needsModel,
   onOpenSettings,
   onOpenDoc,
@@ -133,6 +142,8 @@ export function ChatPanel({
   // The agent learns which document the user is looking at through clientContext on every turn.
   const ctxRef = useRef({ activeDoc, docs, selection, activeBlank, groupDoc });
   ctxRef.current = { activeDoc, docs, selection, activeBlank, groupDoc };
+  /** The selections the message being sent carries (taken when it is submitted). */
+  const selectionsRef = useRef<ReturnType<typeof sentSelections>>([]);
   /** Documents the message being sent refers to with `@文件名`. */
   const refsRef = useRef<MentionRef[]>([]);
 
@@ -168,6 +179,17 @@ export function ChatPanel({
           ...(g ? { sessionDoc: { docId: g.id, name: g.name } } : {}),
           selection: sel?.ref ?? null,
           ...(refsRef.current.length ? { refs: refsRef.current } : {}),
+          ...(selectionsRef.current.length
+            ? {
+                selections: selectionsRef.current.map((s) => ({
+                  docId: s.docId,
+                  name: s.docName,
+                  format: s.format,
+                  ref: s.ref,
+                  ...(s.token ? { token: s.token } : {}),
+                })),
+              }
+            : {}),
           docs: all.slice(-20).map((d) => ({ docId: d.id, name: d.name, format: d.format })),
         },
       };
@@ -180,6 +202,7 @@ export function ChatPanel({
 
   const [input, setInput] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   // `@` references: which document each inserted name meant, and the picker while typing one.
   const picked = useRef(new Map<string, string>());
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
@@ -205,7 +228,38 @@ export function ChatPanel({
       if (text !== undefined) el?.setSelectionRange(text.length, text.length);
     });
   }
-  useImperativeHandle(ref, () => ({ focus }));
+  function insertSelectionToken(token: string) {
+    const el = inputRef.current;
+    const value = el?.value ?? input;
+    const caret = el && document.activeElement === el ? el.selectionStart : (el?.selectionEnd ?? value.length);
+    const next = insertToken(value, caret, token);
+    setInput(next.text);
+    setMention(null);
+    setCaret(next.caret);
+  }
+  useImperativeHandle(ref, () => ({ focus, insertToken: insertSelectionToken }));
+  // A token names its file unless that is the document open now: rewrite them when it changes (also a
+  // draft carried over from another group, written in after this panel mounted).
+  useEffect(() => {
+    const el = inputRef.current;
+    const focused = el !== null && document.activeElement === el;
+    const next = retoken(input, el?.selectionStart ?? input.length, pinned, activeDoc?.id);
+    if (!next) return;
+    setInput(next.text);
+    onRetoken(next.pinned);
+    if (focused) setCaret(next.caret);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeDoc?.id, input, pinned]);
+  // Leaving with a draft (the user went to another group's document, e.g. to select something there): it moves along.
+  const draftRef = useRef({ input, pinned, onCarryDraft });
+  draftRef.current = { input, pinned, onCarryDraft };
+  useEffect(
+    () => () => {
+      const d = draftRef.current;
+      if (d.input.trim()) d.onCarryDraft(d.input);
+    },
+    [],
+  );
   useEffect(() => {
     const pending = takePendingFocus();
     if (pending !== null) focus(pending);
@@ -407,6 +461,8 @@ export function ChatPanel({
     if (!t || resuming || stuck) return;
     if (agent.messages.length === 0) titleRef.current = t;
     refsRef.current = resolveMentions(t, docs, picked.current);
+    selectionsRef.current = sentSelections(pinned, t, selection);
+    if (pinned.length) onSent();
     picked.current = new Map();
     setMention(null);
     setInput("");
@@ -432,6 +488,41 @@ export function ChatPanel({
         return setMention(null);
       }
     }
+    // Selection tokens move and delete as one piece.
+    if (inputTokens.length && !event.nativeEvent.isComposing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      const el = event.currentTarget;
+      const { selectionStart: a, selectionEnd: b, value } = el;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        const dir = event.key === "ArrowLeft" ? -1 : 1;
+        const backward = el.selectionDirection === "backward";
+        if (event.shiftKey) {
+          const focus = a !== b && backward ? a : a !== b ? b : a;
+          const anchor = focus === a ? b : a;
+          const next = tokenStep(value, inputTokens, focus, dir);
+          if (next !== undefined) {
+            event.preventDefault();
+            el.setSelectionRange(Math.min(anchor, next), Math.max(anchor, next), next < anchor ? "backward" : "forward");
+          }
+        } else if (a === b) {
+          const next = tokenStep(value, inputTokens, a, dir);
+          if (next !== undefined) {
+            event.preventDefault();
+            el.setSelectionRange(next, next);
+          }
+        }
+        return;
+      }
+      if ((event.key === "Backspace" || event.key === "Delete") && a === b && !event.shiftKey) {
+        const next = tokenDelete(value, inputTokens, a, event.key === "Backspace" ? -1 : 1);
+        if (next) {
+          event.preventDefault();
+          setInput(next.text);
+          setMention(null);
+          setCaret(next.caret);
+        }
+        return;
+      }
+    }
     if (event.key === "Escape" && turnOpen && !event.nativeEvent.isComposing) {
       event.preventDefault();
       return cancelTurn();
@@ -444,7 +535,11 @@ export function ChatPanel({
     }
   }
 
-  const quickActions = selection?.word ? WORD_QUICK_ACTIONS : QUICK_ACTIONS;
+  const chosen = sentSelections(pinned, input, selection);
+  /** Tokens of added selections present in the input (highlighted there). */
+  const inputTokens = pinned.map((p) => p.token).filter((t) => input.includes(t));
+  const quickActions = chosen.length && chosen.every((s) => s.format === "word") ? WORD_QUICK_ACTIONS : QUICK_ACTIONS;
+  const livePinned = selection !== null && pinned.some((s) => s.key === selection.key && input.includes(s.token));
 
   return (
     <section className="flex min-w-0 flex-1 flex-col">
@@ -588,7 +683,7 @@ export function ChatPanel({
         }}
         className="mx-auto w-full max-w-3xl px-6 pb-5"
       >
-        {selection && (
+        {chosen.length > 0 && (
           <div className="mb-1.5 flex flex-wrap gap-1.5">
             {quickActions.map((q) => (
               <Button
@@ -606,12 +701,12 @@ export function ChatPanel({
           </div>
         )}
         {activeDoc && (
-          <div className="mb-1.5 flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-1 text-xs text-muted-foreground">
             <span className="shrink-0">上下文：</span>
             <span className="truncate font-medium text-foreground" title={activeDoc.name}>
               {activeDoc.name}
             </span>
-            {selection && (
+            {selection && !livePinned && (
               <span
                 className="flex min-w-0 items-center gap-0.5 rounded bg-primary/10 py-0.5 pr-0.5 pl-1.5 font-mono text-foreground"
                 title={selection.title}
@@ -646,39 +741,84 @@ export function ChatPanel({
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => mentionAtCaret()}
               >
-                <AtSign />
+                <Plus />
               </Button>
             </TooltipTrigger>
             <TooltipContent>引用文件（也可输入 @ 或把左侧文档拖进来）</TooltipContent>
           </Tooltip>
-          <Textarea
-            ref={inputRef}
-            data-chat-input
-            value={input}
-            onChange={(e) => {
-              setInput(e.target.value);
-              syncMention(e.target.value, e.target.selectionStart);
-            }}
-            onSelect={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart)}
-            onBlur={() => setMention(null)}
-            onDragOver={(e) => {
-              if (!e.dataTransfer.types.includes(DOC_DRAG_TYPE)) return;
-              e.preventDefault();
-              e.stopPropagation();
-            }}
-            onDrop={(e) => {
-              const doc = docs.find((d) => d.id === e.dataTransfer.getData(DOC_DRAG_TYPE));
-              if (!doc) return;
-              e.preventDefault();
-              e.stopPropagation();
-              mentionAtCaret(doc);
-            }}
-            onKeyDown={onKeyDown}
-            placeholder="输入消息，Enter 发送，Shift+Enter 换行"
-            disabled={resuming}
-            rows={1}
-            className="max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
-          />
+          <div className="relative min-w-0 flex-1">
+            {/* Highlights for selection tokens, drawn behind the (transparent-backed) textarea in the same layout. */}
+            {inputTokens.length > 0 && (
+              <div
+                ref={backdropRef}
+                aria-hidden
+                title="点击引用可跳到对应位置"
+                className="pointer-events-none absolute inset-0 overflow-hidden px-3 py-2 text-base break-words whitespace-pre-wrap text-transparent md:text-sm"
+              >
+                {tokenSegments(input, inputTokens).map((seg, k) =>
+                  seg.token ? (
+                    <mark
+                      key={k}
+                      className={cn(
+                        "rounded-sm text-transparent [box-decoration-break:clone] shadow-[0_0_0_1px]",
+                        // In the document open now: blue; from other files: grey.
+                        pinned.some((p) => p.token === seg.text && p.docId === activeDoc?.id)
+                          ? "bg-sky-500/20 shadow-sky-500/50"
+                          : "bg-muted-foreground/15 shadow-muted-foreground/30",
+                      )}
+                    >
+                      {seg.text}
+                    </mark>
+                  ) : (
+                    <span key={k}>{seg.text}</span>
+                  ),
+                )}
+              </div>
+            )}
+            <Textarea
+              ref={inputRef}
+              data-chat-input
+              value={input}
+              onChange={(e) => {
+                setInput(e.target.value);
+                syncMention(e.target.value, e.target.selectionStart);
+              }}
+              onSelect={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart)}
+              onBlur={() => setMention(null)}
+              onDragOver={(e) => {
+                if (!e.dataTransfer.types.includes(DOC_DRAG_TYPE)) return;
+                e.preventDefault();
+                e.stopPropagation();
+              }}
+              onDrop={(e) => {
+                const doc = docs.find((d) => d.id === e.dataTransfer.getData(DOC_DRAG_TYPE));
+                if (!doc) return;
+                e.preventDefault();
+                e.stopPropagation();
+                mentionAtCaret(doc);
+              }}
+              onKeyDown={onKeyDown}
+              onClick={(e) => {
+                const el = e.currentTarget;
+                if (el.selectionStart !== el.selectionEnd) return;
+                const token = tokenAt(el.value, el.selectionStart, inputTokens);
+                const sel = token && pinned.find((p) => p.token === token);
+                if (!sel) return;
+                // The caret never rests inside a token: put it after the one clicked.
+                const end = tokenStep(el.value, inputTokens, el.selectionStart, 1);
+                if (end !== undefined) el.setSelectionRange(end, end);
+                onRevealSelection(sel);
+              }}
+              onScroll={(e) => {
+                if (backdropRef.current) backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+              }}
+              spellCheck={false}
+              placeholder="输入消息，Enter 发送，Shift+Enter 换行"
+              disabled={resuming}
+              rows={1}
+              className="relative max-h-40 min-h-9 resize-none border-0 bg-transparent shadow-none focus-visible:ring-0 dark:bg-transparent"
+            />
+          </div>
           {turnOpen ? (
             <Button type="button" size="icon" variant="secondary" onClick={cancelTurn} aria-label="停止" title="停止（Esc）">
               <Square className="size-3.5 fill-current" />

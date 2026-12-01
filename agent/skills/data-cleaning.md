@@ -15,7 +15,7 @@ description: 用户要求清洗、整理、规范化、去重或批量修改表�
    4. `fillNull`（按业务含义：数量补 0、分类沿用上一行 previous）
    5. `dedupe`（明确判重列）
    6. `deleteRows` / `keepRows`、`sort`、列操作
-4. **执行**：调用 `excel_transform`。改动会在预览中高亮，较大的改动需要用户接受。
+4. **执行**：调用 `excel_transform`。改动直接生效并在预览中高亮，用户可以撤销。
 5. **复核**：对同一个 `docId` 再次 `excel_inspect`（读到的是含草稿修改的内容），确认类型和行数符合预期，并告诉用户变化摘要和 `warnings`，提醒用户在预览中确认并点「保存为新版本」。
 
 ## 合并 / 拆分

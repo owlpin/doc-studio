@@ -68,13 +68,13 @@ describe("tools", () => {
     expect(out.rows[0]).toEqual(["A 型", 1210]);
   });
 
-  it("excel_transform writes a pending draft and leaves the original", async () => {
+  it("excel_transform writes to the draft directly and leaves the original", async () => {
     const ops = [{ op: "trim" }, { op: "dedupe" }, { op: "cast", column: "销量", to: "number" }];
     const before = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
     const { out, model } = await run(transform, { docId, ops });
     expect(out.rowsBefore).toBe(5);
     expect(out.rowsAfter).toBe(4);
-    expect(out.status).toBe("pending"); // a row was removed -> needs review
+    expect(out.status).toBe("applied"); // agent edits apply directly (undo / 放弃 bring things back)
     expect(out.changes.removedRows).toBe(1);
     expect(model.value).toMatch(/草稿/);
     const after = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));

@@ -8,7 +8,6 @@ import { dynamicArrayFunctions } from "../lib/formats/excel/formula-compat";
 import { findSheet, type Cell } from "../lib/formats/excel/read";
 import { docIdSchema, scalarSchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { store } from "../lib/context";
-import { reviewFor } from "../lib/edit-scope";
 
 const range = z.string().describe("A1 范围，如 B5 或 B2:D10");
 const colRef = z.string().regex(/^[A-Za-z]{1,3}$/).describe("列字母，如 C");
@@ -170,7 +169,7 @@ export default defineTool({
     const { meta, wb } = await loadExcelDoc(docId);
     const grid = findSheet(wb, sheet);
     const ops = toOps(grid.name, actions, { rows: grid.rowCount, cols: grid.colCount });
-    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, meta, (id) => store().get(id)), label: labelFor(actions), ops });
+    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label: labelFor(actions), ops });
     return {
       docId,
       name: meta.name,

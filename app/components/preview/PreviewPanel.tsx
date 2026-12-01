@@ -10,7 +10,6 @@ import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientAp
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { BACKSPACE_KEY, ENTER_KEY, isMac, MOD, modOnly, openLayer, typingText } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
-import { colLetter } from "./rangeLabel";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -64,6 +63,8 @@ function PreviewPanelImpl({
   compareRequest = null,
   aiBusy = false,
   hasSelection = false,
+  onPinSelection,
+  reveal = null,
 }: {
   doc: DocMeta | undefined;
   /** A document was selected but isn't in the list yet (just produced by a tool). */
@@ -84,6 +85,10 @@ function PreviewPanelImpl({
   aiBusy?: boolean;
   /** The app still holds a selection of this document (cleared by the chat chip's ×). */
   hasSelection?: boolean;
+  /** Add the current selection to the conversation. */
+  onPinSelection?: () => void;
+  /** Go to a selection (a reference in the chat was clicked); `n` makes repeats distinct. */
+  reveal?: { at: PreviewSelection; n: number } | null;
 }) {
   const [preview, setPreview] = useState<DocPreview | null>(null);
   const [sheet, setSheet] = useState<string | undefined>();
@@ -110,6 +115,15 @@ function PreviewPanelImpl({
   const seq = useRef(0);
 
   useEffect(() => setSheet(undefined), [doc?.id]);
+  // Runs after the reset above: going to a selection on another sheet (or in a document just opened).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (reveal && reveal.n !== revealDone && "sheet" in reveal.at && reveal.at.docId === doc?.id) setSheet(reveal.at.sheet);
+  }, [reveal, doc?.id]);
+  /** The last selection gone to: not selected again when its sheet or document is shown later. */
+  const [revealDone, setRevealDone] = useState<number | null>(null);
+  const revealHere = reveal && reveal.n !== revealDone && reveal.at.docId === doc?.id ? reveal : null;
+  const onRevealed = useCallback(() => reveal && setRevealDone(reveal.n), [reveal]);
 
   // Side-by-side: drafts toggle between inline and split; a version comparison is always split.
   const [split, setSplitState] = useState(readSplit);
@@ -368,9 +382,8 @@ function PreviewPanelImpl({
 
   function discard() {
     if (!doc || !drafted) return;
-    const n = drafted.draft.entries.length;
-    if (!window.confirm(`放弃草稿中的 ${n} 处修改？此操作不能撤销。`)) return;
-    void mutate(() => bridge!.drafts.discard(doc.id), "已放弃修改");
+    // Undoable: the undo button brings the changes back.
+    void mutate(() => bridge!.drafts.discard(doc.id), `已放弃修改，可按撤销（${MOD}Z）恢复`);
   }
 
   if (!doc) {
@@ -554,6 +567,9 @@ function PreviewPanelImpl({
             busy={busy}
             onRejectBlock={(id) => rejectChange(undefined, id)}
             onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
+            onPin={hasSelection ? onPinSelection : undefined}
+            reveal={revealHere && "word" in revealHere.at ? { ...revealHere.at.word, n: revealHere.n } : null}
+            onRevealed={onRevealed}
           />
         </Suspense>
       ) : excel ? (
@@ -577,13 +593,9 @@ function PreviewPanelImpl({
                 mode={mode}
                 onSelectionChange={onSheetSelection}
                 selected={hasSelection}
-                onAskColumn={
-                  onAskAI &&
-                  ((c) => {
-                    const header = excel.rows.slice(0, 20).map((r) => r[c]).find((v) => typeof v === "string" && v.trim());
-                    onAskAI(`对「${excel.sheet}」的 ${colLetter(c)} 列${header ? `（${String(header).trim()}）` : ""}：`);
-                  })
-                }
+                onPin={onPinSelection}
+                reveal={revealHere && "sheet" in revealHere.at && revealHere.at.sheet === excel.sheet ? { sel: revealHere.at.sel, n: revealHere.n } : null}
+                onRevealed={onRevealed}
               />
             </Suspense>
           </div>

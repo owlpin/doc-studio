@@ -9,7 +9,6 @@ import type { Cell } from "../lib/formats/excel/read";
 import { resolveColumn } from "../lib/formats/excel/table";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { store } from "../lib/context";
-import { reviewFor } from "../lib/edit-scope";
 
 const SAMPLE = 20;
 
@@ -103,7 +102,7 @@ export default defineTool({
     const label = `匹配 ${names.join("、")}（来自「${source.grid.name}」）`;
     const { entry, logs, diffs } = await drafts().addEntry(docId, {
       author: "agent",
-      review: await reviewFor(ctx, target.meta, (id) => store().get(id)),
+     
       label: label.slice(0, 80),
       ops: [{ kind: "setCells", sheet: target.grid.name, cells }],
     });

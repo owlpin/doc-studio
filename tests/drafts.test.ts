@@ -10,6 +10,13 @@ const { DocumentStore } = await import("../agent/lib/document-store");
 const { DraftService } = await import("../agent/lib/drafts/service");
 const { readWorkbook } = await import("../agent/lib/formats/excel/read");
 const { drafts } = await import("../agent/lib/excel-context");
+
+/** Drafts saved before agent edits applied directly can still hold changes awaiting review: mark the last `n` entries so. */
+async function markPending(docId: string, n = 1) {
+  await drafts().drafts.update(docId, (d) => {
+    for (const e of d.entries.slice(-n)) e.status = "pending";
+  });
+}
 const { applyOps, cloneState, diffSheet, initialState, shiftFormula, translateFormula } = await import("../agent/lib/drafts/engine");
 const edit = (await import("../agent/tools/excel_edit")).default as any;
 const transform = (await import("../agent/tools/excel_transform")).default as any;
@@ -190,19 +197,20 @@ describe("engine", () => {
 });
 
 describe("draft service + writer", () => {
-  it("review → accept → manual edit → undo/redo → save keeps formatting", async () => {
+  it("review (legacy pending) → accept → manual edit → undo/redo → save keeps formatting", async () => {
     const docId = await importSales();
     const service = drafts();
 
     const t = await run(transform, { docId, sheet: "销售", ops: [{ op: "trim" }, { op: "dedupe" }] });
-    expect(t.status).toBe("pending");
+    expect(t.status).toBe("applied");
+    await markPending(docId);
     let p = await service.preview(docId, "销售");
     expect(p.draft.mode).toBe("review");
     expect(p.diff!.removedRows).toHaveLength(1);
     await expect(service.addEntry(docId, { author: "user", label: "x", ops: [] })).rejects.toThrow(/接受或拒绝/);
     await service.accept(docId);
 
-    // a small agent edit is applied without review
+    // an agent edit is applied without review
     const e = await run(edit, { docId, sheet: "销售", actions: [{ type: "set", range: "E3", values: 25 }] });
     expect(e.status).toBe("applied");
     await service.addEntry(docId, {
@@ -242,7 +250,7 @@ describe("draft service + writer", () => {
     expect((ws.getCell("F6").value as any).formula).toBe("D6*E6");
   });
 
-  it("excel_edit inserts rows, fills formulas, and rejecting restores", async () => {
+  it("excel_edit inserts rows, fills formulas, and rejecting (legacy pending) restores", async () => {
     const docId = await importSales("销售2.xlsx");
     const service = drafts();
     const out = await run(edit, {
@@ -254,7 +262,8 @@ describe("draft service + writer", () => {
         { type: "formula", range: "G3:G8", formula: "=D{row}*2" },
       ],
     });
-    expect(out.status).toBe("pending");
+    expect(out.status).toBe("applied");
+    await markPending(docId);
     let p = await service.preview(docId, "销售");
     const f = new Map(p.formulas.map(([r, c, t]) => [`${r}:${c}`, t]));
     expect(f.get("3:5")).toBe("D4*E4"); // original F3 formula shifted down with its row
@@ -452,10 +461,10 @@ describe("draft service + writer", () => {
     expect(Object.values(copy.dataValidations.model).some((v: any) => v?.type === "list")).toBe(true);
   });
 
-  it("agent sheet changes always wait for review", async () => {
+  it("agent sheet changes apply directly", async () => {
     const docId = await importSales("审阅表.xlsx");
     const r = await drafts().addEntry(docId, { author: "agent", label: "x", ops: [{ kind: "renameSheet", sheet: "说明", name: "备注" }] });
-    expect(r.entry.status).toBe("pending");
+    expect(r.entry.status).toBe("applied");
     await drafts().discard(docId);
   });
 
@@ -591,12 +600,12 @@ describe("draft service + writer", () => {
     expect(p.conditional).toHaveLength(1);
 
     const sh = await run(sheetsTool, { docId, actions: [{ type: "add", name: "汇总", position: 1 }, { type: "rename", sheet: "说明", name: "备注" }] });
-    expect(sh.status).toBe("pending");
+    expect(sh.status).toBe("applied");
     expect(sh.sheets).toEqual(["汇总", "销售", "备注"]);
     await service.accept(docId);
 
     const e = await run(edit, { docId, sheet: "销售", actions: [{ type: "sort", column: "E", desc: true }] });
-    expect(e.status).toBe("pending"); // rows moved
+    expect(e.status).toBe("applied");
     await service.accept(docId);
     const rows = (await service.preview(docId, "销售")).rows;
     expect(rows.slice(2, 7).map((r) => r[4])).toEqual([50, 30, 30, 20, 20]);
@@ -663,7 +672,7 @@ describe("draft service + writer", () => {
     const out = await run(lookupTool, {
       docId: orders, sheet: "订单", key: "客户", from: { docId: customers, key: "客户名" }, columns: ["电话", "等级"], rename: { 等级: "客户等级" },
     });
-    expect(out.status).toBe("pending");
+    expect(out.status).toBe("applied");
     expect([out.matched, out.rows, out.missingCount]).toEqual([3, 4, 1]);
     expect(out.missing).toEqual(["第 4 行：王五"]);
     expect(out.duplicateKeys).toEqual(["张三"]);
@@ -704,7 +713,7 @@ describe("draft service + writer", () => {
     const docId = (await new DocumentStore().importFile(f)).id;
 
     const out = await run(pivotTool, { docId, sheet: "明细", rows: ["区域"], columns: "产品", value: { fn: "sum", column: "金额" } });
-    expect(out.status).toBe("pending");
+    expect(out.status).toBe("applied");
     expect(out.formulas).toBe(true);
     expect(out.sheet).toBe("明细汇总");
     await service.accept(docId);

@@ -156,7 +156,7 @@ export function registerIpc(opts: { store: DocumentStore; isDev: boolean; /** Or
   });
 
   handle("docs:remove", async (_e, docId: string) => {
-    await drafts.call("discard", docId);
+    await drafts.call("drop", docId);
     // A copy still open in the client must not keep the document from being deleted.
     await external.forget(docId).catch((e) => console.error("[doc-studio] ending the client session:", e));
     await store.remove(docId);

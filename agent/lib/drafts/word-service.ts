@@ -5,6 +5,7 @@ import type { Block, Para, WordDoc } from "../formats/word/model";
 import { previewBlocks, previewImages } from "../formats/word/preview";
 import { readDocx } from "../formats/word/read";
 import { writeDocx } from "../formats/word/write";
+import { canRedo, canUndo, discardDraft, redoDraft, startOver, undoDraft } from "./history";
 import type { DraftEntry, DraftFile } from "./ops";
 import type { DraftMode } from "./service";
 import { saveInPlace } from "./save-in-place";
@@ -73,20 +74,17 @@ export class WordDraftService {
     return value;
   }
 
-  /**
-   * Append a change. Throws (and records nothing) if an op doesn't apply. `review`: an agent edit that
-   * must wait for the user (it targets a document outside what the user is working on this turn).
-   */
-  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[]; review?: boolean }): Promise<WordEntryResult> {
+  /** Append a change. Throws (and records nothing) if an op doesn't apply. */
+  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[]}): Promise<WordEntryResult> {
     return this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       const before = m.current;
       const after = [...before];
       const logs = applyWordOps(after, input.ops);
       const diff = diffBlocks(before, after);
-      // Agent edits apply directly (undo takes one back). They only queue as pending behind changes
-      // still awaiting review in drafts made before that: applied entries replay before pending ones.
-      const status = m.pending.length || (input.review && input.author !== "user") ? "pending" : "applied";
+      // Edits apply directly (undo takes one back; 放弃 sets them all aside, undoably). They only queue as
+      // pending behind changes still awaiting review in drafts made before that: applied entries replay first.
+      const status = m.pending.length ? "pending" : "applied";
       const entry: DraftEntry<WordOp> = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,
@@ -96,7 +94,7 @@ export class WordDraftService {
         at: new Date().toISOString(),
       };
       draft.entries.push(entry);
-      draft.redo = [];
+      startOver(draft);
       return { entry, logs, diff, after };
     });
   }
@@ -211,20 +209,24 @@ export class WordDraftService {
   async undo(docId: string): Promise<void> {
     await this.drafts.update(docId, (d) => {
       if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
-      const last = d.entries.pop();
-      if (last) d.redo.push(last);
+      undoDraft(d);
     });
   }
 
   async redo(docId: string): Promise<void> {
     await this.drafts.update(docId, (d) => {
       if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
-      const next = d.redo.pop();
-      if (next) d.entries.push({ ...next, status: "applied" });
+      redoDraft(d);
     });
   }
 
-  discard(docId: string): Promise<void> {
+  /** 放弃: set every unsaved change aside; undo brings them back. */
+  async discard(docId: string): Promise<void> {
+    await this.drafts.update(docId, (d) => discardDraft(d));
+  }
+
+  /** Delete the draft and its history (the document is being removed). */
+  drop(docId: string): Promise<void> {
     return this.drafts.remove(docId);
   }
 
@@ -297,8 +299,8 @@ export class WordDraftService {
       draft: {
         mode,
         entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author, status: e.status })),
-        canUndo: mode !== "review" && entries.length > 0,
-        canRedo: mode !== "review" && (m.draft?.redo.length ?? 0) > 0,
+        canUndo: mode !== "review" && canUndo(m.draft),
+        canRedo: mode !== "review" && canRedo(m.draft),
       },
     };
   }

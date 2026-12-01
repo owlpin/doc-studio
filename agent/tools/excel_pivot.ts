@@ -11,7 +11,6 @@ import type { Cell } from "../lib/formats/excel/read";
 import { compileFilters, resolveColumn, valueType } from "../lib/formats/excel/table";
 import { docIdSchema, filterSchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { store } from "../lib/context";
-import { reviewFor } from "../lib/edit-scope";
 
 const MAX_ROWS = 2000;
 const MAX_COLS = 50;
@@ -238,7 +237,7 @@ export default defineTool({
       },
       { kind: "freeze", sheet: name, rows: 1, cols: nRowFields },
     ];
-    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, src.meta, (id) => store().get(id)), label: `透视汇总「${name}」`, ops });
+    const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label: `透视汇总「${name}」`, ops });
     const preview = out.filter((c) => c.r <= 10).reduce<Cell[][]>((acc, c) => {
       (acc[c.r] ??= Array(width).fill(null))[c.c] = c.v;
       return acc;

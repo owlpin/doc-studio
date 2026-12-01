@@ -8,7 +8,6 @@ import { indexOfBlock } from "../lib/formats/word/text";
 import { docIdSchema } from "../lib/schemas";
 import { loadWordDoc, wordDrafts, wordOutcome } from "../lib/word-context";
 import { store } from "../lib/context";
-import { reviewFor } from "../lib/edit-scope";
 
 const anchor = {
   after: z.string().optional().describe("放在这个块之后"),
@@ -129,7 +128,7 @@ export default defineTool({
   async execute({ docId, label, edits }, ctx) {
     const { meta, doc } = await loadWordDoc(docId);
     const ops = toOps(doc.blocks, edits);
-    const { entry, logs, diff } = await wordDrafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, meta, (id) => store().get(id)), label: label?.trim() || labelFor(edits), ops });
+    const { entry, logs, diff } = await wordDrafts().addEntry(docId, { author: "agent", label: label?.trim() || labelFor(edits), ops });
     const changes = summarizeWordDiff(diff);
     return {
       docId,

@@ -24,12 +24,20 @@ export default function WordReview({
   busy,
   onRejectBlock,
   onSelect,
+  onPin,
+  reveal,
+  onRevealed,
 }: {
   preview: WordPreview;
   mode: "clean" | "draft" | "review";
   busy: boolean;
   onRejectBlock: (blockId: string) => void;
   onSelect?: (sel: WordSelection | null) => void;
+  /** Add the selected text to the conversation (set while the app holds the selection). */
+  onPin?: () => void;
+  /** Go to this selection (a reference in the chat was clicked). */
+  reveal?: (WordSelection & { n: number }) | null;
+  onRevealed?: () => void;
 }) {
   const { blocks, images, diff } = preview;
   const review = mode === "review";
@@ -84,6 +92,9 @@ export default function WordReview({
       images={images}
       header={ghosts(null)}
       onSelect={onSelect}
+      onPin={onPin}
+      reveal={reveal}
+      onRevealed={onRevealed}
       decorate={(b, body) => {
         const after = ghosts(b.id);
         const c = info.changed.get(b.id);

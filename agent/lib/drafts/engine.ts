@@ -961,16 +961,6 @@ export function diffSheet(
   return diff;
 }
 
-/** Small, structure-preserving changes can skip review. */
-export function isMinor(diffs: SheetDiff[], maxCells = 20): boolean {
-  let cells = 0;
-  for (const d of diffs) {
-    if (d.addedRows.length || d.addedCols.length || d.removedRowCount || d.removedColCount) return false;
-    cells += d.changedCount;
-  }
-  return cells < maxCells;
-}
-
 export function cloneState(state: DraftState): DraftState {
   // Fresh (un-owned) sheet objects: the next op on a sheet copies it instead of mutating `state`.
   return { definedNames: state.definedNames, sheets: state.sheets.map((s) => ({ ...s })) };

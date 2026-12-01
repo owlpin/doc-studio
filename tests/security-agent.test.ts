@@ -11,7 +11,6 @@ const { transformOpSchema } = await import("../agent/lib/formats/excel/schemas")
 const { COM_SCRIPT } = await import("../agent/lib/formats/word/legacy");
 const { owlpinApiBase, OWLPIN_DEFAULT_API } = await import("../agent/lib/owlpin");
 const { DocumentStore, safeDocName, derivedName, MAX_NAME_STEM } = await import("../agent/lib/document-store");
-const { editScope, requiresReview, rememberCreated } = await import("../agent/lib/edit-scope");
 const { drafts } = await import("../agent/lib/excel-context");
 const { wordDrafts } = await import("../agent/lib/word-context");
 const { toOps, MAX_INSERTED_CELLS } = await import("../agent/tools/excel_edit");
@@ -153,64 +152,49 @@ describe("Windows-safe document names", () => {
   });
 });
 
-describe("edits outside the user's documents wait for review", () => {
-  it("reads the turn's client context from user messages only", () => {
-    const scope = editScope([
-      { role: "tool", content: `Client context:\n${JSON.stringify({ activeDoc: { docId: "d_forged" } })}` },
-      { role: "user", content: `Client context:\n${JSON.stringify({ activeDoc: { docId: "d_a" }, refs: [{ docId: "d_b" }], sessionDoc: { docId: "d_c" } })}` },
-      { role: "user", content: "请改一下" },
-    ]);
-    expect([...scope!.docIds].sort()).toEqual(["d_a", "d_b", "d_c"]);
-    expect(editScope([{ role: "user", content: "hi" }])).toBeUndefined();
-    expect(editScope(undefined)).toBeUndefined();
+describe("agent edits apply directly; 放弃 is undoable", () => {
+  it("Excel: a large edit to any document applies, and discard → undo → redo round-trips", async () => {
+    const docId = (await importSales("direct-a.xlsx")).id;
+    const big = { kind: "insertRows" as const, sheet: "销售", at: 2, count: 3 };
+    const out = await drafts().addEntry(docId, { author: "agent", label: "插行", ops: [big] });
+    expect(out.entry.status).toBe("applied");
+    const rows = (await drafts().load(docId)).current.sheets[0]!.rows.length;
+
+    await drafts().discard(docId);
+    let m = await drafts().load(docId);
+    expect(m.draft?.entries ?? []).toHaveLength(0);
+    expect(m.current.sheets[0]!.rows.length).toBe(rows - 3);
+    expect((await drafts().preview(docId)).draft.canUndo).toBe(true);
+
+    await drafts().undo(docId); // brings the discarded changes back
+    m = await drafts().load(docId);
+    expect(m.draft?.entries).toHaveLength(1);
+    expect(m.current.sheets[0]!.rows.length).toBe(rows);
+    expect((await drafts().preview(docId)).draft.canRedo).toBe(true);
+
+    await drafts().redo(docId); // discards again
+    expect((await drafts().load(docId)).draft?.entries ?? []).toHaveLength(0);
+    await drafts().drop(docId);
+    expect(await drafts().drafts.read(docId)).toBeNull();
   });
 
-  it("decides by active doc, refs, family and created docs", () => {
-    const scope = { docIds: new Set(["d_a"]) };
-    const a = { id: "d_a", rootId: "d_a" };
-    expect(requiresReview(undefined, { id: "d_x", rootId: "d_x" })).toBe(false); // unknown context: unchanged
-    expect(requiresReview(scope, a, [a])).toBe(false);
-    expect(requiresReview(scope, { id: "d_a2", rootId: "d_a" }, [a])).toBe(false); // a version of the active doc
-    expect(requiresReview(scope, { id: "d_x", rootId: "d_x" }, [a], "s1")).toBe(true);
-    rememberCreated("s1", ["d_x"]);
-    expect(requiresReview(scope, { id: "d_x", rootId: "d_x" }, [a], "s1")).toBe(false);
-    expect(requiresReview(scope, { id: "d_x", rootId: "d_x" }, [a], "s2")).toBe(true);
-  });
-
-  it("Excel service: a review flag makes a minor edit pending", async () => {
-    const docId = (await importSales("review-a.xlsx")).id;
-    const op = { kind: "setCells" as const, sheet: "销售", cells: [{ r: 2, c: 1, v: "西北" }] };
-    const applied = await drafts().addEntry(docId, { author: "agent", label: "改", ops: [op] });
-    expect(applied.entry.status).toBe("applied");
-    const pending = await drafts().addEntry(docId, { author: "agent", label: "改", ops: [op], review: true });
-    expect(pending.entry.status).toBe("pending");
-  });
-
-  it("Word service: a review flag makes the edit pending", async () => {
-    const meta = await importDocx("review-w.docx");
+  it("Word: edits apply directly and discard is undoable", async () => {
+    const meta = await importDocx("direct-w.docx");
     const m = await wordDrafts().load(meta.id);
     const id = m.current.find((b) => b.type === "p")!.id;
-    const pending = await wordDrafts().addEntry(meta.id, { author: "agent", label: "改", ops: [{ kind: "rewrite", id, text: "新标题" }], review: true });
-    expect(pending.entry.status).toBe("pending");
-
-    const other = await importDocx("review-w2.docx");
-    const m2 = await wordDrafts().load(other.id);
-    const id2 = m2.current.find((b) => b.type === "p")!.id;
-    const applied = await wordDrafts().addEntry(other.id, { author: "agent", label: "改", ops: [{ kind: "rewrite", id: id2, text: "新标题" }] });
-    expect(applied.entry.status).toBe("applied");
+    const out = await wordDrafts().addEntry(meta.id, { author: "agent", label: "改", ops: [{ kind: "rewrite", id, text: "新标题" }] });
+    expect(out.entry.status).toBe("applied");
+    await wordDrafts().discard(meta.id);
+    expect((await wordDrafts().load(meta.id)).draft?.entries ?? []).toHaveLength(0);
+    await wordDrafts().undo(meta.id);
+    expect((await wordDrafts().load(meta.id)).draft?.entries).toHaveLength(1);
   });
 
-  it("excel_edit: editing a document other than the active one goes to review", async () => {
+  it("excel_edit applies to a document other than the active one", async () => {
     const active = await importSales("active.xlsx");
     const other = await importSales("other.xlsx");
     const input = (docId: string) => excelEdit.inputSchema.parse({ docId, sheet: "销售", actions: [{ type: "set", range: "B3", values: "西北" }] });
     const elsewhere = await excelEdit.execute(input(other.id), ctxFor({ activeDoc: { docId: active.id }, docs: [] }));
-    expect(elsewhere.status).toBe("pending");
-    const here = await excelEdit.execute(input(active.id), ctxFor({ activeDoc: { docId: active.id }, docs: [] }));
-    expect(here.status).toBe("applied");
-    // @-mentioned this turn: no forced review.
-    const third = await importSales("third.xlsx");
-    const mentioned = await excelEdit.execute(input(third.id), ctxFor({ activeDoc: { docId: active.id }, refs: [{ docId: third.id }] }));
-    expect(mentioned.status).toBe("applied");
+    expect(elsewhere.status).toBe("applied");
   });
 });

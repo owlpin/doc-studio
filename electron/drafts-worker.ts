@@ -53,6 +53,8 @@ const api = {
     return s === word ? word.reject(docId, entryId, blockId) : drafts.reject(docId, entryId);
   },
   discard: async (docId: string) => (await serviceFor(docId)).discard(docId),
+  /** Delete the draft with its history (the document is being removed). */
+  drop: async (docId: string) => (await serviceFor(docId)).drop(docId),
   commit: async (docId: string, name?: string) => (await serviceFor(docId)).commit(docId, name),
   save: async (docId: string) => (await serviceFor(docId)).save(docId),
   restoreBackup: async (docId: string, backupId: string) => {

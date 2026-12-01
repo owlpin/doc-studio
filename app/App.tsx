@@ -1,10 +1,9 @@
 import { useDefaultLayout } from "react-resizable-panels";
 import { FileUp } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { ChatPanel, type ChatPanelHandle, type ChatSelection } from "@/components/chat/ChatPanel";
+import { ChatPanel, type ChatPanelHandle } from "@/components/chat/ChatPanel";
 import { DocumentPanel } from "@/components/docs/DocumentPanel";
 import { type CompareRequest, PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
-import { rangeLabel } from "@/components/preview/rangeLabel";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import {
   ResizableHandle,
@@ -15,14 +14,11 @@ import { DocActionsContext, type DocActions } from "@/hooks/useDocActions";
 import { useDocs } from "@/hooks/useDocs";
 import { isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
+import { modOnly, openLayer } from "@/lib/keys";
+import { type ContextSelection, type PinnedSelection, pinSelection, toContextSelection } from "@/lib/selections";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
 import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
-
-/** Sheet name as written in a reference: quoted when it has spaces or punctuation. */
-function sheetRef(name: string) {
-  return /^[\p{L}\p{N}_]+$/u.test(name) ? name : `'${name.replace(/'/g, "''")}'`;
-}
 
 const LAST_DOC_KEY = "doc-studio.lastDoc";
 function readLastDoc(): string | null {
@@ -80,23 +76,63 @@ export function App() {
   const [selection, setSelection] = useState<PreviewSelection | null>(null);
   const current = selection && selection.docId === activeId ? selection : null;
   /** What the agent gets as `selection`, and the chip shown above the input. */
-  const selectionRef = !current
-    ? null
-    : "word" in current
-      ? `${current.word.from === current.word.to ? current.word.from : `${current.word.from}–${current.word.to}`}：「${clip(current.word.text, 2000)}」`
-      : `${sheetRef(current.sheet)}!${rangeLabel(current.sel)}`;
-  const selectionLabel = !current
-    ? null
-    : "word" in current
-      ? `${current.word.from === current.word.to ? current.word.from : `${current.word.from}–${current.word.to}`} 「${clip(current.word.text, 16)}」`
-      : selectionRef;
-  const chatSelection = useMemo<ChatSelection | null>(
-    () =>
-      current && selectionRef && selectionLabel
-        ? { ref: selectionRef, label: selectionLabel, word: "word" in current, ...("word" in current ? { title: current.word.text } : {}) }
-        : null,
-    [current, selectionRef, selectionLabel],
+  const chatSelection = useMemo<ContextSelection | null>(
+    () => (current && activeDoc ? toContextSelection(current, activeDoc) : null),
+    [current, activeDoc],
   );
+  /**
+   * Selections added to the conversation (from any document): each one's token is written into the chat
+   * input at the caret; a message carries those whose token it still contains. Cleared once one is sent.
+   */
+  const [pinned, setPinned] = useState<PinnedSelection[]>([]);
+  const pinnedRef = useRef(pinned);
+  pinnedRef.current = pinned;
+  const pinCurrent = useCallback(() => {
+    if (!chatSelection) return false;
+    const next = pinSelection(pinnedRef.current, chatSelection, activeId);
+    pinnedRef.current = next.pinned;
+    tokens.current.set(next.token, chatSelection);
+    setPinned(next.pinned);
+    setSelection(null);
+    chatRef.current?.insertToken(next.token);
+    return true;
+  }, [chatSelection, activeId]);
+  const clearPinned = useCallback(() => setPinned([]), []);
+  /** The chat input rewrote its tokens for the document open now (file names on or off). */
+  const retokened = useCallback((next: PinnedSelection[]) => {
+    for (const p of next) tokens.current.set(p.token, p);
+    pinnedRef.current = next;
+    setPinned(next);
+  }, []);
+  /** Every token written this run, latest first wins: a click on one in a sent message goes back to its selection. */
+  const tokens = useRef(new Map<string, ContextSelection>());
+  /** Go to a selection: open its document, its sheet, and select it again (`n` makes repeats distinct). */
+  const [reveal, setReveal] = useState<{ at: PreviewSelection; n: number } | null>(null);
+  const revealSelection = useCallback((sel: ContextSelection) => {
+    setActiveId(sel.docId);
+    setReveal({ at: sel.at, n: Date.now() });
+  }, []);
+  const revealToken = useCallback(
+    (token: string) => {
+      const sel = tokens.current.get(token);
+      if (sel) revealSelection(sel);
+      return Boolean(sel);
+    },
+    [revealSelection],
+  );
+  /** The draft left by a chat panel that went away (another document's group): the next panel takes it. */
+  const carryDraft = useCallback((text: string) => {
+    if (pendingFocus.current === null) pendingFocus.current = text;
+  }, []);
+  // ⌘L / Ctrl+L adds the current selection to the conversation, wherever the focus is.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "l" || !modOnly(e) || e.isComposing || openLayer()) return;
+      if (pinCurrent()) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pinCurrent]);
 
   // A tool can open a document before the workspace watcher has refreshed the list. Refresh
   // once and show "opening" meanwhile instead of flashing the empty state.
@@ -287,8 +323,9 @@ export function App() {
       openExternal: (id) =>
         void bridge?.openExternal(id).catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
       docs,
+      revealToken,
     }),
-    [flash, docs],
+    [flash, docs, revealToken],
   );
 
   // Saves made in Word/Excel/WPS arrive as versions: say so, and follow them from the document that was opened.
@@ -437,6 +474,11 @@ export function App() {
                   activeBlank={activeBlank}
                   selection={chatSelection}
                   onClearSelection={() => setSelection(null)}
+                  pinned={pinned}
+                  onSent={clearPinned}
+                  onCarryDraft={carryDraft}
+                  onRevealSelection={revealSelection}
+                  onRetoken={retokened}
                   needsModel={needsModel}
                   onOpenSettings={openSettings}
                   onOpenDoc={openFromChat}
@@ -476,6 +518,8 @@ export function App() {
                   compareRequest={compareRequest}
                   aiBusy={aiBusy}
                   hasSelection={current !== null}
+                  onPinSelection={pinCurrent}
+                  reveal={reveal}
                 />
               </aside>
             </ResizablePanel>
@@ -501,10 +545,6 @@ export function App() {
   );
 }
 
-function clip(text: string, max: number): string {
-  const t = text.replace(/\s+/g, " ");
-  return t.length > max ? `${t.slice(0, max)}…` : t;
-}
 
 /** What converting legacy files on import did (e.g. a .doc turned into .docx), for a notice. */
 function conversionNotes(imported: DocMeta[]): string {

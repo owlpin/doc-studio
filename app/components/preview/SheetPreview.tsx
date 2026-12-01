@@ -6,12 +6,15 @@ import {
   type GridCell,
   type GridColumn,
   type GetCellsThunk,
+  type DataEditorRef,
   type GridSelection,
   type Item,
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
+import { Plus } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
 import { CHUNK, darkTheme, FONT, formatValue, lightTheme, showOld, useRowStore } from "./sheetShared";
@@ -40,8 +43,12 @@ type Props = {
   onSelectionChange: (sel: SheetSelection | null) => void;
   /** Whether the parent still holds the selection this sheet sent (false once the chat chip's × cleared it). */
   selected?: boolean;
-  /** "Ask AI about this column": c is 0-based. */
-  onAskColumn?: (c: number) => void;
+  /** Add the current selection to the conversation. */
+  onPin?: () => void;
+  /** Select this range and scroll to it (a reference in the chat was clicked); `n` makes repeats distinct. */
+  reveal?: { sel: SheetSelection; n: number } | null;
+  /** The range in `reveal` was gone to. */
+  onRevealed?: () => void;
 };
 
 /** Highlight colors: strong while reviewing agent changes, subtle for unsaved edits. */
@@ -113,7 +120,8 @@ function conditionalStyle(list: ConditionalFormat[], r: number, c: number, v: Ce
 }
 
 /** Right-click menu on a column header. */
-type Menu = { x: number; y: number; c: number };
+/** Right-click menu (on a cell or a column header): add the selection to the conversation. */
+type Menu = { x: number; y: number };
 
 /** Virtualized (canvas), read-only sheet: change highlights, deleted-row ghosts, "ask AI" on a column. */
 export default function SheetPreview({
@@ -132,7 +140,9 @@ export default function SheetPreview({
   mode,
   onSelectionChange,
   selected = true,
-  onAskColumn,
+  onPin,
+  reveal,
+  onRevealed,
 }: Props) {
   const dark = useIsDark();
   // Memoized: colors feeds getCellContent, and a new object would make glide repaint every cell on each render.
@@ -168,6 +178,8 @@ export default function SheetPreview({
     const item = locate(y);
     return "r" in item ? item.r : null;
   }, [locate]);
+  /** Sheet row → display row (after the ghosts placed before it). */
+  const toDisplay = useCallback((r: number) => r + ghostPos.filter((p, k) => p - k <= r).length, [ghostPos]);
 
   const dataCols = Math.max(colCount, 1);
   const displayRows = rowCount + ghosts.length;
@@ -317,6 +329,26 @@ export default function SheetPreview({
   const dismissed = useRef<SheetSelection | null>(null);
   const selectionNow = useRef(selection);
   selectionNow.current = selection;
+
+  // ---- going to a selection referenced in the chat
+  const gridRef = useRef<DataEditorRef>(null);
+  const revealed = useRef<number | null>(null);
+  useEffect(() => {
+    if (!reveal || revealed.current === reveal.n) return;
+    revealed.current = reveal.n;
+    const { r0, r1, c0, c1 } = reveal.sel;
+    const y0 = toDisplay(Math.min(r0, Math.max(0, rowCount - 1)));
+    const y1 = toDisplay(Math.min(r1, Math.max(0, rowCount - 1)));
+    const x = Math.min(c0, Math.max(0, colCount - 1)) + 1;
+    const width = Math.max(1, Math.min(c1, colCount - 1) - c0 + 1);
+    setGridSelection({
+      columns: CompactSelection.empty(),
+      rows: CompactSelection.empty(),
+      current: { cell: [x, y0], range: { x, y: y0, width, height: y1 - y0 + 1 }, rangeStack: [] },
+    });
+    requestAnimationFrame(() => gridRef.current?.scrollTo(x, y0, "both", 0, 0, { hAlign: "start", vAlign: "center" }));
+    onRevealed?.();
+  }, [reveal, toDisplay, rowCount, colCount, onRevealed]);
   // The parent dropped what was sent (the chip's ×): selecting the same range again must send it again.
   useEffect(() => {
     if (selected || !lastSent.current) return;
@@ -419,6 +451,7 @@ export default function SheetPreview({
       />
       <div ref={gridBox} className="relative min-h-0 flex-1">
         <DataEditor
+          ref={gridRef}
           columns={columns}
           rows={displayRows}
           getCellContent={getCellContent}
@@ -434,9 +467,26 @@ export default function SheetPreview({
           onDelete={() => false}
           onColumnResize={(col, size) => setWidths((w) => ({ ...w, [col.id ?? ""]: size }))}
           onHeaderContextMenu={(col, e) => {
-            if (!onAskColumn || col === 0) return;
+            if (!onPin || col === 0) return;
             e.preventDefault();
-            setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY, c: col - 1 });
+            // Right-clicking a column outside the selection selects that column first.
+            if (!gridSelection.columns.hasIndex(col))
+              setGridSelection({ columns: CompactSelection.fromSingleSelection(col), rows: CompactSelection.empty() });
+            setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY });
+          }}
+          onCellContextMenu={([col, row], e) => {
+            if (!onPin || col === 0) return;
+            e.preventDefault();
+            // Right-clicking outside the selection selects that cell first, as spreadsheets do.
+            const r = gridSelection.current?.range;
+            const inside = r && col >= r.x && col < r.x + r.width && row >= r.y && row < r.y + r.height;
+            if (!inside)
+              setGridSelection({
+                columns: CompactSelection.empty(),
+                rows: CompactSelection.empty(),
+                current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] },
+              });
+            setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY });
           }}
           theme={dark ? darkTheme : lightTheme}
           width="100%"
@@ -466,13 +516,13 @@ export default function SheetPreview({
           >
             <button
               type="button"
-              className="flex w-full rounded-sm px-2 py-1.5 text-left hover:bg-accent"
+              className="flex w-full items-center justify-between gap-4 rounded-sm px-2 py-1.5 text-left hover:bg-accent"
               onClick={() => {
                 setMenu(null);
-                onAskColumn?.(menu.c);
+                onPin?.();
               }}
             >
-              让 AI 处理 {colLetter(menu.c)} 列…
+              加入会话 <span className="text-xs text-muted-foreground">{MOD}L</span>
             </button>
           </div>
         )}
@@ -493,6 +543,19 @@ export default function SheetPreview({
           <span className="ml-auto shrink-0">
             {selection.r1 - selection.r0 + 1} 行 × {selection.c1 - selection.c0 + 1} 列
           </span>
+        )}
+        {selection && selected && onPin && (
+          <button
+            type="button"
+            title={`加入会话（${MOD}L），可继续选择其他区域或文件`}
+            className={cn(
+              "flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-foreground hover:bg-accent",
+              !(selection.r1 > selection.r0 || selection.c1 > selection.c0) && "ml-auto",
+            )}
+            onClick={onPin}
+          >
+            <Plus className="size-3" /> 加入会话
+          </button>
         )}
       </div>
     </div>

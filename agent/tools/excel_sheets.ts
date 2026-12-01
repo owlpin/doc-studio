@@ -5,7 +5,6 @@ import { draftOutcome, summarizeDiffs } from "../lib/drafts/describe";
 import type { DraftOp } from "../lib/drafts/ops";
 import { docIdSchema } from "../lib/formats/excel/schemas";
 import { store } from "../lib/context";
-import { reviewFor } from "../lib/edit-scope";
 
 const actionSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("add"), name: z.string(), position: z.number().int().min(1).optional().describe("放在第几个位置（1 起），默认最后") }),
@@ -39,7 +38,7 @@ export default defineTool({
     });
     const verbs = { add: "新建", rename: "重命名", duplicate: "复制", delete: "删除", move: "移动" } as const;
     const label = actions.map((a) => `${verbs[a.type]}工作表「${"sheet" in a ? a.sheet : a.name}」`).slice(0, 3).join("、");
-    const { entry, logs, diffs, after } = await drafts().addEntry(docId, { author: "agent", review: await reviewFor(ctx, meta, (id) => store().get(id)), label, ops });
+    const { entry, logs, diffs, after } = await drafts().addEntry(docId, { author: "agent", label, ops });
     return {
       docId,
       name: meta.name,

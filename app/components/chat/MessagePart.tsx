@@ -1,9 +1,10 @@
 import type { EveMessagePart } from "eve/react";
 import { ChevronRight, Loader2 } from "lucide-react";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 import { Markdown } from "@/components/Markdown";
 import { useDocActions } from "@/hooks/useDocActions";
 import { splitMentions } from "@/lib/mentions";
+import { TOKEN_PATTERN } from "@/lib/selections";
 import { docIcon } from "../docs/docIcon";
 import { ToolCard, type ToolPart } from "./ToolCard";
 
@@ -40,14 +41,14 @@ export function MessagePart({ part, role }: { part: EveMessagePart; role: string
   }
 }
 
-/** A user message, with `@文件名` references shown as links to the documents. */
+/** A user message, with `@文件名` references shown as links to the documents and selection tokens as chips. */
 function UserText({ text }: { text: string }) {
   const { docs, openDoc } = useDocActions();
   const parts = useMemo(() => (text.includes("@") ? splitMentions(text, docs) : [{ text }]), [text, docs]);
   return (
     <p className="whitespace-pre-wrap leading-relaxed">
       {parts.map((p, i) => {
-        if (!("doc" in p)) return <span key={i}>{p.text}</span>;
+        if (!("doc" in p)) return <WithTokens key={i} text={p.text} />;
         const { Icon } = docIcon(p.doc.format as Parameters<typeof docIcon>[0]);
         return (
           <button
@@ -64,4 +65,29 @@ function UserText({ text }: { text: string }) {
       })}
     </p>
   );
+}
+
+/** Plain text with selection tokens (`[汇总!A7:B10]`) set off as chips. */
+function WithTokens({ text }: { text: string }) {
+  const { revealToken } = useDocActions();
+  if (!text.includes("[")) return <span>{text}</span>;
+  const out: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(TOKEN_PATTERN)) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(
+      <button
+        key={m.index}
+        type="button"
+        title="跳到这个选区"
+        onClick={() => revealToken(m[0])}
+        className="mx-0.5 rounded bg-primary-foreground/15 px-1 align-baseline font-mono text-[0.92em] underline-offset-2 hover:underline"
+      >
+        {m[0].slice(1, -1)}
+      </button>,
+    );
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return <span>{out}</span>;
 }

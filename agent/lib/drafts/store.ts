@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { isEmptyDraft } from "./history";
 import type { DraftFile, DraftOp } from "./ops";
 
 const ID_PATTERN = /^d_[a-z0-9]{6,32}$/;
@@ -64,7 +65,7 @@ export class DraftStore<Op = DraftOp> {
     }
   }
 
-  /** Read-modify-write under the lock. An emptied draft (no entries, nothing to redo) is deleted. */
+  /** Read-modify-write under the lock. An emptied draft (no entries, nothing to undo or redo) is deleted. */
   async update<T>(docId: string, fn: (draft: DraftFile<Op>) => T | Promise<T>): Promise<T> {
     return this.withLock(docId, async () => {
       // A fresh parse, not the shared cached object: fn mutates it.
@@ -74,7 +75,7 @@ export class DraftStore<Op = DraftOp> {
       const result = await fn(draft);
       draft.version++;
       const file = this.file(docId);
-      if (draft.entries.length === 0 && draft.redo.length === 0) {
+      if (isEmptyDraft(draft)) {
         await rm(file, { force: true });
       } else {
         const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;

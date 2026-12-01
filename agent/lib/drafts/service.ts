@@ -8,12 +8,12 @@ import {
   composeOrigins,
   diffSheet,
   initialState,
-  isMinor,
   originSheet,
   reorigin,
   type DraftState,
   type SheetDiff,
 } from "./engine";
+import { canRedo, canUndo, discardDraft, redoDraft, startOver, undoDraft } from "./history";
 import type { CellStyle, DraftEntry, DraftFile, DraftOp } from "./ops";
 import { DraftStore } from "./store";
 import { saveInPlace } from "./save-in-place";
@@ -52,8 +52,6 @@ type Checkpoint = { ids: string[]; state: DraftState; heavy: boolean };
 const KEEP_HEAVY = 4;
 const KEEP_LIGHT = 2;
 const KEEP_DOCS = 2;
-/** Agent changes of these kinds always wait for review (they reorganize rather than edit cells). */
-const REVIEW_OPS = new Set<DraftOp["kind"]>(["addSheet", "renameSheet", "deleteSheet", "duplicateSheet", "moveSheet", "sortRows"]);
 /** Ops worth a checkpoint: expensive to replay (cell edits, formatting and renames are cheap). */
 const HEAVY = new Set<DraftOp["kind"]>(["transform", "sortRows", "insertRows", "deleteRows", "insertCols", "deleteCols", "duplicateSheet"]);
 const isHeavy = (ops: DraftOp[]) => ops.some((o) => HEAVY.has(o.kind));
@@ -72,7 +70,7 @@ function touchedRows(ops: DraftOp[]): number[] | null {
 
 /**
  * Drafts: every document has at most one working copy. Manual edits and agent changes append
- * entries; agent changes wait for review unless they are minor. Saving writes a new version.
+ * entries and apply directly (undo, or 放弃 then undo, brings things back). Saving writes a new version.
  */
 export class DraftService {
   readonly drafts: DraftStore;
@@ -199,11 +197,8 @@ export class DraftService {
     return state;
   }
 
-  /**
-   * Append a change. Throws (and records nothing) if an op doesn't apply. `review`: an agent edit that
-   * must wait for the user (it targets a document outside what the user is working on this turn).
-   */
-  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: DraftOp[]; review?: boolean }): Promise<EntryResult> {
+  /** Append a change. Throws (and records nothing) if an op doesn't apply. */
+  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: DraftOp[]}): Promise<EntryResult> {
     return this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       if (input.author === "user" && m.pending.length) throw new Error("请先接受或拒绝 AI 提议的修改");
@@ -222,9 +217,9 @@ export class DraftService {
             return { sheet: s.name, ...diffSheet(b, s, undefined, inPlace ? rows : undefined) };
           });
       }
-      // Reorganizing changes (sheets, sorting) always go through review when the agent makes them.
-      const reorganizes = input.ops.some((o) => REVIEW_OPS.has(o.kind));
-      const status = input.author === "user" || (m.pending.length === 0 && !reorganizes && !input.review && isMinor(diffs)) ? "applied" : "pending";
+      // Edits apply directly (undo takes one back; 放弃 sets them all aside, undoably). They only queue as
+      // pending behind changes still awaiting review in drafts made before that: applied entries replay first.
+      const status = m.pending.length && input.author !== "user" ? "pending" : "applied";
       const entry: DraftEntry = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,
@@ -234,7 +229,7 @@ export class DraftService {
         at: new Date().toISOString(),
       };
       draft.entries.push(entry);
-      draft.redo = [];
+      startOver(draft);
       if (status === "pending" && !m.pending.length) {
         // `after` is diffed against reorigin(applied): exactly the shape load() builds for review.
         const base = this.cache.get(docId)?.base;
@@ -306,20 +301,24 @@ export class DraftService {
   async undo(docId: string): Promise<void> {
     await this.drafts.update(docId, (d) => {
       if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
-      const last = d.entries.pop();
-      if (last) d.redo.push(last);
+      undoDraft(d);
     });
   }
 
   async redo(docId: string): Promise<void> {
     await this.drafts.update(docId, (d) => {
       if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
-      const next = d.redo.pop();
-      if (next) d.entries.push({ ...next, status: "applied" });
+      redoDraft(d);
     });
   }
 
-  discard(docId: string): Promise<void> {
+  /** 放弃: set every unsaved change aside; undo brings them back. */
+  async discard(docId: string): Promise<void> {
+    await this.drafts.update(docId, (d) => discardDraft(d));
+  }
+
+  /** Delete the draft and its history (the document is being removed). */
+  drop(docId: string): Promise<void> {
     return this.drafts.remove(docId);
   }
 
@@ -451,8 +450,8 @@ export class DraftService {
       draft: {
         mode,
         entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author, status: e.status })),
-        canUndo: mode !== "review" && entries.length > 0,
-        canRedo: mode !== "review" && (m.draft?.redo.length ?? 0) > 0,
+        canUndo: mode !== "review" && canUndo(m.draft),
+        canRedo: mode !== "review" && canRedo(m.draft),
       },
     };
   }

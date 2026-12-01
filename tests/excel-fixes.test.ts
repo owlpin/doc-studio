@@ -11,6 +11,13 @@ const ExcelJS = (await import("exceljs")).default;
 const { DocumentStore } = await import("../agent/lib/document-store");
 const { drafts } = await import("../agent/lib/excel-context");
 
+/** Drafts saved before agent edits applied directly can still hold changes awaiting review: mark the last `n` entries so. */
+async function markPending(docId: string, n = 1) {
+  await drafts().drafts.update(docId, (d) => {
+    for (const e of d.entries.slice(-n)) e.status = "pending";
+  });
+}
+
 type Wb = import("exceljs").Workbook;
 
 let n = 0;
@@ -145,7 +152,7 @@ describe("5. accept only what the user saw", () => {
     const docId = await importWorkbook((wb) => wb.addWorksheet("S").addRows([["a"], [1]]));
     const e1 = await add(docId, [{ kind: "sortRows", sheet: "S", col: 0, desc: true }], "agent");
     const e2 = await add(docId, [{ kind: "setCells", sheet: "S", cells: [{ r: 0, c: 0, v: "b" }] }], "agent");
-    expect(e2.entry.status).toBe("pending");
+    await markPending(docId, 2);
     await expect(drafts().accept(docId, [e1.entry.id])).rejects.toThrow("AI 又提出了新的修改，请先查看后再接受");
     expect((await drafts().load(docId)).pending).toHaveLength(2);
     await drafts().accept(docId, [e2.entry.id, e1.entry.id]);
@@ -156,6 +163,7 @@ describe("5. accept only what the user saw", () => {
   it("still accepts everything without `expected`", async () => {
     const docId = await importWorkbook((wb) => wb.addWorksheet("S").addRows([["a"], [1]]));
     await add(docId, [{ kind: "sortRows", sheet: "S", col: 0 }], "agent");
+    await markPending(docId);
     await drafts().accept(docId);
     expect((await drafts().load(docId)).pending).toHaveLength(0);
     await drafts().discard(docId);
@@ -169,7 +177,7 @@ describe("6. rejecting a structural change drops later positional changes on tha
       wb.addWorksheet("T").addRows([["t"]]);
     });
     const ins = await add(docId, [{ kind: "insertRows", sheet: "S", at: 1, count: 1 }], "agent", "插入行");
-    expect(ins.entry.status).toBe("pending");
+    await markPending(docId); // later agent changes queue behind it
     await add(docId, [{ kind: "setCells", sheet: "S", cells: [{ r: 1, c: 0, v: "新" }] }], "agent", "填新行");
     await add(docId, [{ kind: "setCells", sheet: "T", cells: [{ r: 0, c: 0, v: "x" }] }], "agent", "改 T");
     const { dropped } = await drafts().reject(docId, ins.entry.id);

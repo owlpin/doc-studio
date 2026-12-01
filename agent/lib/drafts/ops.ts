@@ -169,4 +169,8 @@ export type DraftFile<Op = DraftOp> = {
   entries: DraftEntry<Op>[];
   /** Undone entries, most recent last. Cleared by any new change. */
   redo: DraftEntry<Op>[];
+  /** The changes 放弃 set aside: the next undo with no entries left brings them back. */
+  discarded?: DraftEntry<Op>[];
+  /** An undone discard: redo (once `redo` is empty) discards again. */
+  redoDiscard?: boolean;
 };
