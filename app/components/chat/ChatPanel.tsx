@@ -11,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { isMac, MOD } from "@/lib/keys";
+import { isMac, MOD, modOnly } from "@/lib/keys";
+import { InputHistory, type Snap } from "@/lib/input-history";
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenSegments, tokenStep } from "@/lib/selections";
@@ -203,6 +204,40 @@ export function ChatPanel({
   const [input, setInput] = useState("");
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
+  // The input's own undo history: code changes its value too (tokens, @ references), which native undo can't follow.
+  const history = useRef(new InputHistory());
+  /** The text and caret before an IME composition (recorded as one step when it ends). */
+  const composeBase = useRef<Snap | null>(null);
+  const snapNow = (): Snap => {
+    const el = inputRef.current;
+    const text = el?.value ?? input;
+    return { text, caret: el?.selectionStart ?? text.length };
+  };
+  /** Change the input as an undoable step (`kind: "type"` joins a burst of typing into one). */
+  function changeInput(text: string, caret: number, kind: "type" | "edit" = "edit", before: Snap = { text: input, caret: inputRef.current?.selectionStart ?? input.length }) {
+    history.current.record(before, { text, caret }, kind);
+    setInput(text);
+  }
+  function restoreInput(snap: Snap | null) {
+    if (!snap) return;
+    setInput(snap.text);
+    setMention(null);
+    setCaret(snap.caret);
+  }
+  const undoInput = () => restoreInput(history.current.undo(snapNow()));
+  const redoInput = () => restoreInput(history.current.redo(snapNow()));
+  // Edit menu ⌘Z / ⇧⌘Z (the menu takes the keys before the page sees them) while the input has the focus.
+  const editRef = useRef({ undoInput, redoInput });
+  editRef.current = { undoInput, redoInput };
+  useEffect(
+    () =>
+      bridge?.onEditCommand((cmd) => {
+        if (document.activeElement !== inputRef.current) return;
+        if (cmd === "undo") editRef.current.undoInput();
+        else editRef.current.redoInput();
+      }),
+    [],
+  );
   // `@` references: which document each inserted name meant, and the picker while typing one.
   const picked = useRef(new Map<string, string>());
   const [mention, setMention] = useState<{ start: number; query: string; index: number } | null>(null);
@@ -221,7 +256,7 @@ export function ChatPanel({
   }
 
   function focus(text?: string) {
-    if (text !== undefined) setInput(text);
+    if (text !== undefined) changeInput(text, text.length);
     requestAnimationFrame(() => {
       const el = inputRef.current;
       el?.focus();
@@ -233,7 +268,7 @@ export function ChatPanel({
     const value = el?.value ?? input;
     const caret = el && document.activeElement === el ? el.selectionStart : (el?.selectionEnd ?? value.length);
     const next = insertToken(value, caret, token);
-    setInput(next.text);
+    changeInput(next.text, next.caret, "edit", { text: value, caret });
     setMention(null);
     setCaret(next.caret);
   }
@@ -278,7 +313,7 @@ export function ChatPanel({
     const caret = inputRef.current?.selectionStart ?? input.length;
     const next = insertMention(input, start, Math.max(caret, start + 1), doc.name);
     picked.current.set(doc.name, doc.id);
-    setInput(next.text);
+    changeInput(next.text, next.caret);
     setMention(null);
     setCaret(next.caret);
   }
@@ -288,14 +323,14 @@ export function ChatPanel({
     const caret = inputRef.current?.selectionStart ?? input.length;
     const at = startMention(input, caret);
     if (!doc) {
-      setInput(at.text);
+      changeInput(at.text, at.caret);
       setMention({ start: at.caret - 1, query: "", index: 0 });
       setCaret(at.caret);
       return;
     }
     const next = insertMention(at.text, at.caret - 1, at.caret, doc.name);
     picked.current.set(doc.name, doc.id);
-    setInput(next.text);
+    changeInput(next.text, next.caret);
     setMention(null);
     setCaret(next.caret);
   }
@@ -466,11 +501,24 @@ export function ChatPanel({
     picked.current = new Map();
     setMention(null);
     setInput("");
+    history.current.reset();
     // A refused send also shows up as agent.error (rendered below): only keep it out of the console.
     agent.send(t).catch((error: unknown) => console.warn("[doc-studio] sending failed", error));
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    // ⌘Z / ⇧⌘Z (Ctrl+Z / Ctrl+Y elsewhere) when the Edit menu doesn't take them first (e.g. in a browser).
+    if (!event.nativeEvent.isComposing && event.key.toLowerCase() === "z" && modOnly(event.nativeEvent)) {
+      event.preventDefault();
+      return undoInput();
+    }
+    const redoKey = isMac
+      ? event.metaKey && event.shiftKey && !event.altKey && !event.ctrlKey && event.key.toLowerCase() === "z"
+      : event.ctrlKey && !event.metaKey && !event.altKey && (event.key.toLowerCase() === "y" || (event.shiftKey && event.key.toLowerCase() === "z"));
+    if (!event.nativeEvent.isComposing && redoKey) {
+      event.preventDefault();
+      return redoInput();
+    }
     if (mention && !event.nativeEvent.isComposing) {
       const count = mentionDocs.length + 1; // + "从电脑选择文件…"
       const move = (d: number) => setMention({ ...mention, index: (mention.index + d + count) % count });
@@ -516,7 +564,7 @@ export function ChatPanel({
         const next = tokenDelete(value, inputTokens, a, event.key === "Backspace" ? -1 : 1);
         if (next) {
           event.preventDefault();
-          setInput(next.text);
+          changeInput(next.text, next.caret, "edit", { text: value, caret: a });
           setMention(null);
           setCaret(next.caret);
         }
@@ -780,8 +828,24 @@ export function ChatPanel({
               data-chat-input
               value={input}
               onChange={(e) => {
-                setInput(e.target.value);
-                syncMention(e.target.value, e.target.selectionStart);
+                const text = e.target.value;
+                const caret = e.target.selectionStart;
+                // Mid-composition text is not a step: the whole composition is recorded when it ends.
+                if ((e.nativeEvent as InputEvent).isComposing || composeBase.current) setInput(text);
+                else {
+                  // A paste or drop is a step of its own; keystrokes join while typing goes on.
+                  const typed = !/^insertFrom/.test((e.nativeEvent as InputEvent).inputType ?? "");
+                  changeInput(text, caret, typed ? "type" : "edit", { text: input, caret: Math.max(0, caret - (text.length - input.length)) });
+                }
+                syncMention(text, caret);
+              }}
+              onCompositionStart={() => {
+                composeBase.current = snapNow();
+              }}
+              onCompositionEnd={(e) => {
+                const base = composeBase.current;
+                composeBase.current = null;
+                if (base) history.current.record(base, { text: e.currentTarget.value, caret: e.currentTarget.selectionStart }, "type");
               }}
               onSelect={(e) => syncMention(e.currentTarget.value, e.currentTarget.selectionStart)}
               onBlur={() => setMention(null)}

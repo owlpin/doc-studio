@@ -246,6 +246,8 @@ function PreviewPanelImpl({
       bridge?.onEditCommand((cmd) => {
         const el = document.activeElement as HTMLElement | null;
         const inGrid = Boolean(el && gridBox.current?.contains(el));
+        // The chat input keeps its own undo history (ChatPanel handles the command).
+        if (el?.hasAttribute("data-chat-input")) return;
         const textual = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
         if (textual && !inGrid) return void document.execCommand(cmd);
         if (!drafted) return;
