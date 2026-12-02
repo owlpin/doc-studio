@@ -36,7 +36,7 @@ const STEPS: Step[] = [
     targets: ["preview-toolbar", "preview"],
     side: "bottom",
     title: "审阅 AI 的修改",
-    body: `AI 改动的地方会标出来，可以逐处接受或拒绝、撤销、左右并排对比。满意后 ${MOD}S 保存，也能用 Excel / WPS / Word 打开继续编辑。`,
+    body: `AI 改动的地方会标出来，不满意可以撤销。满意后点「保存」；要把文件存到电脑上，点右上角「导出」。也能用 Excel / WPS / Word 打开继续编辑。`,
   },
   {
     targets: ["settings"],

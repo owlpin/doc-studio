@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Columns2, GitCompare, Save, FileSpreadsheet, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Columns2, Download, GitCompare, FileSpreadsheet, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
@@ -267,50 +267,68 @@ function PreviewPanelImpl({
     [drafted, undo, redo],
   );
 
-  async function commit() {
-    if (!doc || !bridge) return;
-    if (aiBusy) return flash(AI_BUSY);
+  /** Save the changes as a new version; resolves to its id (null: failed). `quiet`: no notice on success. */
+  async function commit(quiet = false): Promise<string | null> {
+    if (!doc || !bridge) return null;
+    if (aiBusy) return (flash(AI_BUSY), null);
     const id = doc.id;
     beginOp(id, "version");
     try {
       const { meta, warnings } = await bridge.drafts.commit(id);
-      flash(`已保存为「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+      if (!quiet || warnings.length) flash(`已另存一份「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
       // Only when the user is still on it: switching documents meanwhile must not be undone.
       if (shownId.current === id) onOpenDoc(meta.id);
+      return meta.id;
     } catch (e) {
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+      return null;
     } finally {
       endOp(id);
     }
   }
 
-  /** Save over this document; the previous file stays reachable as a backup in 版本对比. */
-  async function save() {
-    if (!doc || !bridge) return;
-    if (aiBusy) return flash(AI_BUSY);
+  /**
+   * Save over this document; the previous file stays reachable as a backup in 版本对比. Resolves to the
+   * saved document's id (a new version when this one can't be saved in place), null when not saved.
+   */
+  async function save(quiet = false): Promise<string | null> {
+    if (!doc || !bridge) return null;
+    if (aiBusy) return (flash(AI_BUSY), null);
     if (!canSaveInPlace) {
-      if (doc.ext === "csv") flash("CSV 只能保存一个工作表，已改为保存为新版本（.xlsx）");
-      return void commit();
+      if (doc.ext === "csv") flash("CSV 只能保存一个工作表，已改为另存一份 .xlsx");
+      return commit(quiet && doc.ext !== "csv");
     }
     if (
       dependents.length &&
       !window.confirm(
-        `「${dependents.map((d) => d.name).join("」「")}」是基于当前版本生成的。保存后，它们与「上一版本」的对比将以保存后的内容为准。\n\n继续保存？（如需保留当前版本原样，请选择「保存为新版本」）`,
+        `「${dependents.map((d) => d.name).join("」「")}」是基于当前版本生成的。保存后，它们与「上一版本」的对比将以保存后的内容为准。\n\n继续保存？（如需保留当前版本原样，请选择「另存一份」）`,
       )
     )
-      return;
+      return null;
     const id = doc.id;
     beginOp(id, "save");
     try {
       const { warnings } = await bridge.drafts.save(id);
-      const hint = firstSave() ? `。${MOD}S 现在直接保存到当前文档，要另存一个新版本请用 ${SAVE_VERSION_KEY}` : "";
-      flash(`已保存${warnings.length ? `（${warnings.join("；")}）` : "，保存前的内容可在「与其他版本对比」中查看或恢复"}${hint}`);
+      if (warnings.length) flash(`已保存（${warnings.join("；")}）`);
+      else if (!quiet) flash(firstSave() ? "已保存（之前的内容已自动备份）。要把文件存到电脑上，点右上角「导出」" : "已保存（之前的内容已自动备份）");
+      return id;
     } catch (e) {
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+      return null;
     } finally {
       endOp(id);
       await loadRef.current();
     }
+  }
+
+  /** Put the file on the computer (Save As dialog); unsaved changes are saved first. */
+  async function exportDoc() {
+    if (!doc) return;
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再导出");
+    if (mode === "clean") return onSave(doc.id, excel?.sheet);
+    if (busy) return;
+    const id = await save(true);
+    if (id) onSave(id, excel?.sheet);
   }
 
   const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
@@ -355,8 +373,7 @@ function PreviewPanelImpl({
         if (mode === "draft") void commit();
         else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "没有未保存的修改");
       } else if (cmd === "saveAs") {
-        if (mode === "clean") onSave(doc.id, excel?.sheet);
-        else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "有未保存的修改：先保存再导出");
+        void exportDoc();
       } else if (cmd === "discard") {
         if (busy) return;
         if (mode === "draft") discard();
@@ -453,13 +470,22 @@ function PreviewPanelImpl({
           >
             <ClientAppIcon app={clientApp} />
           </IconButton>
-          <IconButton
-            label={mode === "clean" ? `另存为…（${SAVE_AS_KEY}）` : "有未保存的修改：先保存再导出"}
-            disabled={mode !== "clean"}
-            onClick={() => onSave(doc.id, excel?.sheet)}
-          >
-            <Save />
-          </IconButton>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span>
+                <Button variant="outline" size="xs" className="ml-1" disabled={mode === "review" || busy || (mode === "draft" && aiBusy)} onClick={() => void exportDoc()}>
+                  <Download /> 导出
+                </Button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent>
+              {mode === "review"
+                ? "先接受或拒绝 AI 提议的修改，再导出"
+                : mode === "draft" && aiBusy
+                  ? AI_BUSY
+                  : `把文件存到电脑上${mode === "draft" ? "（会先保存修改）" : ""}（${SAVE_AS_KEY}）`}
+            </TooltipContent>
+          </Tooltip>
         </div>
       </div>
 
@@ -467,7 +493,7 @@ function PreviewPanelImpl({
         <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5">
           <span className="size-1.5 shrink-0 rounded-full bg-sky-500" />
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={drafted.draft.entries.map((e) => e.label).join("、")}>
-            <span className="font-medium text-foreground">{unsaved} 处未保存的修改</span>
+            <span className="font-medium text-foreground">{unsaved} 处修改还没保存</span>
             {" · "}
             {drafted.draft.entries.slice(-3).map((e) => e.label).join("、")}
           </span>
@@ -479,14 +505,14 @@ function PreviewPanelImpl({
             size="xs"
             disabled={busy || aiBusy}
             onClick={() => void commit()}
-            title={aiBusy ? AI_BUSY : `另存为一个新版本，当前版本不变（${canSaveInPlace ? SAVE_VERSION_KEY : `${MOD}S`}）`}
+            title={aiBusy ? AI_BUSY : `另外保存一份，当前文档保持不变（${canSaveInPlace ? SAVE_VERSION_KEY : `${MOD}S`}）`}
           >
             {saving === "version" ? (
               <>
                 <Loader2 className="animate-spin" /> 保存中…
               </>
             ) : (
-              "保存为新版本"
+              "另存一份"
             )}
           </Button>
           {canSaveInPlace && (
@@ -494,7 +520,7 @@ function PreviewPanelImpl({
               size="xs"
               disabled={busy || aiBusy}
               onClick={() => void save()}
-              title={aiBusy ? AI_BUSY : `保存到当前版本，保存前的内容会自动备份（${MOD}S）`}
+              title={aiBusy ? AI_BUSY : `保存到当前文档，之前的内容会自动备份（${MOD}S）`}
             >
               {saving === "save" ? (
                 <>
@@ -527,7 +553,7 @@ function PreviewPanelImpl({
             左侧是<span className="font-medium text-foreground">{backupLabel(versus)}</span>的内容
           </span>
           <Button variant="ghost" size="xs" onClick={() => onSave(versus.id)}>
-            另存为…
+            导出…
           </Button>
           <Button
             size="xs"
@@ -544,7 +570,7 @@ function PreviewPanelImpl({
         <Suspense fallback={null}>
           <CompareView
             spec={{ kind: "versions", leftId: versus.id, rightId: doc.id }}
-            labels={[versus.backupOf ? backupLabel(versus) : versus.name, `${doc.name}${unsaved ? "（已保存的内容，不含草稿）" : ""}`]}
+            labels={[versus.backupOf ? backupLabel(versus) : versus.name, `${doc.name}${unsaved ? "（已保存的内容，不含未保存的修改）" : ""}`]}
             onClose={() => setVersusId(null)}
           />
         </Suspense>

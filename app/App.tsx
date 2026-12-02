@@ -352,7 +352,7 @@ export function App() {
   useEffect(() => {
     if (!bridge) return;
     const offImported = bridge.onExternalImported((e) => {
-      flash(`${e.updated ? "已更新" : "已从客户端导入修改"}：${e.name}${e.sourceHasDraft ? "（原文档的 AI 草稿仍保留）" : ""}`);
+      flash(`${e.updated ? "已更新" : "已从客户端导入修改"}：${e.name}${e.sourceHasDraft ? "（原文档里还没保存的 AI 修改仍保留）" : ""}`);
       setActiveId((cur) => (cur === e.sourceId || cur === e.docId ? e.docId : cur));
     });
     const offError = bridge.onExternalError(flash);

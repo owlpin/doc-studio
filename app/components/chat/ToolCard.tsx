@@ -285,7 +285,7 @@ function DraftResult({ docId, name, status, changes }: { docId: string; name: st
           status === "pending" ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
         )}
       >
-        {status === "pending" ? "待确认" : "已应用到草稿"}
+        {status === "pending" ? "待确认" : "已修改，待保存"}
       </span>
       <span className="truncate font-medium">{name}</span>
       {parts.length > 0 && <span className="shrink-0 text-muted-foreground">{parts.join("，")}</span>}
@@ -306,7 +306,7 @@ function DocResult({ docId, name, extra }: { docId: string; name: string; extra?
         <ExternalLink /> 打开
       </Button>
       <Button variant="ghost" size="xs" onClick={() => saveDoc(docId)}>
-        <Download /> 另存为
+        <Download /> 导出
       </Button>
     </div>
   );

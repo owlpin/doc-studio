@@ -726,7 +726,7 @@ export function ChatPanel({
           {pending && <ThinkingIndicator key={pending.label} label={pending.label} />}
           {stuck && (
             <div className="my-3 flex items-center gap-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
-              <div className="min-w-0 flex-1">这个对话的后台任务已经中断（应用重启时还没完成），无法继续，也无法停止。已经写入草稿的修改不受影响。</div>
+              <div className="min-w-0 flex-1">这个对话的后台任务已经中断（应用重启时还没完成），无法继续，也无法停止。AI 已经做的修改不受影响。</div>
               <Button size="sm" className="shrink-0" onClick={startNewSession}>
                 开始新会话
               </Button>
@@ -734,7 +734,7 @@ export function ChatPanel({
           )}
           {agent.error && inactive && (
             <div className="flex items-center gap-3 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm">
-              <div className="min-w-0 flex-1 text-destructive">这个对话已经结束（后台服务重启过），不能再发消息了。已经写入草稿或保存的文档不受影响。</div>
+              <div className="min-w-0 flex-1 text-destructive">这个对话已经结束（后台服务重启过），不能再发消息了。AI 已经做的修改和保存的文档不受影响。</div>
               <Button size="sm" className="shrink-0" onClick={resendInNewSession}>
                 在新会话中重新发送
               </Button>
@@ -1017,7 +1017,7 @@ function HistoryMenu({
                     // not a selection of the conversation
                     ev.preventDefault();
                     ev.stopPropagation();
-                    if (!window.confirm(`删除对话「${e.title ?? "未命名对话"}」？删除后不能在历史对话中找回，已写入草稿或保存的文档不受影响。`)) return;
+                    if (!window.confirm(`删除对话「${e.title ?? "未命名对话"}」？删除后不能在历史对话中找回，AI 已经做的修改和保存的文档不受影响。`)) return;
                     onDelete(e.sessionId);
                     setList(listGroupSessions(groupKey).list);
                   }}
