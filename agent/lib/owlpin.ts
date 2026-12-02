@@ -109,7 +109,6 @@ async function newerAccess(old: string, waitMs: number, pollMs: number): Promise
 /** An AI SDK model through Owlpin Gateway, authenticated as the signed-in user. */
 export async function createOwlpinModel(auth: OwlpinAuth): Promise<LanguageModelV4> {
   const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
-  // The provider name is our own, so eve attaches no vendor tools (web_search) to it.
   return createOpenAICompatible({
     name: "owlpin",
     baseURL: `${owlpinApiBase()}/v1`,

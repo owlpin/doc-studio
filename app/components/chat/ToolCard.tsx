@@ -5,7 +5,6 @@ import { LazyChart } from "@/components/chart/LazyChart";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { useDocActions } from "@/hooks/useDocActions";
-import { searchSources } from "@/lib/search-sources";
 import { RUNNING_TOOL_STATES as RUNNING } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
 
@@ -35,11 +34,6 @@ function displayLabel(part: ToolPart): string {
   if (part.kind === "skill" || skill) {
     const name = skill ?? part.name;
     return `加载技能：${SKILL_LABEL[name] ?? name}`;
-  }
-  if (part.name === "web_search") {
-    // eve labels searches "Search <query>".
-    const query = /^Search\b[:\s]*(.*)$/i.exec(part.label ?? "")?.[1]?.trim();
-    return query ? `联网搜索：${query}` : "联网搜索";
   }
   return part.label ?? part.name;
 }
@@ -229,21 +223,6 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
       return <DocResult docId={out.newDocId} name={out.name} extra={`约 ${out.words} 字`} />;
     case "doc_list":
       return <p className="text-muted-foreground">共 {(out.docs as unknown[]).length} 个版本</p>;
-    case "web_search": {
-      const sources = searchSources(out);
-      if (!sources.length) return null;
-      return (
-        <ul className="space-y-0.5">
-          {sources.map((s) => (
-            <li key={s.url} className="truncate">
-              <a href={s.url} target="_blank" rel="noreferrer" className="text-primary hover:underline" title={s.url}>
-                {s.title || s.url}
-              </a>
-            </li>
-          ))}
-        </ul>
-      );
-    }
     default:
       return null;
   }

@@ -366,7 +366,6 @@ function apiActive(p: ApiProfile): ActiveModel {
 /** The AI SDK model for an official API, with its key. */
 export async function createApiModel(baseURL: string, key: string, model: string): Promise<LanguageModelV4> {
   const { createOpenAICompatible } = await import("@ai-sdk/openai-compatible");
-  // A neutral provider name: eve attaches no vendor tools (web_search) to it.
   return createOpenAICompatible({ name: "doc-studio-api", baseURL, apiKey: key, fetch: timedFetch(fetch), includeUsage: true })(
     model,
   ) as LanguageModelV4;

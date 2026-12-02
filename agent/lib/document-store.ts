@@ -212,16 +212,6 @@ export class DocumentStore {
   async remove(id: string): Promise<void> {
     await rm(this.dirOf(id), { recursive: true, force: true });
   }
-
-  /** Append one JSON line to the workspace audit log. */
-  async audit(entry: Record<string, unknown>): Promise<void> {
-    await mkdir(this.root, { recursive: true });
-    const { appendFile } = await import("node:fs/promises");
-    await appendFile(
-      path.join(this.root, "audit.jsonl"),
-      JSON.stringify({ at: new Date().toISOString(), ...entry }) + "\n",
-    );
-  }
 }
 
 function newId(): string {
