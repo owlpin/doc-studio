@@ -275,7 +275,7 @@ function PreviewPanelImpl({
     beginOp(id, "version");
     try {
       const { meta, warnings } = await bridge.drafts.commit(id);
-      if (!quiet || warnings.length) flash(`已另存一份「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+      if (!quiet || warnings.length) flash(`已保存为「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
       // Only when the user is still on it: switching documents meanwhile must not be undone.
       if (shownId.current === id) onOpenDoc(meta.id);
       return meta.id;
@@ -295,13 +295,13 @@ function PreviewPanelImpl({
     if (!doc || !bridge) return null;
     if (aiBusy) return (flash(AI_BUSY), null);
     if (!canSaveInPlace) {
-      if (doc.ext === "csv") flash("CSV 只能保存一个工作表，已改为另存一份 .xlsx");
+      if (doc.ext === "csv") flash("CSV 只能保存一个工作表，已改为保存为新版本（.xlsx）");
       return commit(quiet && doc.ext !== "csv");
     }
     if (
       dependents.length &&
       !window.confirm(
-        `「${dependents.map((d) => d.name).join("」「")}」是基于当前版本生成的。保存后，它们与「上一版本」的对比将以保存后的内容为准。\n\n继续保存？（如需保留当前版本原样，请选择「另存一份」）`,
+        `「${dependents.map((d) => d.name).join("」「")}」是基于当前版本生成的。保存后，它们与「上一版本」的对比将以保存后的内容为准。\n\n继续保存？（如需保留当前版本原样，请选择「保存为新版本」）`,
       )
     )
       return null;
@@ -310,7 +310,7 @@ function PreviewPanelImpl({
     try {
       const { warnings } = await bridge.drafts.save(id);
       if (warnings.length) flash(`已保存（${warnings.join("；")}）`);
-      else if (!quiet) flash(firstSave() ? "已保存（之前的内容已自动备份）。要把文件存到电脑上，点右上角「导出」" : "已保存（之前的内容已自动备份）");
+      else if (!quiet) flash(firstSave() ? "已保存，保存前的内容可在「与其他版本对比」中查看或恢复。要把文件存到电脑上，点右上角「另存为」" : "已保存，保存前的内容可在「与其他版本对比」中查看或恢复");
       return id;
     } catch (e) {
       flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
@@ -324,7 +324,7 @@ function PreviewPanelImpl({
   /** Put the file on the computer (Save As dialog); unsaved changes are saved first. */
   async function exportDoc() {
     if (!doc) return;
-    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再导出");
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再另存为");
     if (mode === "clean") return onSave(doc.id, excel?.sheet);
     if (busy) return;
     const id = await save(true);
@@ -474,16 +474,16 @@ function PreviewPanelImpl({
             <TooltipTrigger asChild>
               <span>
                 <Button variant="outline" size="xs" className="ml-1" disabled={mode === "review" || busy || (mode === "draft" && aiBusy)} onClick={() => void exportDoc()}>
-                  <Download /> 导出
+                  <Download /> 另存为
                 </Button>
               </span>
             </TooltipTrigger>
             <TooltipContent>
               {mode === "review"
-                ? "先接受或拒绝 AI 提议的修改，再导出"
+                ? "先接受或拒绝 AI 提议的修改，再另存为"
                 : mode === "draft" && aiBusy
                   ? AI_BUSY
-                  : `把文件存到电脑上${mode === "draft" ? "（会先保存修改）" : ""}（${SAVE_AS_KEY}）`}
+                  : `另存为…${mode === "draft" ? "（会先保存修改）" : ""}（${SAVE_AS_KEY}）`}
             </TooltipContent>
           </Tooltip>
         </div>
@@ -493,7 +493,7 @@ function PreviewPanelImpl({
         <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5">
           <span className="size-1.5 shrink-0 rounded-full bg-sky-500" />
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={drafted.draft.entries.map((e) => e.label).join("、")}>
-            <span className="font-medium text-foreground">{unsaved} 处修改还没保存</span>
+            <span className="font-medium text-foreground">{unsaved} 处未保存的修改</span>
             {" · "}
             {drafted.draft.entries.slice(-3).map((e) => e.label).join("、")}
           </span>
@@ -505,14 +505,14 @@ function PreviewPanelImpl({
             size="xs"
             disabled={busy || aiBusy}
             onClick={() => void commit()}
-            title={aiBusy ? AI_BUSY : `另外保存一份，当前文档保持不变（${canSaveInPlace ? SAVE_VERSION_KEY : `${MOD}S`}）`}
+            title={aiBusy ? AI_BUSY : `另存为一个新版本，当前版本不变（${canSaveInPlace ? SAVE_VERSION_KEY : `${MOD}S`}）`}
           >
             {saving === "version" ? (
               <>
                 <Loader2 className="animate-spin" /> 保存中…
               </>
             ) : (
-              "另存一份"
+              "保存为新版本"
             )}
           </Button>
           {canSaveInPlace && (
@@ -520,7 +520,7 @@ function PreviewPanelImpl({
               size="xs"
               disabled={busy || aiBusy}
               onClick={() => void save()}
-              title={aiBusy ? AI_BUSY : `保存到当前文档，之前的内容会自动备份（${MOD}S）`}
+              title={aiBusy ? AI_BUSY : `保存到当前版本，保存前的内容会自动备份（${MOD}S）`}
             >
               {saving === "save" ? (
                 <>
@@ -553,7 +553,7 @@ function PreviewPanelImpl({
             左侧是<span className="font-medium text-foreground">{backupLabel(versus)}</span>的内容
           </span>
           <Button variant="ghost" size="xs" onClick={() => onSave(versus.id)}>
-            导出…
+            另存为…
           </Button>
           <Button
             size="xs"

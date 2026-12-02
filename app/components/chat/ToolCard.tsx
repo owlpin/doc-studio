@@ -306,7 +306,7 @@ function DocResult({ docId, name, extra }: { docId: string; name: string; extra?
         <ExternalLink /> 打开
       </Button>
       <Button variant="ghost" size="xs" onClick={() => saveDoc(docId)}>
-        <Download /> 导出
+        <Download /> 另存为
       </Button>
     </div>
   );

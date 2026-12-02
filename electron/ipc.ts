@@ -195,7 +195,7 @@ export function registerIpc(opts: {
             { name: "Excel 工作簿", extensions: [["xls", "xlsm", "csv"].includes(meta.ext) ? meta.ext : "xlsx"] },
             { name: "CSV（当前工作表）", extensions: ["csv"] },
           ];
-    const res = await dialog.showSaveDialog(win, { title: "导出到电脑", defaultPath: meta.name, filters });
+    const res = await dialog.showSaveDialog(win, { title: "另存为", defaultPath: meta.name, filters });
     if (res.canceled || !res.filePath) return null;
     const src = store.filePath(meta);
     const wantCsv = path.extname(res.filePath).toLowerCase() === ".csv" && meta.ext !== "csv";
