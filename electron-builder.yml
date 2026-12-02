@@ -18,12 +18,14 @@ files:
 extraResources:
   - from: resources/samples
     to: samples
-# Auto-update source (electron/updater.ts): the Tencent Cloud COS folder `npm run release:upload` fills, served by its CDN
-# (or COS's own domain: https://<bucket>-<appid>.cos.<region>.myqcloud.com/doc-studio/). The bucket is private; a bucket policy lets anyone GetObject/HeadObject under doc-studio/*.
-# Written into the package as resources/app-update.yml. Switch to the CDN domain once one is set up.
+# Auto-update source (electron/updater.ts): the Tencent Cloud COS folder `npm run release:upload` fills, served by
+# EdgeOne at download.owlpin.cn (origin: the COS bucket; *.yml and download/ aren't cached at the edge). The bucket is
+# private; a bucket policy lets anyone GetObject/HeadObject under doc-studio/*, which the edge and the clients built
+# before 0.1.5 (they read COS's own domain, https://doc-studio-updates-1255756026.cos.ap-shanghai.myqcloud.com/doc-studio/) rely on.
+# Written into the package as resources/app-update.yml.
 publish:
   provider: generic
-  url: https://doc-studio-updates-1255756026.cos.ap-shanghai.myqcloud.com/doc-studio/
+  url: https://download.owlpin.cn/doc-studio/
 mac:
   icon: icon.icns
   category: public.app-category.productivity

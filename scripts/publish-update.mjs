@@ -1,4 +1,4 @@
-// Uploads a release to the auto-update source: a Tencent Cloud COS bucket (behind the CDN set as `publish.url`
+// Uploads a release to the auto-update source: a Tencent Cloud COS bucket (behind the EdgeOne domain set as `publish.url`
 // in electron-builder.yml). Every installer the update feeds in release/ name, with its .blockmap (differential
 // downloads), and this version's Mac dmgs, then the feeds themselves (latest.yml, latest-mac.yml) LAST, so clients never see a
 // version whose files aren't there yet. Feeds are stored with Cache-Control: no-cache (still set the CDN not to
