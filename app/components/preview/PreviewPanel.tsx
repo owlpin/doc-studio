@@ -118,8 +118,18 @@ function PreviewPanelImpl({
   // Runs after the reset above: going to a selection on another sheet (or in a document just opened).
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (reveal && reveal.n !== revealDone && "sheet" in reveal.at && reveal.at.docId === doc?.id) setSheet(reveal.at.sheet);
-  }, [reveal, doc?.id]);
+    if (!reveal || reveal.n === revealDone || !("sheet" in reveal.at) || reveal.at.docId !== doc?.id) return;
+    const name = reveal.at.sheet; // "": the sheet shown now
+    if (!name) return;
+    const sheets = preview?.kind === "excel" && preview.docId === doc?.id ? preview.sheets : undefined;
+    const hit = sheets?.find((s) => s.name.toLowerCase() === name.toLowerCase());
+    if (sheets && !hit) {
+      flash(`没有找到工作表「${name}」`);
+      setRevealDone(reveal.n);
+      return;
+    }
+    setSheet(hit?.name ?? name);
+  }, [reveal, doc?.id, preview?.kind === "excel" && preview.docId === doc?.id]);
   /** The last selection gone to: not selected again when its sheet or document is shown later. */
   const [revealDone, setRevealDone] = useState<number | null>(null);
   const revealHere = reveal && reveal.n !== revealDone && reveal.at.docId === doc?.id ? reveal : null;
@@ -596,7 +606,7 @@ function PreviewPanelImpl({
                 onSelectionChange={onSheetSelection}
                 selected={hasSelection}
                 onPin={onPinSelection}
-                reveal={revealHere && "sheet" in revealHere.at && revealHere.at.sheet === excel.sheet ? { sel: revealHere.at.sel, n: revealHere.n } : null}
+                reveal={revealHere && "sheet" in revealHere.at && (revealHere.at.sheet === "" || revealHere.at.sheet.toLowerCase() === excel.sheet.toLowerCase()) ? { sel: revealHere.at.sel, n: revealHere.n } : null}
                 onRevealed={onRevealed}
               />
             </Suspense>

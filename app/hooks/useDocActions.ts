@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import type { DocMeta } from "@/lib/bridge";
+import type { CellRef } from "@/lib/cell-ref";
 
 export type DocActions = {
   openDoc: (docId: string) => void;
@@ -10,7 +11,9 @@ export type DocActions = {
   docs: DocMeta[];
   /** Go to the selection a reference token (`[汇总!A7:B10]`) in a message stands for; false when it is unknown. */
   revealToken: (token: string) => boolean;
+  /** Go to a range (`销售!D2:D200`; no sheet: the one shown) in the spreadsheet open in the preview. */
+  revealRange: (ref: CellRef) => void;
 };
 
-export const DocActionsContext = createContext<DocActions>({ openDoc: () => {}, saveDoc: () => {}, openExternal: () => {}, docs: [], revealToken: () => false });
+export const DocActionsContext = createContext<DocActions>({ openDoc: () => {}, saveDoc: () => {}, openExternal: () => {}, docs: [], revealToken: () => false, revealRange: () => {} });
 export const useDocActions = () => useContext(DocActionsContext);

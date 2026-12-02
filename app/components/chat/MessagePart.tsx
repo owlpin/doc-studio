@@ -15,7 +15,7 @@ export function MessagePart({ part, role }: { part: EveMessagePart; role: string
       return role === "user" ? (
         <UserText text={part.text} />
       ) : (
-        <Markdown text={part.text} />
+        <AssistantText text={part.text} />
       );
     case "reasoning":
       return (
@@ -43,6 +43,12 @@ export function MessagePart({ part, role }: { part: EveMessagePart; role: string
     default:
       return null;
   }
+}
+
+/** An assistant reply: cell references in it go to that range in the open spreadsheet. */
+function AssistantText({ text }: { text: string }) {
+  const { revealRange } = useDocActions();
+  return <Markdown text={text} onCellRef={revealRange} />;
 }
 
 /** A user message, with `@文件名` references shown as links to the documents and selection tokens as chips. */

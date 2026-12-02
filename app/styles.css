@@ -95,6 +95,7 @@
   .markdown a { @apply text-sky-600 underline underline-offset-2; }
   .markdown blockquote { @apply my-3 border-l-2 pl-3 text-muted-foreground; }
   .markdown code { @apply rounded bg-muted px-1 py-0.5 font-mono text-[0.85em]; }
+  .markdown code.cell-ref { @apply cursor-pointer text-sky-700 underline decoration-dotted underline-offset-2 hover:bg-sky-100 dark:text-sky-400 dark:hover:bg-sky-950; }
   .markdown pre { @apply my-3 overflow-x-auto rounded-md bg-muted p-3 text-xs; }
   .markdown pre code { @apply bg-transparent p-0; }
   .markdown table { @apply my-3 block w-max max-w-full overflow-x-auto border-collapse text-xs; }

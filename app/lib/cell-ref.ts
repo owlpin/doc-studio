@@ -1,0 +1,47 @@
+/**
+ * Cell references the assistant writes in its replies (`销售!D2:D200`, `'一季度 明细'!B5`, `C:C`):
+ * shown as links that go to that range in the preview, so a reader doesn't need to know A1 notation.
+ */
+import type { SheetSelection } from "@/components/preview/SheetPreview";
+
+export type CellRef = { sheet: string | null; sel: SheetSelection };
+
+const MAX_ROW = 1_048_575;
+const REF = /^(?:(?:'((?:[^']|'')+)'|([^\s!'"`[\]]+))[!！])?\$?([A-Za-z]{1,3})\$?(\d*)(?::\$?([A-Za-z]{1,3})\$?(\d*))?$/;
+
+function col(letters: string) {
+  let n = 0;
+  for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+  return n - 1;
+}
+
+/** `销售!D2:D200` → { sheet: "销售", sel }; null when the text isn't a cell or range reference. */
+export function parseCellRef(text: string): CellRef | null {
+  const m = REF.exec(text.trim());
+  if (!m) return null;
+  const sheet = m[1] !== undefined ? m[1].replace(/''/g, "'") : (m[2] ?? null);
+  const [, , , c0s, r0s, c1s, r1s] = m;
+  const c0 = col(c0s!);
+  if (c0 > 16_383) return null;
+  if (c1s === undefined) {
+    // A single cell needs a row: "SUM" or "ABC" alone is a word, not a reference.
+    if (!r0s) return null;
+    const r = Number(r0s) - 1;
+    return r < 0 || r > MAX_ROW ? null : { sheet, sel: { r0: r, r1: r, c0, c1: c0 } };
+  }
+  const c1 = col(c1s);
+  if (c1 > 16_383 || Boolean(r0s) !== Boolean(r1s)) return null;
+  const ra = r0s ? Number(r0s) - 1 : 0;
+  const rb = r1s ? Number(r1s) - 1 : MAX_ROW;
+  if (ra < 0 || rb < 0 || ra > MAX_ROW || rb > MAX_ROW) return null;
+  return { sheet, sel: { r0: Math.min(ra, rb), r1: Math.max(ra, rb), c0: Math.min(c0, c1), c1: Math.max(c0, c1) } };
+}
+
+const decode = (s: string) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e]!);
+
+/** Mark `<code>` spans holding a cell reference in sanitized HTML (adds only a fixed class and role). */
+export function markCellRefs(html: string): string {
+  return html.replace(/<code>([^<]{2,80})<\/code>/g, (whole, inner: string) =>
+    parseCellRef(decode(inner)) ? `<code class="cell-ref" role="button" tabindex="0" title="在表格中查看">${inner}</code>` : whole,
+  );
+}

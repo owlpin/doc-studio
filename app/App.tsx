@@ -16,6 +16,7 @@ import { isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import type { FileRef } from "@/lib/mentions";
 import { modOnly, openLayer } from "@/lib/keys";
+import type { CellRef } from "@/lib/cell-ref";
 import { type ContextSelection, type PinnedSelection, pinSelection, toContextSelection } from "@/lib/selections";
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
@@ -129,6 +130,14 @@ export function App() {
       return Boolean(sel);
     },
     [revealSelection],
+  );
+  /** A range the assistant mentioned (`销售!D2:D200`): go to it in the spreadsheet shown now. */
+  const revealRange = useCallback(
+    (ref: CellRef) => {
+      if (!activeId || activeDoc?.format !== "excel") return;
+      setReveal({ at: { docId: activeId, sheet: ref.sheet ?? "", sel: ref.sel }, n: Date.now() });
+    },
+    [activeId, activeDoc?.format],
   );
   /** The draft left by a chat panel that went away (another document's group): the next panel takes it. */
   const carryDraft = useCallback((text: string) => {
@@ -334,8 +343,9 @@ export function App() {
         void bridge?.openExternal(id).catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
       docs,
       revealToken,
+      revealRange,
     }),
-    [flash, docs, revealToken],
+    [flash, docs, revealToken, revealRange],
   );
 
   // Saves made in Word/Excel/WPS arrive as versions: say so, and follow them from the document that was opened.
