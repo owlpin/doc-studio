@@ -23,6 +23,7 @@ const FAILED = new Set(["failed", "rejected", "cancelled"]);
 const SKILL_LABEL: Record<string, string> = {
   "excel-analysis": "表格分析",
   "data-cleaning": "数据清洗",
+  "excel-building": "公式与制表",
   "report-writing": "报告撰写",
   "word-editing": "文档编辑",
   "word-writing": "文档写作",
