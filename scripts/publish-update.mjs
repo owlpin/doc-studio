@@ -1,6 +1,6 @@
 // Uploads a release to the auto-update source: a Tencent Cloud COS bucket (behind the CDN set as `publish.url`
 // in electron-builder.yml). Every installer the update feeds in release/ name, with its .blockmap (differential
-// downloads), then the feeds themselves (latest.yml, latest-mac.yml) LAST, so clients never see a
+// downloads), and this version's Mac dmgs, then the feeds themselves (latest.yml, latest-mac.yml) LAST, so clients never see a
 // version whose files aren't there yet. Feeds are stored with Cache-Control: no-cache (still set the CDN not to
 // cache *.yml, or clients keep seeing the old version until it expires).
 //
@@ -41,6 +41,11 @@ for (const feed of feeds) {
   feedUploads.push({ file: feed, name: feed });
 }
 if (!feedUploads.length) throw new Error(`no update feed for ${version} in release/ (run a dist script first)`);
+// Mac dmgs aren't in latest-mac.yml (dmg.writeUpdateInfo: false): they're only for first installs, via the
+// website's download links below, so they're uploaded on their own, without a blockmap.
+for (const file of local.filter((f) => f.endsWith(".dmg") && f.includes(`-${version}-`))) {
+  if (!uploads.some((u) => u.file === file)) uploads.push({ file, name: file });
+}
 
 /** Fixed download links for the website: download/<name> is a copy of this release's installer. */
 const DOWNLOAD_LINKS = [
