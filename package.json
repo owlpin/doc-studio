@@ -1,6 +1,6 @@
 {
   "name": "doc-studio",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "UNLICENSED",
   "type": "module",
   "imports": {
