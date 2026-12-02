@@ -11,9 +11,9 @@ description: 用户要求在表格里写公式、加计算列、搭建预算表/
 - **假设和写死的数字要写明出处**：放在相邻单元格或表末的「说明」区，例如「增长率 8%：用户提供」「汇率 7.10：来源 + 日期」。
 
 ## 公式怎么写
-- 应用内不计算公式：`excel_edit` 写入的公式在预览里没有结果，用 Excel/WPS 打开时才计算。所以写之前要自己核对：
-  - 先写 2–3 个公式，用 `excel_read_range` 看引用的行列是不是想要的数据（错一行、范围少一行不会报错，只会算错）；确认后再用 `formula` 加 `{row}` 铺满整列。
-  - 关键合计可以用 `excel_query` 算一遍，在回复里写出"打开后合计应为 xxx"，方便用户核对。
+- 应用内会计算常用函数（四则运算、SUM/AVERAGE/COUNT/MIN/MAX、SUMIF(S)/COUNTIF(S)/AVERAGEIF(S)、IF/IFERROR/AND/OR、VLOOKUP/INDEX/MATCH、ROUND、LEFT/MID/RIGHT/TRIM/LEN、YEAR/MONTH/DAY 等），写入后预览和 `excel_read_range` 里直接有结果。`TEXT`、`TODAY`、`DATE` 等其他函数在应用内没有结果，用 Excel/WPS 打开时才计算。写公式时：
+  - 先写 2–3 个公式，用 `excel_read_range` 看引用的行列和算出的结果对不对（错一行、范围少一行不会报错，只会算错）；确认后再用 `formula` 加 `{row}` 铺满整列。
+  - 关键合计可以用 `excel_query` 再算一遍核对；公式结果在应用内显示不出来时，在回复里写出"打开后合计应为 xxx"。
 - 优先用兼容性最好的函数：`SUM`、`SUMIFS`、`COUNTIFS`、`AVERAGEIFS`、`INDEX`+`MATCH`、`IFERROR`、`SUMPRODUCT`、`ROUND`。查找匹配首选 `INDEX/MATCH`；`XLOOKUP`、`TEXTJOIN`、`IFS`、`MAXIFS` 等新函数在 Excel 2016 及更早版本会显示 `#NAME?`，用户没要求时不用。
 - 不要用动态数组函数（`FILTER`、`SORT`、`UNIQUE`、`SEQUENCE`、`LET` 等），写入后只会显示一个值，工具会直接拒绝。排序用 `excel_edit` 的 `sort`，筛选、去重用 `excel_transform` 或 `excel_query` 生成结果后再写入。
 - 引用别的工作表时，表名含空格或特殊字符要加单引号：`='一季度 明细'!B5`。
@@ -40,4 +40,4 @@ description: 用户要求在表格里写公式、加计算列、搭建预算表/
 
 ## 完成后
 - 用 `excel_read_range` 抽查几处公式和格式，告诉用户：写了哪些公式、在哪里、打开后应得到的关键数值，以及做了哪些假设。
-- 提醒用户在预览中确认后点「保存为新版本」，在 Excel/WPS 中打开即可看到计算结果。
+- 提醒用户在预览中确认结果，满意后保存。

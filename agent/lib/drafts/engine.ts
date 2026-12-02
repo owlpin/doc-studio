@@ -1,5 +1,7 @@
 import { compareTextNumeric, spliceAll } from "../array";
 import { colLetter } from "../formats/excel/a1";
+import { isExcelError } from "../formats/excel/expr";
+import { evaluateFormula, OutOfBudget, Unsupported, type Workbook } from "../formats/excel/formula-eval";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
 import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
 import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "./ops";
@@ -52,7 +54,7 @@ const owned = new WeakMap<SheetState, WeakSet<object>>();
 
 /** Wrap a parsed workbook as a draft starting point (shares arrays until first mutation). */
 export function initialState(wb: WorkbookGrid): DraftState {
-  return {
+  const state: DraftState = {
     definedNames: wb.definedNames,
     sheets: wb.sheets.map((g) => ({
       ...g,
@@ -63,6 +65,9 @@ export function initialState(wb: WorkbookGrid): DraftState {
       sheetOrigin: g.name,
     })),
   };
+  // Formulas saved without a cached result (written by other tools) show their value too.
+  recalc(state, "missing");
+  return state;
 }
 
 /** Same content, provenance reset to identity (diff a later step against this one). */
@@ -967,5 +972,102 @@ export function cloneState(state: DraftState): DraftState {
 }
 
 export function applyOps(state: DraftState, ops: DraftOp[]): string[] {
-  return ops.map((op) => applyOp(state, op));
+  const logs = ops.map((op) => applyOp(state, op));
+  if (state.sheets.some((s) => s.formulaCount > 0)) recalc(state, "all");
+  return logs;
+}
+
+/** Work units (cells scanned) one recalculation may spend; past it, remaining formulas keep their values. */
+const RECALC_BUDGET = 3_000_000;
+const UNSUPPORTED = Symbol("unsupported");
+
+/**
+ * Compute formula values so the preview shows results instead of blanks (Excel recalculates
+ * everything on open anyway). `missing`: only formulas without a value. `all`: also refresh values
+ * the draft's edits made stale. A formula the evaluator can't model keeps its value.
+ */
+export function recalc(state: DraftState, mode: "missing" | "all"): void {
+  const budget = { left: RECALC_BUDGET };
+  const index = new Map<string, number>();
+  state.sheets.forEach((s, i) => index.set(s.name.toLowerCase(), i));
+  const idx = (name: string) => index.get(name.toLowerCase()) ?? -1;
+  const results = new Map<string, Cell | typeof UNSUPPORTED>();
+  const computing = new Set<string>();
+  const wanted = (v: Cell) => mode === "all" || v === null;
+
+  const compute = (i: number, r: number, c: number): Cell => {
+    const s = state.sheets[i]!;
+    const existing = s.rows[r]?.[c] ?? null;
+    const key = `${i}:${r}:${c}`;
+    const done = results.get(key);
+    if (done === UNSUPPORTED) {
+      if (existing !== null) return existing;
+      throw new Unsupported("dependency");
+    }
+    if (done !== undefined) return done;
+    if (computing.has(key)) throw new Unsupported("circular reference");
+    computing.add(key);
+    try {
+      budget.left--;
+      const v = evaluateFormula(s.formulas[r]![c]!, wb, s.name, r, budget);
+      results.set(key, v);
+      return v;
+    } catch (e) {
+      if (!(e instanceof Unsupported)) throw e;
+      results.set(key, UNSUPPORTED);
+      if (existing !== null) return existing;
+      throw e;
+    } finally {
+      computing.delete(key);
+    }
+  };
+
+  const wb: Workbook = {
+    hasSheet: (name) => idx(name) >= 0,
+    rowCount: (name) => state.sheets[idx(name)]!.rows.length,
+    value(name, r, c) {
+      const i = idx(name);
+      const s = state.sheets[i]!;
+      const v = s.rows[r]?.[c] ?? null;
+      return s.formulas[r]?.[c] !== undefined && wanted(v) ? compute(i, r, c) : v;
+    },
+  };
+
+  outer: for (let i = 0; i < state.sheets.length; i++) {
+    const s = state.sheets[i]!;
+    if (!s.formulaCount) continue;
+    for (let r = 0; r < s.formulas.length; r++) {
+      const rec = s.formulas[r];
+      if (!rec) continue;
+      for (const k of Object.keys(rec)) {
+        const c = Number(k);
+        if (!wanted(s.rows[r]?.[c] ?? null)) continue;
+        try {
+          compute(i, r, c);
+        } catch (e) {
+          if (e instanceof OutOfBudget) break outer;
+          if (!(e instanceof Unsupported)) throw e;
+        }
+      }
+    }
+  }
+
+  for (const [key, v] of results) {
+    if (v === UNSUPPORTED) continue;
+    const [i, r, c] = key.split(":").map(Number) as [number, number, number];
+    const existing = state.sheets[i]!.rows[r]?.[c] ?? null;
+    if (!replaces(existing, v)) continue;
+    const s = own(state, i);
+    if (r >= s.rows.length || c >= s.colCount) continue;
+    rowW(s, r)[c] = v;
+  }
+}
+
+/** Whether a computed value should replace a cell's current one (tolerating float noise and date display text). */
+function replaces(existing: Cell, v: Cell): boolean {
+  if (existing === null || isExcelError(existing)) return existing !== v;
+  if (typeof existing === "number" && typeof v === "number") return Math.abs(existing - v) > 1e-9 * Math.max(1, Math.abs(existing), Math.abs(v));
+  // A cached "2025-01-04" (date-formatted result) is the same as our serial number.
+  if (typeof existing === "string" && typeof v === "number") return false;
+  return existing !== v;
 }
