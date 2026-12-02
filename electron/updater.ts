@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { UpdateState } from "./bridge-types";
 import { handle } from "./security";
+import { isStoreApp } from "./store-app";
 import { pickDmg } from "./update-files";
 
 type AutoUpdater = (typeof import("electron-updater"))["autoUpdater"];
@@ -95,11 +96,12 @@ export function updateUrlOverride(): string | undefined {
 
 /** Only packaged builds update themselves (or an unpackaged build given DOC_STUDIO_UPDATE_URL). */
 export function updatesEnabled(): boolean {
+  if (isStoreApp) return false; // the Microsoft Store updates it
   return app.isPackaged || Boolean(updateUrlOverride());
 }
 
 export function initUpdater({ enabled }: { enabled: boolean }) {
-  if (!enabled) state = { status: "disabled" };
+  if (!enabled) state = isStoreApp ? { status: "store" } : { status: "disabled" };
   handle("update:getState", () => state);
   handle("update:check", () => (enabled ? check() : state));
   handle("update:install", async () => {
@@ -120,7 +122,7 @@ export function initUpdater({ enabled }: { enabled: boolean }) {
 
 /** Menu → 检查更新…: check now (the About page shows the outcome). */
 export function checkNow() {
-  if (state.status !== "disabled") void check();
+  if (state.status !== "disabled" && state.status !== "store") void check();
 }
 
 function isHttps(url: string): boolean {

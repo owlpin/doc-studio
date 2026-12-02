@@ -57,19 +57,21 @@ function UpdateRow() {
   const text =
     state.status === "disabled"
       ? "开发模式下不检查更新"
-      : state.status === "checking"
-        ? "正在检查…"
-        : state.status === "not-available"
-          ? "已是最新版本"
-          : state.status === "downloading"
-            ? `正在下载 ${state.version} · ${state.percent}%`
-            : state.status === "downloaded"
-              ? `新版本 ${state.version} 已下载，重启后完成更新`
-              : state.status === "manual"
-                ? `发现新版本 ${state.version}，请下载安装包覆盖安装`
-                : state.status === "error"
-                  ? `检查更新失败：${state.message}`
-                  : "自动检查新版本";
+      : state.status === "store"
+        ? "由 Microsoft Store 自动更新"
+        : state.status === "checking"
+          ? "正在检查…"
+          : state.status === "not-available"
+            ? "已是最新版本"
+            : state.status === "downloading"
+              ? `正在下载 ${state.version} · ${state.percent}%`
+              : state.status === "downloaded"
+                ? `新版本 ${state.version} 已下载，重启后完成更新`
+                : state.status === "manual"
+                  ? `发现新版本 ${state.version}，请下载安装包覆盖安装`
+                  : state.status === "error"
+                    ? `检查更新失败：${state.message}`
+                    : "自动检查新版本";
   return (
     <div className="flex items-start gap-2">
       <span className={state.status === "error" ? "min-w-0 flex-1 break-words text-destructive" : "min-w-0 flex-1 text-muted-foreground"}>
@@ -88,7 +90,7 @@ function UpdateRow() {
           )}
         </Button>
       ) : (
-        state.status !== "disabled" && (
+        state.status !== "disabled" && state.status !== "store" && (
           <Button
             variant="ghost"
             size="sm"

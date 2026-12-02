@@ -1,7 +1,7 @@
 // Builds the app icon from resources/icon-source.png (any square image):
 //   resources/icon.png  1024² macOS-style rounded square with transparent margin (electron-builder: mac/win/linux)
 //   resources/icon.icns via iconutil (macOS only)
-// Usage: node scripts/make-icon.mjs [source]
+// Usage: node scripts/make-icon.mjs [source]   (then node scripts/make-appx-assets.mjs for the Store tiles)
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync } from "node:fs";
 import sharp from "sharp";

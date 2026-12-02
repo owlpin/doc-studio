@@ -27,10 +27,12 @@ import { API_PROVIDER_INFO, apiProviderInfo, keyHint, normalizeBaseURL, redactKe
 import { readKey, removeKey, saveKey } from "./api-keys";
 import { OWLPIN_MODEL, owlpinExpired } from "../agent/lib/owlpin";
 import { subscriptionsFile } from "../agent/lib/paths";
+import { isStoreApp } from "./store-app";
 import type { ApiProfileView, ModelOption, SettingsView, SignInState, TestResult, UsageView } from "./bridge-types";
 
 function known(id: string): SubscriptionId {
   if (!subscriptionById(id)) throw new Error(`未知的订阅：${id}`);
+  if (isStoreApp) throw new Error("Microsoft Store 版不支持第三方订阅");
   return id as SubscriptionId;
 }
 
@@ -55,7 +57,7 @@ export async function settingsView(opts: { isDev: boolean; workspace: string; ap
       email: s.owlpin?.user.email,
       model: OWLPIN_MODEL.name,
     },
-    subscriptions: SUBSCRIPTIONS.map((sub) => {
+    subscriptions: (isStoreApp ? [] : SUBSCRIPTIONS).map((sub) => {
       const auth = authOf(sub.id);
       return {
         id: sub.id,

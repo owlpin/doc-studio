@@ -35,7 +35,7 @@ export function ModelPage(props: { view: SettingsView; balance: OwlpinBalanceSta
         <OwlpinCard {...props} />
       </div>
       <ApiSection view={view} onChanged={onChanged} />
-      <SubscriptionGroup view={view} onChanged={onChanged} />
+      {view.subscriptions.length > 0 && <SubscriptionGroup view={view} onChanged={onChanged} />}
     </div>
   );
 }

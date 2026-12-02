@@ -1,6 +1,7 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, shell } from "electron";
 import type { MenuCommand } from "./bridge-types";
 import { CREDITS_SHOP_URL, FEEDBACK_URL, OWLPIN_BILLING_URL } from "./links";
+import { isStoreApp } from "./store-app";
 import { checkNow } from "./updater";
 
 /** Ask the focused window's renderer to open Settings (optionally on a page). */
@@ -69,7 +70,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
       : [
           {
             label: "文件",
-            submenu: [...fileItems, { type: "separator" }, settingsItem, updateItem, { type: "separator" }, { role: "quit", label: "退出" }],
+            submenu: [...fileItems, { type: "separator" }, settingsItem, ...(isStoreApp ? [] : [updateItem]), { type: "separator" }, { role: "quit", label: "退出" }],
           } satisfies MenuItemConstructorOptions,
         ]),
     {

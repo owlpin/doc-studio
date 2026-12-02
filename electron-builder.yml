@@ -50,6 +50,20 @@ nsis:
   installerLanguages: [zh_CN]
   language: "2052"
   artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
+# Microsoft Store package (npm run dist:store, Windows only: needs the Windows SDK). Uploaded unsigned: the Store
+# signs it. The three identity values are the ones Partner Center shows under 产品标识 (Product identity).
+# Tiles come from resources/appx/ (node scripts/make-appx-assets.mjs). The app tells itself apart at run time
+# (process.windowsStore, electron/store-app.ts).
+appx:
+  identityName: TODO-Package-Identity-Name
+  publisher: CN=TODO-Package-Identity-Publisher
+  publisherDisplayName: TODO-PublisherDisplayName
+  applicationId: DocStudio
+  displayName: Doc Studio
+  languages: [zh-CN]
+  backgroundColor: transparent
+  showNameOnTiles: true
+  artifactName: "${productName}-Store-${version}-${arch}.${ext}"
 linux:
   icon: icon.png
   target: AppImage

@@ -3,7 +3,7 @@ import { app, BrowserWindow, dialog, Menu, net, powerMonitor, protocol, shell } 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DocumentStore } from "../agent/lib/document-store";
-import { APP_NAME, workspaceRoot } from "../agent/lib/paths";
+import { APP_NAME } from "../agent/lib/paths";
 import { startKeyBroker } from "./api-keys";
 import { startEve, type EveServer } from "./eve-process";
 import { registerIpc, watchDocs } from "./ipc";
@@ -11,6 +11,7 @@ import { installMenu } from "./menu";
 import { exportPdf } from "./pdf-export";
 import { RENDERER_CSP } from "./security-policy";
 import { installPermissionHandlers, installWebContentsGuard } from "./security";
+import { appWorkspace } from "./store-app";
 import { initUpdater, updateUrlOverride, updatesEnabled } from "./updater";
 
 app.setName(APP_NAME);
@@ -25,9 +26,9 @@ const appUrl = devUrl ?? "app://doc-studio/";
 
 const smoke = devEnv("DOC_STUDIO_SMOKE") === "1"; // `npm run smoke`: headless end-to-end check
 
-// One workspace for both processes. In dev, `eve dev` (started by Vite) computes the
-// same default path from agent/lib/paths.ts.
-const workspace = workspaceRoot();
+// One workspace for both processes (the eve server is given it in DOC_STUDIO_WORKSPACE). In dev, `eve dev`
+// (started by Vite) computes the same default path from agent/lib/paths.ts.
+const workspace = appWorkspace();
 const store = new DocumentStore(workspace);
 
 // Production: renderer is served from app://doc-studio/, and /eve/* on that origin is

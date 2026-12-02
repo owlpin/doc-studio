@@ -170,6 +170,8 @@ export type UsageView = {
 /** Auto-update. `manual` (macOS): the app can't replace itself, the dmg is downloaded from `url`. */
 export type UpdateState =
   | { status: "disabled" }
+  /** Microsoft Store build: the Store installs updates. */
+  | { status: "store" }
   | { status: "idle" }
   | { status: "checking" }
   | { status: "not-available" }

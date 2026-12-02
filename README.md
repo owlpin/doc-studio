@@ -71,6 +71,7 @@ npm run eval       # eve evals（使用设置中登录的订阅）
 npm run dist:dir   # 打包未签名的 .app 到 release/（npm run dist 生成 dmg/zip，需配置签名）
 npm run dist:mac   # 公开发布用：macOS arm64 + x64 两个 dmg/zip，ad-hoc 签名
 npm run dist:win   # 公开发布用：Windows x64 安装包（未签名）
+npm run dist:store # Microsoft Store 包（.appx，只能在 Windows 上构建，上传后由商店签名）
 ```
 
 调试辅助：
