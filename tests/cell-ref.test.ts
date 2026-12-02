@@ -10,7 +10,7 @@ describe("parseCellRef", () => {
   });
 
   it("ignores words and code that aren't references", () => {
-    for (const t of ["SUM", "excel_query", "A1:B", "2025", "=SUM(A1:A3)", "销售!"]) expect(parseCellRef(t)).toBeNull();
+    for (const t of ["SUM", "excel_query", "A1:B", "2025", "=SUM(A1:A3)", "销售!", "utf8", "md5", "x64", "v2"]) expect(parseCellRef(t)).toBeNull();
   });
 });
 
@@ -20,5 +20,6 @@ describe("markCellRefs", () => {
     expect(html).toContain('<code class="cell-ref" role="button" tabindex="0" title="在表格中查看">销售!D2:D200</code>');
     expect(html).toContain("<code>excel_query</code>");
     expect(markCellRefs("<code>&#39;A B&#39;!C3</code>")).toContain('class="cell-ref"');
+    expect(markCellRefs("<pre><code>B5</code></pre>")).toBe("<pre><code>B5</code></pre>");
   });
 });

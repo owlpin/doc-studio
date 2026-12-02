@@ -24,8 +24,9 @@ export function parseCellRef(text: string): CellRef | null {
   const c0 = col(c0s!);
   if (c0 > 16_383) return null;
   if (c1s === undefined) {
-    // A single cell needs a row: "SUM" or "ABC" alone is a word, not a reference.
-    if (!r0s) return null;
+    // A single cell needs a row: "SUM" or "ABC" alone is a word, not a reference. Without a sheet
+    // name it must be written in capitals, so `utf8`, `md5`, `x64`, `v2` stay code.
+    if (!r0s || (sheet === null && c0s !== c0s!.toUpperCase())) return null;
     const r = Number(r0s) - 1;
     return r < 0 || r > MAX_ROW ? null : { sheet, sel: { r0: r, r1: r, c0, c1: c0 } };
   }
@@ -39,9 +40,12 @@ export function parseCellRef(text: string): CellRef | null {
 
 const decode = (s: string) => s.replace(/&(amp|lt|gt|quot|#39);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', "#39": "'" })[e]!);
 
-/** Mark `<code>` spans holding a cell reference in sanitized HTML (adds only a fixed class and role). */
+/**
+ * Mark inline `<code>` spans holding a cell reference in sanitized HTML (adds only a fixed class and
+ * role). Code blocks (`<pre><code>`) are left alone.
+ */
 export function markCellRefs(html: string): string {
-  return html.replace(/<code>([^<]{2,80})<\/code>/g, (whole, inner: string) =>
+  return html.replace(/(?<!<pre>)<code>([^<]{2,80})<\/code>/g, (whole, inner: string) =>
     parseCellRef(decode(inner)) ? `<code class="cell-ref" role="button" tabindex="0" title="在表格中查看">${inner}</code>` : whole,
   );
 }

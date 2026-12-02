@@ -132,11 +132,11 @@ export function App() {
     [revealSelection],
   );
   /** A range the assistant mentioned (`销售!D2:D200`): go to it in the spreadsheet shown now. */
-  const revealRange = useCallback(
-    (ref: CellRef) => {
-      if (!activeId || activeDoc?.format !== "excel") return;
-      setReveal({ at: { docId: activeId, sheet: ref.sheet ?? "", sel: ref.sel }, n: Date.now() });
-    },
+  const revealRange = useMemo(
+    () =>
+      activeId && activeDoc?.format === "excel"
+        ? (ref: CellRef) => setReveal({ at: { docId: activeId, sheet: ref.sheet ?? "", sel: ref.sel }, n: Date.now() })
+        : undefined,
     [activeId, activeDoc?.format],
   );
   /** The draft left by a chat panel that went away (another document's group): the next panel takes it. */
