@@ -11,6 +11,7 @@ const bridge: DocStudioBridge = {
   importFiles: (files) => ipcRenderer.invoke("docs:importPaths", files.map((f) => webUtils.getPathForFile(f))),
   preview: (docId, sheet) => ipcRenderer.invoke("docs:preview", docId, sheet),
   rows: (docId, sheet, from, to) => ipcRenderer.invoke("docs:rows", docId, sheet, from, to),
+  suggestions: (docId, sheet) => ipcRenderer.invoke("docs:suggestions", docId, sheet),
   compare: (spec, sheet) => ipcRenderer.invoke("docs:compare", spec, sheet),
   compareRows: (side, sheet, from, to) => ipcRenderer.invoke("docs:compareRows", side, sheet, from, to),
   saveAs: (docId, sheet) => ipcRenderer.invoke("docs:saveAs", docId, sheet),

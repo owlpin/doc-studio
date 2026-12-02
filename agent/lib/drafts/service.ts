@@ -17,6 +17,7 @@ import { canRedo, canUndo, discardDraft, redoDraft, startOver, undoDraft } from 
 import type { CellStyle, DraftEntry, DraftFile, DraftOp } from "./ops";
 import { DraftStore } from "./store";
 import { saveInPlace } from "./save-in-place";
+import { suggestQuestions } from "../suggest";
 
 export type Materialized = {
   meta: DocMeta;
@@ -413,6 +414,12 @@ export class DraftService {
       if (st) for (const [c, style] of Object.entries(st)) styles.push([r, Number(c), style]);
     }
     return { rows, formulas, styles };
+  }
+
+  /** Questions to offer for this sheet on an empty chat (current content; empty when nothing fits). */
+  async suggestions(docId: string, sheet?: string): Promise<string[]> {
+    const m = await this.load(docId);
+    return suggestQuestions(this.pickSheet(m.current, sheet));
   }
 
   /** A window of rows [from, to) of the current (draft) content, for lazy loading in the grid. */

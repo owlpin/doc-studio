@@ -155,6 +155,10 @@ export function registerIpc(opts: {
     drafts.call("rows", docId, String(sheet), Number(from) || 0, Number(to) || 0),
   );
 
+  handle("docs:suggestions", (_e, docId: string, sheet?: string) =>
+    drafts.call("suggestions", String(docId), sheet === undefined ? undefined : String(sheet)),
+  );
+
   handle("docs:compare", async (_e, spec: CompareSpec, sheet?: string) => {
     const ids = spec.kind === "draft" ? [spec.docId] : [spec.leftId, spec.rightId];
     const metas = await Promise.all(ids.map((id) => store.get(String(id))));

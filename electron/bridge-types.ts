@@ -190,6 +190,8 @@ export type DocStudioBridge = {
   preview(docId: string, sheet?: string): Promise<DocPreview>;
   /** Rows [from, to) of the sheet's current draft content (lazy loading). */
   rows(docId: string, sheet: string, from: number, to: number): Promise<SheetRows>;
+  /** Questions to offer on an empty chat, made from the spreadsheet's columns (empty: use the defaults). */
+  suggestions(docId: string, sheet?: string): Promise<string[]>;
   /** Side-by-side comparison: a draft against its base, or two saved versions (Excel: one sheet, by tab id). */
   compare(spec: CompareSpec, sheet?: string): Promise<DocCompare>;
   /** Rows [from, to) of one side of an Excel comparison (lazy loading). */

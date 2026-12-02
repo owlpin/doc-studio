@@ -41,6 +41,7 @@ async function overwriteIfNoDraft<Op>(ds: DraftStore<Op>, docId: string, sourceP
 const api = {
   preview: (docId: string, sheet?: string) => drafts.preview(docId, sheet),
   rows: (docId: string, sheet: string, from: number, to: number) => drafts.rows(docId, sheet, from, to),
+  suggestions: (docId: string, sheet?: string) => drafts.suggestions(docId, sheet),
   undo: async (docId: string) => (await serviceFor(docId)).undo(docId),
   redo: async (docId: string) => (await serviceFor(docId)).redo(docId),
   accept: async (docId: string, expected?: string[]) => {

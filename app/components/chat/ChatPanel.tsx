@@ -204,6 +204,21 @@ export function ChatPanel({
       };
     },
   });
+
+  // Questions made from the open spreadsheet's columns ("按「部门」统计「工资」合计"), for an empty chat.
+  const [tableSuggestions, setTableSuggestions] = useState<{ docId: string; list: string[] } | null>(null);
+  const suggestFor = activeDoc?.format === "excel" && !activeBlank && agent.messages.length === 0 ? activeDoc.id : null;
+  useEffect(() => {
+    if (!suggestFor || !bridge) return;
+    let live = true;
+    bridge
+      .suggestions(suggestFor)
+      .then((list) => live && setTableSuggestions({ docId: suggestFor, list }))
+      .catch(() => {}); // the fixed suggestions stay
+    return () => {
+      live = false;
+    };
+  }, [suggestFor]);
   // Recording the website demo (scripts/demo/record.mjs, hash "demo-record"): expose the conversation to the recorder.
   useEffect(() => {
     if (location.hash.includes("demo-record")) (window as unknown as { __demoMessages: unknown }).__demoMessages = agent.messages;
@@ -711,7 +726,9 @@ export function ChatPanel({
                   ? BLANK_PROMPTS[activeDoc.format]
                   : activeDoc?.format === "word"
                     ? WORD_SUGGESTIONS
-                    : SUGGESTIONS
+                    : tableSuggestions && tableSuggestions.docId === activeDoc?.id && tableSuggestions.list.length
+                      ? tableSuggestions.list
+                      : SUGGESTIONS
                 ).map((s) => (
                   <Button key={s} variant="outline" size="sm" className="font-normal" disabled={!activeDoc} onClick={() => submit(s)}>
                     {s}
