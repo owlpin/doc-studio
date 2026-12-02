@@ -1,7 +1,6 @@
 import { compareTextNumeric, spliceAll } from "../array";
 import { colLetter } from "../formats/excel/a1";
-import { isExcelError } from "../formats/excel/expr";
-import { evaluateFormula, OutOfBudget, Unsupported, type Workbook } from "../formats/excel/formula-eval";
+import { dateSerial, evaluateFormula, formulaRefs, OutOfBudget, Unsupported, type Workbook } from "../formats/excel/formula-eval";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
 import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
 import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "./ops";
@@ -973,27 +972,129 @@ export function cloneState(state: DraftState): DraftState {
 
 export function applyOps(state: DraftState, ops: DraftOp[]): string[] {
   const logs = ops.map((op) => applyOp(state, op));
-  if (state.sheets.some((s) => s.formulaCount > 0)) recalc(state, "all");
+  if (state.sheets.some((s) => s.formulaCount > 0)) recalc(state, changedAreas(ops));
   return logs;
+}
+
+/** A block of cells an edit changed; `sheet` is lower-cased. */
+type Area = { sheet: string; r0: number; r1: number; c0: number; c1: number };
+const LAST_ROW = 1_048_575;
+const LAST_COL = 16_383;
+const wholeSheet = (sheet: string): Area => ({ sheet: sheet.toLowerCase(), r0: 0, r1: LAST_ROW, c0: 0, c1: LAST_COL });
+
+/** The cell blocks `ops` changed. */
+function changedAreas(ops: DraftOp[]): Area[] {
+  const out: Area[] = [];
+  for (const op of ops) {
+    switch (op.kind) {
+      case "setCells":
+        for (const c of op.cells) out.push({ sheet: op.sheet.toLowerCase(), r0: c.r, r1: c.r, c0: c.c, c1: c.c });
+        break;
+      case "clearRange":
+        out.push({ sheet: op.sheet.toLowerCase(), r0: op.r0, r1: op.r1, c0: op.c0, c1: op.c1 });
+        break;
+      case "format":
+      case "addConditional":
+      case "clearConditional":
+      case "addValidation":
+      case "clearValidation":
+      case "freeze":
+      case "moveSheet":
+        break; // display only
+      case "renameSheet":
+        out.push(wholeSheet(op.sheet), wholeSheet(op.name));
+        break;
+      case "duplicateSheet":
+        out.push(wholeSheet(op.name));
+        break;
+      case "addSheet":
+      case "deleteSheet":
+        // A formula pointing at a deleted sheet now reads #REF! (found by affectedBy).
+        out.push(wholeSheet(op.sheet));
+        break;
+      default:
+        // Rows or columns moved (insert / delete / sort / transform): anything on the sheet may have changed.
+        out.push(wholeSheet(op.sheet));
+    }
+  }
+  return out;
 }
 
 /** Work units (cells scanned) one recalculation may spend; past it, remaining formulas keep their values. */
 const RECALC_BUDGET = 3_000_000;
 const UNSUPPORTED = Symbol("unsupported");
+/** A reference wider than this many columns is indexed per sheet rather than per column. */
+const WIDE = 64;
+
+type Dependent = { key: string; i: number; r: number; c: number; r0: number; r1: number; c0: number; c1: number };
+
+/**
+ * Formula cells whose value an edit to `changed` may alter, directly or through other formulas.
+ * Formulas that can't be parsed are left out (they are never recalculated).
+ */
+function affectedBy(state: DraftState, changed: Area[]): Set<string> {
+  // Who reads what: sheet → column → formulas reading it (wide references in `wide`).
+  const index = new Map<string, { byCol: Map<number, Dependent[]>; wide: Dependent[] }>();
+  const seeds: Dependent[] = [];
+  state.sheets.forEach((s, i) => {
+    if (!s.formulaCount) return;
+    for (let r = 0; r < s.formulas.length; r++) {
+      const rec = s.formulas[r];
+      if (!rec) continue;
+      for (const k of Object.keys(rec)) {
+        const c = Number(k);
+        // References broken by a deleted sheet / row / column: the value is now #REF!.
+        if (rec[c]!.includes("#REF!")) seeds.push({ key: `${i}:${r}:${c}`, i, r, c, r0: 0, r1: 0, c0: 0, c1: 0 });
+        for (const ref of formulaRefs(rec[c]!) ?? []) {
+          const sheet = (ref.sheet ?? s.name).toLowerCase();
+          let at = index.get(sheet);
+          if (!at) index.set(sheet, (at = { byCol: new Map(), wide: [] }));
+          const dep: Dependent = { key: `${i}:${r}:${c}`, i, r, c, r0: ref.r0, r1: ref.r1, c0: ref.c0, c1: ref.c1 };
+          if (ref.c1 - ref.c0 >= WIDE) at.wide.push(dep);
+          else
+            for (let col = ref.c0; col <= ref.c1; col++) {
+              const list = at.byCol.get(col);
+              if (list) list.push(dep);
+              else at.byCol.set(col, [dep]);
+            }
+        }
+      }
+    }
+  });
+
+  const affected = new Set<string>(seeds.map((d) => d.key));
+  const queue: Area[] = [...changed, ...seeds.map((d) => ({ sheet: state.sheets[d.i]!.name.toLowerCase(), r0: d.r, r1: d.r, c0: d.c, c1: d.c }))];
+  while (queue.length) {
+    const a = queue.pop()!;
+    const at = index.get(a.sheet);
+    if (!at) continue;
+    const visit = (d: Dependent) => {
+      if (affected.has(d.key) || d.r1 < a.r0 || d.r0 > a.r1 || d.c1 < a.c0 || d.c0 > a.c1) return;
+      affected.add(d.key);
+      queue.push({ sheet: state.sheets[d.i]!.name.toLowerCase(), r0: d.r, r1: d.r, c0: d.c, c1: d.c });
+    };
+    at.wide.forEach(visit);
+    if (a.c1 - a.c0 >= WIDE) for (const list of at.byCol.values()) list.forEach(visit);
+    else for (let col = a.c0; col <= a.c1; col++) at.byCol.get(col)?.forEach(visit);
+  }
+  return affected;
+}
 
 /**
  * Compute formula values so the preview shows results instead of blanks (Excel recalculates
- * everything on open anyway). `missing`: only formulas without a value. `all`: also refresh values
- * the draft's edits made stale. A formula the evaluator can't model keeps its value.
+ * everything on open anyway). Always: formulas without a value. With `changed`: also the formulas
+ * those edits affect. Every other formula keeps the value Excel saved, so where this evaluator
+ * differs from Excel it can't spoil results the draft didn't touch. A formula it can't model keeps its value.
  */
-export function recalc(state: DraftState, mode: "missing" | "all"): void {
+export function recalc(state: DraftState, changed: "missing" | Area[]): void {
   const budget = { left: RECALC_BUDGET };
   const index = new Map<string, number>();
   state.sheets.forEach((s, i) => index.set(s.name.toLowerCase(), i));
   const idx = (name: string) => index.get(name.toLowerCase()) ?? -1;
+  const affected = Array.isArray(changed) ? affectedBy(state, changed) : null;
+  const wanted = (i: number, r: number, c: number, v: Cell) => v === null || (affected?.has(`${i}:${r}:${c}`) ?? false);
   const results = new Map<string, Cell | typeof UNSUPPORTED>();
   const computing = new Set<string>();
-  const wanted = (v: Cell) => mode === "all" || v === null;
 
   const compute = (i: number, r: number, c: number): Cell => {
     const s = state.sheets[i]!;
@@ -1013,10 +1114,11 @@ export function recalc(state: DraftState, mode: "missing" | "all"): void {
       results.set(key, v);
       return v;
     } catch (e) {
-      if (!(e instanceof Unsupported)) throw e;
+      if (e instanceof OutOfBudget) throw e;
+      // Anything else (an unmodelled function, a bug in a function): this formula keeps its value.
       results.set(key, UNSUPPORTED);
       if (existing !== null) return existing;
-      throw e;
+      throw e instanceof Unsupported ? e : new Unsupported(String(e));
     } finally {
       computing.delete(key);
     }
@@ -1029,7 +1131,7 @@ export function recalc(state: DraftState, mode: "missing" | "all"): void {
       const i = idx(name);
       const s = state.sheets[i]!;
       const v = s.rows[r]?.[c] ?? null;
-      return s.formulas[r]?.[c] !== undefined && wanted(v) ? compute(i, r, c) : v;
+      return s.formulas[r]?.[c] !== undefined && wanted(i, r, c, v) ? compute(i, r, c) : v;
     },
   };
 
@@ -1041,7 +1143,7 @@ export function recalc(state: DraftState, mode: "missing" | "all"): void {
       if (!rec) continue;
       for (const k of Object.keys(rec)) {
         const c = Number(k);
-        if (!wanted(s.rows[r]?.[c] ?? null)) continue;
+        if (!wanted(i, r, c, s.rows[r]?.[c] ?? null)) continue;
         try {
           compute(i, r, c);
         } catch (e) {
@@ -1065,9 +1167,12 @@ export function recalc(state: DraftState, mode: "missing" | "all"): void {
 
 /** Whether a computed value should replace a cell's current one (tolerating float noise and date display text). */
 function replaces(existing: Cell, v: Cell): boolean {
-  if (existing === null || isExcelError(existing)) return existing !== v;
-  if (typeof existing === "number" && typeof v === "number") return Math.abs(existing - v) > 1e-9 * Math.max(1, Math.abs(existing), Math.abs(v));
-  // A cached "2025-01-04" (date-formatted result) is the same as our serial number.
-  if (typeof existing === "string" && typeof v === "number") return false;
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a), Math.abs(b));
+  if (typeof existing === "number" && typeof v === "number") return !near(existing, v);
+  // A date-formatted result is held as its display text ("2025-01-04"); the same date as a serial is no change.
+  if (typeof existing === "string" && typeof v === "number") {
+    const serial = dateSerial(existing);
+    return serial === undefined || !near(serial, v);
+  }
   return existing !== v;
 }

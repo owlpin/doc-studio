@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evaluateFormula, Unsupported, type Workbook } from "../agent/lib/formats/excel/formula-eval";
+import { evaluateFormula, OutOfBudget, Unsupported, type Workbook } from "../agent/lib/formats/excel/formula-eval";
 import { applyOps, initialState } from "../agent/lib/drafts/engine";
 import type { Cell } from "../agent/lib/formats/excel/read";
 
@@ -123,5 +123,76 @@ describe("draft recalculation", () => {
   it("leaves circular references alone", () => {
     const state = grid([[null, null, null]], [{ 0: "B1+1", 1: "A1+1" }]);
     expect(state.sheets[0]!.rows[0]).toEqual([null, null, null]);
+  });
+});
+
+describe("evaluateFormula matches Excel on review findings", () => {
+  it("treats date cells as numbers everywhere", () => {
+    expect(ev("ISNUMBER(D2)")).toBe(true);
+    expect(ev("ISTEXT(D2)")).toBe(false);
+    expect(ev('IF(D2<45658,"逾期","正常")')).toBe("正常"); // 2025-01-03 is serial 45660
+    expect(ev('IF(D2<45661,"逾期","正常")')).toBe("逾期");
+    expect(ev("MAX(D2:D5)-MIN(D2:D5)")).toBe(57);
+  });
+
+  it("aligns whole columns on sheets of different lengths", () => {
+    const wb = book({ 当前: [["x", 1], ["x", 2], ["y", 3], ["x", 4]], 明细: [[1], [0]] });
+    expect(evaluateFormula('COUNTIFS(A:A,"x",明细!A:A,">0")', wb, "当前", 0, { left: 1e6 })).toBe(1);
+    expect(evaluateFormula("SUMPRODUCT(B:B,明细!A:A)", wb, "当前", 0, { left: 1e6 })).toBe(1);
+  });
+
+  it("counts like Excel: COUNTA counts \"\", COUNTIF matches numbers stored as text", () => {
+    const wb = book({ S: [["", 5], ["a", "5"], [null, 6]] });
+    const at = (f: string) => evaluateFormula(f, wb, "S", 0, { left: 1e6 });
+    expect(at("COUNTA(A1:A3)")).toBe(2);
+    expect(at("COUNTIF(B1:B3,5)")).toBe(2);
+    expect(at('COUNTIF(B1:B3,">4")')).toBe(2);
+  });
+
+  it("keeps INDEX's shape as written", () => {
+    const wb = book({ S: [["h"], [10]] });
+    expect(evaluateFormula("INDEX(A2:A100,2)", wb, "S", 0, { left: 1e6 })).toBe(0);
+    expect(evaluateFormula("INDEX(A2:A100,1)", wb, "S", 0, { left: 1e6 })).toBe(10);
+  });
+
+  it("rejects out-of-range text arguments", () => {
+    expect(ev('SUBSTITUTE("abc","b","x",0)')).toBe("#VALUE!");
+    expect(ev('FIND("a","abc",0)')).toBe("#VALUE!");
+    expect(ev('REPT("ab",100000)')).toBe("#VALUE!");
+  });
+
+  it("handles big ranges and missing arguments without crashing", () => {
+    const big = book({ S: Array.from({ length: 200_000 }, (_, i) => [i]) });
+    expect(evaluateFormula("MAX(A:A)", big, "S", 0, { left: 1e7 })).toBe(199_999);
+    expect(() => evaluateFormula("MAX(A:A)", big, "S", 0, { left: 1000 })).toThrow(OutOfBudget);
+    expect(() => ev("RANK(C2)")).toThrow(Unsupported);
+    expect(() => ev("LARGE()")).toThrow(Unsupported);
+  });
+});
+
+describe("draft recalculation keeps Excel's results", () => {
+  const sheet = (rows: Cell[][], formulas: (Record<number, string> | undefined)[]) =>
+    initialState({
+      definedNames: [],
+      sheets: [{ name: "S", hidden: false, merges: [], formulaCount: formulas.filter(Boolean).length, referencedSheets: [], rowCount: rows.length, colCount: 3, rows, formulas }],
+    });
+
+  it("updates a result that changes from text to a number", () => {
+    const state = sheet([[150, "高", null]], [{ 1: 'IF(A1>100,"高",A1*0.1)' }]);
+    applyOps(state, [{ kind: "setCells", sheet: "S", cells: [{ r: 0, c: 0, v: 50 }] }]);
+    expect(state.sheets[0]!.rows[0]![1]).toBe(5);
+  });
+
+  it("leaves formulas the edit doesn't affect alone, even where the evaluator would disagree", () => {
+    // B1's cached 999 stands in for a value Excel computed that this evaluator wouldn't reproduce.
+    const state = sheet([[1, 999, 7], [2, 4, null]], [{ 1: "A1*2" }, { 1: "A2*2" }]);
+    applyOps(state, [{ kind: "setCells", sheet: "S", cells: [{ r: 1, c: 0, v: 3 }] }]);
+    expect(state.sheets[0]!.rows.map((r) => r[1])).toEqual([999, 6]);
+  });
+
+  it("follows chains of formulas", () => {
+    const state = sheet([[1, 1, 2], [1, 2, 4]], [{ 1: "A1", 2: "B1*2" }, { 1: "B1+A2", 2: "B2*2" }]);
+    applyOps(state, [{ kind: "setCells", sheet: "S", cells: [{ r: 0, c: 0, v: 10 }] }]);
+    expect(state.sheets[0]!.rows).toEqual([[10, 10, 20], [1, 11, 22]]);
   });
 });

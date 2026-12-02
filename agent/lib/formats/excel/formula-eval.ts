@@ -310,14 +310,46 @@ function sheetOf(ctx: Ctx, ref: Ref): string {
   return name;
 }
 
-/** The cells of a reference, row-major, clamped to the used area. */
-function cells(ctx: Ctx, ref: Ref): { rows: number; cols: number; get: (i: number, j: number) => Scalar } {
+/**
+ * A cell's value as Excel sees it. Dates are held as ISO text ("2025-01-04") but are numbers in
+ * Excel: compare, test (ISNUMBER) and look them up as serial numbers.
+ */
+function read(ctx: Ctx, sheet: string, r: number, c: number): Scalar {
+  const v = ctx.wb.value(sheet, r, c);
+  return typeof v === "string" ? (dateSerial(v) ?? v) : v;
+}
+
+type Grid = { rows: number; cols: number; get: (i: number, j: number) => Scalar };
+
+/** Rows of `ref` that hold data (whole columns stop at the sheet's last used row). */
+function usedRows(ctx: Ctx, ref: Ref): number {
+  const declared = ref.r1 - ref.r0 + 1;
+  return Math.max(1, Math.min(declared, ctx.wb.rowCount(sheetOf(ctx, ref)) - ref.r0));
+}
+
+/** The cells of a reference, row-major; `rows` defaults to the used area. */
+function cells(ctx: Ctx, ref: Ref, rows = usedRows(ctx, ref)): Grid {
   const sheet = sheetOf(ctx, ref);
-  const r1 = Math.min(ref.r1, Math.max(ref.r0, ctx.wb.rowCount(sheet) - 1));
-  const rows = r1 - ref.r0 + 1;
   const cols = ref.c1 - ref.c0 + 1;
   spend(ctx, rows * cols);
-  return { rows, cols, get: (i, j) => ctx.wb.value(sheet, ref.r0 + i, ref.c0 + j) };
+  return { rows, cols, get: (i, j) => (ref.r0 + i <= ref.r1 ? read(ctx, sheet, ref.r0 + i, ref.c0 + j) : null) };
+}
+
+/**
+ * Ranges that must have the same shape (COUNTIFS, SUMPRODUCT): compared as written (A:A and 明细!B:B
+ * match), then all read to the same used height. Null when the shapes differ.
+ */
+function aligned(ctx: Ctx, refs: Ref[]): Grid[] | null {
+  const h = refs[0]!.r1 - refs[0]!.r0;
+  const w = refs[0]!.c1 - refs[0]!.c0;
+  if (refs.some((r) => r.r1 - r.r0 !== h || r.c1 - r.c0 !== w)) return null;
+  const rows = Math.max(...refs.map((r) => usedRows(ctx, r)));
+  return refs.map((r) => cells(ctx, r, rows));
+}
+
+/** `ref`'s top-left cell stretched to `rows` × `cols` (SUMIF's sum range follows the criteria range). */
+function resized(ref: Ref, rows: number, cols: number): Ref {
+  return { ...ref, r1: ref.r0 + rows - 1, c1: ref.c0 + cols - 1 };
 }
 
 function flat(ctx: Ctx, v: Val): Scalar[] {
@@ -332,12 +364,13 @@ function flat(ctx: Ctx, v: Val): Scalar[] {
 function scalar(ctx: Ctx, v: Val): Scalar {
   if (v === null || typeof v !== "object") return v;
   const sheet = sheetOf(ctx, v);
-  if (v.r0 === v.r1 && v.c0 === v.c1) return ctx.wb.value(sheet, v.r0, v.c0);
-  if (v.c0 === v.c1 && ctx.row >= v.r0 && ctx.row <= v.r1 && (v.sheet === null || v.sheet === ctx.sheet)) return ctx.wb.value(sheet, ctx.row, v.c0);
+  if (v.r0 === v.r1 && v.c0 === v.c1) return read(ctx, sheet, v.r0, v.c0);
+  if (v.c0 === v.c1 && ctx.row >= v.r0 && ctx.row <= v.r1 && (v.sheet === null || v.sheet === ctx.sheet)) return read(ctx, sheet, ctx.row, v.c0);
   return ERR("#VALUE!");
 }
 
-function evalNode(ctx: Ctx, n: Node): Val {
+function evalNode(ctx: Ctx, n: Node | undefined): Val {
+  if (!n) throw new Unsupported("missing argument");
   switch (n.k) {
     case "lit":
       return n.v;
@@ -436,7 +469,7 @@ function wildcard(p: string): RegExp {
 }
 
 function criterion(c: Scalar): (v: Scalar) => boolean {
-  if (typeof c === "number") return (v) => cellNumber(v) === c;
+  if (typeof c === "number") return (v) => equalsNumber(v, c);
   if (typeof c === "boolean") return (v) => v === c;
   if (c === null) return (v) => v === null || v === "";
   const m = /^(<>|<=|>=|=|<|>)?([\s\S]*)$/.exec(c)!;
@@ -445,9 +478,10 @@ function criterion(c: Scalar): (v: Scalar) => boolean {
   const num = textToNumber(rest);
   if (rest === "") return op === "<>" ? (v) => v !== null && v !== "" : (v) => v === null || v === "";
   if (num !== undefined) {
+    if (op === "=" || op === "<>") return (v) => equalsNumber(v, num) === (op === "=");
     return (v) => {
       const x = cellNumber(v);
-      if (x === undefined) return op === "<>";
+      if (x === undefined) return false;
       const d = tidy(x) - tidy(num);
       return op === "=" ? d === 0 : op === "<>" ? d !== 0 : op === "<" ? d < 0 : op === ">" ? d > 0 : op === "<=" ? d <= 0 : d >= 0;
     };
@@ -466,11 +500,26 @@ function criterion(c: Scalar): (v: Scalar) => boolean {
   };
 }
 
-/** A cell's number for criteria and numeric aggregation: numbers and date text only. */
+/** A cell's number for criteria and numeric aggregation (dates already read as numbers). */
 function cellNumber(v: Scalar): number | undefined {
-  if (typeof v === "number") return v;
-  if (typeof v === "string") return dateSerial(v);
-  return undefined;
+  return typeof v === "number" ? v : undefined;
+}
+
+/** An equality criterion on a number also matches the number stored as text, as in Excel. */
+function equalsNumber(v: Scalar, n: number): boolean {
+  const x = typeof v === "number" ? v : typeof v === "string" && !isErr(v) ? textToNumber(v) : undefined;
+  return x !== undefined && tidy(x) === tidy(n);
+}
+
+function maxOf(ns: number[]): number {
+  let m = -Infinity;
+  for (const x of ns) if (x > m) m = x;
+  return m;
+}
+function minOf(ns: number[]): number {
+  let m = Infinity;
+  for (const x of ns) if (x < m) m = x;
+  return m;
 }
 
 // ---------- functions ----------
@@ -520,20 +569,24 @@ function roundTo(x: number, digits: number, mode: "half" | "up" | "down"): numbe
 }
 
 function conditional(ctx: Ctx, args: Node[], sumIndex: number | null, pairsFrom: number): { values: Scalar[]; rows: number } | ExcelError {
-  const pairs: { g: ReturnType<typeof cells>; test: (v: Scalar) => boolean }[] = [];
+  if (args.length < pairsFrom + 2 || (args.length - pairsFrom) % 2) throw new Unsupported("criteria");
+  const refs: Ref[] = [];
+  const tests: ((v: Scalar) => boolean)[] = [];
   for (let i = pairsFrom; i + 1 < args.length; i += 2) {
-    const g = cells(ctx, refArg(ctx, args, i));
+    refs.push(refArg(ctx, args, i));
     const c = arg(ctx, args, i + 1);
     if (isErr(c)) return c;
-    pairs.push({ g, test: criterion(c) });
+    tests.push(criterion(c));
   }
-  if (!pairs.length) throw new Unsupported("criteria");
+  if (sumIndex !== null) refs.push(refArg(ctx, args, sumIndex));
+  const grids = aligned(ctx, refs);
+  if (!grids) return ERR("#VALUE!");
+  const target = sumIndex === null ? null : grids.pop()!;
+  const pairs = grids.map((g, k) => ({ g, test: tests[k]! }));
   const { rows, cols } = pairs[0]!.g;
-  if (pairs.some((p) => p.g.rows !== rows || p.g.cols !== cols)) return ERR("#VALUE!");
-  const target = sumIndex === null ? null : cells(ctx, refArg(ctx, args, sumIndex));
   const values: Scalar[] = [];
   for (let i = 0; i < rows; i++)
-    for (let j = 0; j < cols; j++) if (pairs.every((p) => p.test(p.g.get(i, j)))) values.push(target ? (i < target.rows && j < target.cols ? target.get(i, j) : null) : true);
+    for (let j = 0; j < cols; j++) if (pairs.every((p) => p.test(p.g.get(i, j)))) values.push(target ? target.get(i, j) : true);
   return { values, rows };
 }
 
@@ -578,9 +631,9 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
     case "AVERAGE":
       return agg((ns) => (ns.length ? ns.reduce((s, x) => s + x, 0) / ns.length : ERR("#DIV/0!")));
     case "MIN":
-      return agg((ns) => (ns.length ? Math.min(...ns) : 0));
+      return agg((ns) => (ns.length ? minOf(ns) : 0));
     case "MAX":
-      return agg((ns) => (ns.length ? Math.max(...ns) : 0));
+      return agg((ns) => (ns.length ? maxOf(ns) : 0));
     case "PRODUCT":
       return agg((ns) => ns.reduce((s, x) => s * x, 1));
     case "MEDIAN":
@@ -602,7 +655,7 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
     }
     case "COUNTA": {
       let n = 0;
-      for (const a of args) for (const x of flat(ctx, evalNode(ctx, a))) if (x !== null && x !== "") n++;
+      for (const a of args) for (const x of flat(ctx, evalNode(ctx, a))) if (x !== null) n++;
       return n;
     }
     case "COUNTBLANK": {
@@ -612,6 +665,7 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
     }
     case "LARGE":
     case "SMALL": {
+      if (args.length < 2) throw new Unsupported(name);
       const ns = numbers(ctx, [args[0]!]);
       if (isErr(ns)) return ns;
       const k = num(ctx, args, 1);
@@ -621,6 +675,7 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
     }
     case "RANK":
     case "RANK.EQ": {
+      if (args.length < 2) throw new Unsupported(name);
       const x = num(ctx, args, 0);
       if (isErr(x)) return x;
       const ns = numbers(ctx, [args[1]!]);
@@ -670,10 +725,10 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
       return y === 0 ? ERR("#DIV/0!") : tidy(x - y * Math.floor(x / y));
     }
     case "SUMPRODUCT": {
-      const grids = args.map((_, i) => cells(ctx, refArg(ctx, args, i)));
-      if (!grids.length) throw new Unsupported("SUMPRODUCT");
+      if (!args.length) throw new Unsupported("SUMPRODUCT");
+      const grids = aligned(ctx, args.map((_, i) => refArg(ctx, args, i)));
+      if (!grids) return ERR("#VALUE!");
       const { rows, cols } = grids[0]!;
-      if (grids.some((g) => g.rows !== rows || g.cols !== cols)) return ERR("#VALUE!");
       let total = 0;
       for (let i = 0; i < rows; i++)
         for (let j = 0; j < cols; j++) {
@@ -740,8 +795,10 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
     case "SUMIF":
     case "AVERAGEIF": {
       // SUMIF(range, criterion, [sum_range])
-      const src = cells(ctx, refArg(ctx, args, 0));
-      const target = args[2] ? cells(ctx, refArg(ctx, args, 2)) : src;
+      if (args.length < 2) throw new Unsupported(name);
+      const range = refArg(ctx, args, 0);
+      const src = cells(ctx, range);
+      const target = args[2] ? cells(ctx, resized(refArg(ctx, args, 2), range.r1 - range.r0 + 1, range.c1 - range.c0 + 1), src.rows) : src;
       const c = arg(ctx, args, 1);
       if (isErr(c)) return c;
       const test = criterion(c);
@@ -765,7 +822,7 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
       const ns = numericOf(r.values);
       if (name === "SUMIFS") return ns.reduce((s, x) => s + x, 0);
       if (name === "AVERAGEIFS") return ns.length ? ns.reduce((s, x) => s + x, 0) / ns.length : ERR("#DIV/0!");
-      return ns.length ? (name === "MAXIFS" ? Math.max(...ns) : Math.min(...ns)) : 0;
+      return ns.length ? (name === "MAXIFS" ? maxOf(ns) : minOf(ns)) : 0;
     }
 
     case "VLOOKUP":
@@ -798,7 +855,10 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
     }
     case "INDEX": {
       const ref = refArg(ctx, args, 0);
-      const g = cells(ctx, ref);
+      sheetOf(ctx, ref);
+      // The shape as written, not the used area: INDEX(A2:A100, 3) is a column even when only A2 holds data.
+      const height = ref.r1 - ref.r0 + 1;
+      const width = ref.c1 - ref.c0 + 1;
       let r = num(ctx, args, 1, 0);
       if (isErr(r)) return r;
       let c = num(ctx, args, 2, 0);
@@ -806,10 +866,10 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
       r = Math.trunc(r);
       c = Math.trunc(c);
       // One-row range: INDEX(B1:F1, 3) means the 3rd column.
-      if (g.rows === 1 && args[2] === undefined) [r, c] = [1, r];
-      if (r === 0 && g.rows === 1) r = 1;
-      if (c === 0 && g.cols === 1) c = 1;
-      if (r < 1 || c < 1 || r > ref.r1 - ref.r0 + 1 || c > g.cols) return ERR("#REF!");
+      if (height === 1 && args[2] === undefined) [r, c] = [1, r];
+      if (r === 0 && height === 1) r = 1;
+      if (c === 0 && width === 1) c = 1;
+      if (r < 1 || c < 1 || r > height || c > width) return ERR("#REF!");
       return { k: "ref", sheet: ref.sheet, r0: ref.r0 + r - 1, r1: ref.r0 + r - 1, c0: ref.c0 + c - 1, c1: ref.c0 + c - 1 };
     }
 
@@ -871,8 +931,9 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
       if (args[3] === undefined) return s.split(from).join(to);
       const k = num(ctx, args, 3);
       if (isErr(k)) return k;
+      if (k < 1) return ERR("#VALUE!");
       let idx = -1;
-      for (let i = 0; i < k; i++) {
+      for (let i = 0; i < Math.trunc(k); i++) {
         idx = s.indexOf(from, idx + 1);
         if (idx < 0) return s;
       }
@@ -886,7 +947,11 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
       if (isErr(hay)) return hay;
       const start = num(ctx, args, 2, 1);
       if (isErr(start)) return start;
-      const i = name === "FIND" ? hay.indexOf(needle, start - 1) : hay.toLowerCase().indexOf(needle.toLowerCase(), start - 1);
+      if (start < 1 || start > hay.length + 1) return ERR("#VALUE!");
+      // SEARCH's wildcards (* ? ~) aren't modelled.
+      if (name === "SEARCH" && /[*?~]/.test(needle)) throw new Unsupported("SEARCH wildcards");
+      const from = Math.trunc(start) - 1;
+      const i = name === "FIND" ? hay.indexOf(needle, from) : hay.toLowerCase().indexOf(needle.toLowerCase(), from);
       return i < 0 ? ERR("#VALUE!") : i + 1;
     }
     case "VALUE": {
@@ -897,7 +962,8 @@ function call(ctx: Ctx, name: string, args: Node[]): Val {
       const s = text(ctx, args, 0);
       if (isErr(s)) return s;
       const n = num(ctx, args, 1);
-      return isErr(n) ? n : n < 0 ? ERR("#VALUE!") : s.repeat(Math.trunc(n));
+      // Excel's cell text limit is 32,767 characters.
+      return isErr(n) ? n : n < 0 || s.length * Math.trunc(n) > 32_767 ? ERR("#VALUE!") : s.repeat(Math.trunc(n));
     }
     case "YEAR":
     case "MONTH":
@@ -922,4 +988,31 @@ export function evaluateFormula(formula: string, wb: Workbook, sheet: string, ro
   if (typeof v === "number") return Number.isFinite(v) ? tidy(v) : "#NUM!";
   // A formula pointing at an empty cell shows 0.
   return v === null ? 0 : v;
+}
+
+const refsCache = new Map<string, Ref[] | null>();
+
+/**
+ * The ranges a formula reads (sheet null: its own sheet), for finding the formulas an edit affects.
+ * Null when the formula can't be parsed (it is never recalculated, so it has no dependencies to track).
+ */
+export function formulaRefs(formula: string): readonly Ref[] | null {
+  let refs = refsCache.get(formula);
+  if (refs !== undefined) return refs;
+  try {
+    const out: Ref[] = [];
+    const walk = (n: Node) => {
+      if (n.k === "ref") out.push(n);
+      else if (n.k === "un") walk(n.a);
+      else if (n.k === "bin") (walk(n.a), walk(n.b));
+      else if (n.k === "fn") n.args.forEach(walk);
+    };
+    walk(parseFormula(formula));
+    refs = out;
+  } catch {
+    refs = null;
+  }
+  if (refsCache.size > 50_000) refsCache.clear();
+  refsCache.set(formula, refs);
+  return refs;
 }
