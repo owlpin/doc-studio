@@ -170,4 +170,21 @@ describe("word fixes", () => {
     const out = table((await parse(await writeDocx({ base: file, initial: doc, final: state }))).blocks[0]);
     expect(cellTexts(out)).toEqual([["  缩进的段落¶符号¶本身¶新尾段", "甲¶乙 ¶ 丙"]]);
   });
+
+  it("a new text color replaces the w14:textFill WPS wrote, which would paint over w:color", async () => {
+    const fill = `<w14:textFill xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w14:solidFill><w14:schemeClr w14:val="accent2"/></w14:solidFill></w14:textFill>`;
+    const file = await docx(`<w:p><w:r><w:rPr><w:b/><w:color w:val="C0504D" w:themeColor="accent2"/>${fill}</w:rPr><w:t>批次</w:t></w:r></w:p>`);
+    const doc = await parse(file);
+    const state = structuredClone(doc.blocks);
+    applyWordOps(state, [{ kind: "format", ids: ["b0"], marks: { color: "00B050" } }]);
+    const xml = await documentXml(await writeDocx({ base: file, initial: doc, final: state }));
+    expect(xml).toContain(`<w:rPr><w:b/><w:color w:val="00B050"/></w:rPr>`);
+    expect(xml).not.toContain("textFill");
+
+    // Other properties go before the extension elements they leave in place.
+    const sized = structuredClone(doc.blocks);
+    applyWordOps(sized, [{ kind: "format", ids: ["b0"], marks: { size: 14 } }]);
+    const kept = await documentXml(await writeDocx({ base: file, initial: doc, final: sized }));
+    expect(kept).toMatch(/<w:szCs w:val="28"\/><w14:textFill/);
+  });
 });

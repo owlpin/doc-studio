@@ -1,6 +1,7 @@
 /** Small DOM helpers over @xmldom/xmldom for WordprocessingML. */
 
 export const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+export const W14_NS = "http://schemas.microsoft.com/office/word/2010/wordml";
 export const R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 export const PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships";
 
@@ -98,7 +99,8 @@ export function setOrdered(parent: Element, local: string, el: Element | null, o
   for (const old of wChildren(parent, local)) parent.removeChild(old);
   if (!el) return;
   const rank = order.indexOf(local);
-  const before = elements(parent).find((c) => isW(c) && order.indexOf(c.localName) > rank);
+  // Extension properties (`w14:*`) come after every `w:` one.
+  const before = elements(parent).find((c) => !isW(c) || order.indexOf(c.localName) > rank);
   parent.insertBefore(el, before ?? null);
 }
 

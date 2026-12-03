@@ -13,6 +13,7 @@ import {
   serialize,
   setOrdered,
   stripInvalidXmlChars,
+  W14_NS,
   W_NS,
   wAttr,
   wChild,
@@ -389,7 +390,11 @@ class Writer {
     if (set.italic !== undefined) flag("iCs", set.italic);
     flag("strike", set.strike);
     if (set.underline !== undefined) setOrdered(rPr, "u", wEl(d, "u", { val: set.underline ? "single" : "none" }), RPR_ORDER);
-    if (set.color !== undefined) setOrdered(rPr, "color", set.color ? wEl(d, "color", { val: set.color.replace(/^#/, "").toUpperCase() }) : null, RPR_ORDER);
+    if (set.color !== undefined) {
+      setOrdered(rPr, "color", set.color ? wEl(d, "color", { val: set.color.replace(/^#/, "").toUpperCase() }) : null, RPR_ORDER);
+      // Word 2010+/WPS paint the text with `w14:textFill` when it is there, over `w:color`: the old fill would win.
+      for (const c of elements(rPr)) if (c.namespaceURI === W14_NS && c.localName === "textFill") rPr.removeChild(c);
+    }
     if (set.highlight !== undefined) {
       const hl = set.highlight.replace(/^#/, "");
       const named = [...HIGHLIGHTS].find((h) => h.toLowerCase() === hl.toLowerCase());
