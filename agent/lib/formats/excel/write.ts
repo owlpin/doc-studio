@@ -1,5 +1,6 @@
 import { colLetter } from "./a1";
 import { isExcelError } from "./expr";
+import { withFuturePrefixes } from "./formula-compat";
 import type { Cell, SheetGrid } from "./read";
 import { columnType, resolveFormula, type Table } from "./table";
 
@@ -10,7 +11,7 @@ type Workbook = import("exceljs").Workbook;
 export type SheetOut =
   | { name: string; table: Table }
   /** Copy a sheet's raw grid unchanged (used when the base isn't an .xlsx we can preserve). */
-  | { name: string; grid: SheetGrid };
+  | { name: string; grid: SheetGrid; /** The grid is a sheet read from a file: keep its formulas, and its dates as dates. */ typed?: boolean };
 
 async function loadExcelJS(): Promise<ExcelJS> {
   const mod = (await import("exceljs")) as unknown as { default?: ExcelJS } & ExcelJS;
@@ -25,7 +26,7 @@ export async function writeNewWorkbook(outPath: string, sheets: SheetOut[]): Pro
   for (const s of sheets) {
     const ws = wb.addWorksheet(safeSheetName(s.name));
     if ("table" in s) fillTable(ws, s.table);
-    else fillGrid(ws, s.grid);
+    else fillGrid(ws, s.grid, s.typed);
   }
   await wb.xlsx.writeFile(outPath);
 }
@@ -67,7 +68,7 @@ export async function writeAppendingSheets(basePath: string, outPath: string, sh
   for (const s of sheets) {
     const ws = wb.addWorksheet(uniqueSheetName(s.name, wb.worksheets.map((w) => w.name)));
     if ("table" in s) fillTable(ws, s.table);
-    else fillGrid(ws, s.grid);
+    else fillGrid(ws, s.grid, s.typed);
   }
   await wb.xlsx.writeFile(outPath);
   // ExcelJS drops charts: carry the workbook's own over from the base file.
@@ -141,8 +142,25 @@ function fillTable(ws: Worksheet, table: Table, widths = new Map<string, number>
   }
 }
 
-function fillGrid(ws: Worksheet, grid: SheetGrid) {
-  for (const r of grid.rows) ws.addRow(r.map((v) => v ?? null));
+const GRID_DATE = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$/;
+
+function fillGrid(ws: Worksheet, grid: SheetGrid, typed = false) {
+  grid.rows.forEach((row, r) => {
+    const added = ws.addRow(row.map((v) => v ?? null));
+    if (!typed) return;
+    // A sheet read from a file (.xls, CSV) holds dates as ISO text and formulas beside the values.
+    row.forEach((v, c) => {
+      const f = grid.formulas?.[r]?.[c];
+      const cell = added.getCell(c + 1);
+      if (f) cell.value = { formula: withFuturePrefixes(f), result: isExcelError(v) ? { error: v } : (v ?? undefined) } as never;
+      else if (typeof v === "string" && GRID_DATE.test(v)) {
+        const d = toDate(v);
+        if (!d) return;
+        cell.value = d;
+        cell.numFmt = v.length > 10 ? "yyyy-mm-dd hh:mm:ss" : "yyyy-mm-dd";
+      }
+    });
+  });
   for (const m of grid.merges) {
     try {
       ws.mergeCells(m);

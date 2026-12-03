@@ -214,7 +214,16 @@ export type Unit = {
  * Parse text written in the inline markup of `inlineMarkup`. With `marks: false` asterisks
  * are plain text and units carry no formatting (used for find/replace).
  */
-export function parseInlineMarkup(text: string, marks = true): Unit[] {
+export function parseInlineMarkup(
+  text: string,
+  marks = true,
+  /**
+   * For text that is the paragraph's own (find/replace) rather than written by the model:
+   * `placeholders`: the paragraph's objects, so a `⟦…⟧` typed in the document itself stays text;
+   * `literalBreak`: the paragraph holds a `↵` character of its own, which is not a line break.
+   */
+  opts: { placeholders?: ReadonlySet<string>; literalBreak?: boolean } = {},
+): Unit[] {
   const out: Unit[] = [];
   let bold = false;
   let italic = false;
@@ -223,7 +232,7 @@ export function parseInlineMarkup(text: string, marks = true): Unit[] {
     const ch = chars[i]!;
     if (ch === "⟦") {
       const end = chars.indexOf("⟧", i);
-      if (end > i) {
+      if (end > i && (!opts.placeholders || opts.placeholders.has(chars.slice(i, end + 1).join("")))) {
         out.push({ s: chars.slice(i, end + 1).join(""), inline: true });
         i = end;
         continue;
@@ -251,7 +260,7 @@ export function parseInlineMarkup(text: string, marks = true): Unit[] {
       i += n - 1;
       continue;
     }
-    out.push(unit(ch === LINE_BREAK ? "\n" : ch === "\r" ? "" : ch));
+    out.push(unit(ch === LINE_BREAK && !opts.literalBreak ? "\n" : ch === "\r" ? "" : ch));
   }
   return out.filter((u) => u.s !== "");
 }

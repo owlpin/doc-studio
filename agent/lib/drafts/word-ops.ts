@@ -89,29 +89,44 @@ export function renameBlockId(id: string, maps: WordRenames[]): string | undefin
   for (const m of maps) {
     if (!m) return undefined;
     cur = m[cur] ?? cur;
+    // Deleted in that save: its id, if seen again, is another block's.
+    if (cur === GONE) return undefined;
   }
   return cur;
 }
+
+/** In a rename map: the block was deleted (its old id may since be another block's). */
+export const GONE = "";
 
 /** `op` with its block ids renamed by `maps`; null when a rename isn't known. */
 export function renameWordOp(op: WordOp, maps: WordRenames[]): WordOp | null {
   if (!maps.length) return op;
   if (maps.includes(null)) return null;
-  const to = (id: string) => renameBlockId(id, maps)!;
+  let gone = false;
+  const to = (id: string) => {
+    const next = renameBlockId(id, maps);
+    if (next === undefined) gone = true;
+    return next ?? id;
+  };
   const o = { ...op } as Record<string, unknown>;
   for (const k of ["id", "after", "before"]) if (typeof o[k] === "string") o[k] = to(o[k] as string);
   for (const k of ["ids", "merge"]) if (Array.isArray(o[k])) o[k] = (o[k] as string[]).map(to);
-  return o as WordOp;
+  // A block it names was deleted: it must not land on the block that has its id now.
+  return gone ? null : (o as WordOp);
 }
 
 /**
  * The renames a save made: `before` are the block ids of the draft, `after` those of the file read
  * back (numbered by position). Undefined when no id changed, null when the blocks don't line up.
  */
-export function blockRenames(before: string[], after: string[]): WordRenames | undefined {
+export function blockRenames(before: string[], after: string[], saved: string[] = []): WordRenames | undefined {
   if (after.length !== before.length) return null;
   const changed = before.map((id, i) => [id, after[i]!] as const).filter(([a, b]) => a !== b);
-  return changed.length ? Object.fromEntries(changed) : undefined;
+  if (!changed.length) return undefined;
+  // `saved`: the ids of the file before the save. Those the draft deleted are marked, so an edit made
+  // on one of them isn't taken for an edit of the block that has that id after the save.
+  const kept = new Set(before);
+  return Object.fromEntries([...saved.filter((id) => !kept.has(id)).map((id) => [id, GONE] as const), ...changed]);
 }
 
 /**

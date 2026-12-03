@@ -277,3 +277,53 @@ describe("second round: medium-priority findings", () => {
     expect(state[2].list).toEqual({ ordered: false, level: 0 });
   });
 });
+
+describe("third round: low-priority findings", () => {
+  it("cell references in replies: times and lowercase ranges stay code", async () => {
+    const { parseCellRef } = await import("../app/lib/cell-ref");
+    for (const t of ["mm:ss", "HH:mm", "a:b", "min:max", "HH:MM", "MM:SS"]) expect(parseCellRef(t), t).toBeNull();
+    for (const t of ["A:C", "B2:D9", "销售!a1:b2", "D2", "AA:AB"]) expect(parseCellRef(t), t).not.toBeNull();
+  });
+
+  it("Word find/replace leaves a ⟦…⟧ or ↵ typed in the document alone", async () => {
+    const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+    const state: any[] = [
+      { type: "p", id: "b0", role: "p", runs: [{ t: "详见⟦附件一⟧，共 3 页", m: {} }] },
+      { type: "p", id: "b1", role: "p", runs: [{ t: "按 ↵ 键确认，共 3 页", m: {} }] },
+    ];
+    applyWordOps(state, [{ kind: "replace", ids: ["b0", "b1"], find: "3 页", replace: "5 页" }]);
+    expect(state.map((b) => paraText(b))).toEqual(["详见⟦附件一⟧，共 5 页", "按 ↵ 键确认，共 5 页"]);
+  });
+
+  it("an edit that names a block deleted in an earlier save is refused, not moved to its neighbour", async () => {
+    const { GONE, renameWordOp } = await import("../agent/lib/drafts/word-ops");
+    // b1 deleted, then saved: b2 and b3 moved up.
+    const map = blockRenames(["b0", "b2", "b3"], ["b0", "b1", "b2"], ["b0", "b1", "b2", "b3"]);
+    expect(map).toEqual({ b1: GONE, b2: "b1", b3: "b2" });
+    expect(renameWordOp({ kind: "delete", ids: ["b1"] }, [map!])).toBeNull();
+    expect(renameWordOp({ kind: "delete", ids: ["b3"] }, [map!])).toEqual({ kind: "delete", ids: ["b2"] });
+  });
+
+  it("merged cells follow rows inserted in the draft", async () => {
+    const { applyOps, cloneState, initialState } = engine;
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("S");
+    for (const r of [["姓名", "一季度", null], [null, "销量", "金额"], ["a", 1, 2]]) ws.addRow(r);
+    ws.mergeCells("B1:C1");
+    ws.mergeCells("A1:A2");
+    const file = path.join(dir, "merges.xlsx");
+    await wb.xlsx.writeFile(file);
+    const st = cloneState(initialState(await readWorkbook(file)));
+    applyOps(st, [{ kind: "insertRows", sheet: "S", at: 0, count: 1 }] as any);
+    expect([...st.sheets[0]!.merges].sort()).toEqual(["A2:A3", "B2:C2"]);
+    applyOps(st, [{ kind: "deleteRows", sheet: "S", at: 2, count: 1 }] as any);
+    expect([...st.sheets[0]!.merges].sort()).toEqual(["B2:C2"]);
+  });
+
+  it("casting to number keeps numbers too long to hold exactly as text", async () => {
+    const { applyTransforms } = await import("../agent/lib/formats/excel/table");
+    const { table, log } = applyTransforms({ columns: ["证件号", "数量"], rows: [["110101199003071234", "12"], ["12", "1,200"]] }, [{ op: "cast", column: "证件号", to: "number" }, { op: "cast", column: "数量", to: "number" }] as any);
+    expect(table.rows).toEqual([["110101199003071234", 12], [12, 1200]]);
+    expect(log[0]).toContain("无法转换");
+  });
+});

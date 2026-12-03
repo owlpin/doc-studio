@@ -452,7 +452,9 @@ function applyOp(state: WordState, op: WordOp): string {
           const { text: next, hits } = replaceOutsidePlaceholders(text, re, op.replace, Boolean(op.regex));
           if (!hits || next === text) return p;
           count += hits;
-          return rewritePara(p, parseInlineMarkup(next, false));
+          // The paragraph's own text: a ⟦…⟧ or ↵ typed in the document is text, not an object or a break.
+          const placeholders = new Set(p.runs.filter(isInline).map((r) => r.inline));
+          return rewritePara(p, parseInlineMarkup(next, false, { placeholders, literalBreak: text.includes("↵") }));
         });
       }
       if (!count) throw new Error(`在 ${op.ids.join("、")} 中没有找到「${op.find}」。`);
@@ -636,11 +638,26 @@ function applyEdit(state: WordState, op: Extract<WordOp, { kind: "edit" }>): str
     if (cell.locked) throw new Error(`${op.id} 第 ${r + 1} 行第 ${c + 1} 列${cell.locked}，不能修改。`);
     const old = cell.paras;
     const last = old.at(-1)!;
+    // Which old paragraph each new one is: by position when their number is the same; after Enter or a
+    // merge, the untouched ones before and after the change are matched by their text first, so the
+    // paragraphs after it keep their own alignment, list and style instead of their neighbour's.
+    const news = splitEdit(old, op.paras);
+    const textOf = (runs: Run[]) => runs.map((x) => (isText(x) ? x.t : isInline(x) ? x.inline : "")).join("");
+    const least = Math.min(old.length, news.length);
+    let head = 0;
+    let tail = 0;
+    if (old.length !== news.length) {
+      while (head < least && textOf(old[head]!.runs) === textOf(news[head]!)) head++;
+      while (tail < least - head && textOf(old[old.length - 1 - tail]!.runs) === textOf(news[news.length - 1 - tail]!)) tail++;
+    }
     const paras = keepMarks(
-      splitEdit(old, op.paras).map((runs, k): Para => {
-        const prev = old[k];
+      news.map((runs, k): Para => {
+        const fromEnd = news.length - k;
+        const at = old.length === news.length || k < head ? k : fromEnd <= tail ? old.length - fromEnd : k < old.length - tail ? k : -1;
+        const prev = old[at];
         if (prev) return sameRuns(prev.runs, runs) ? prev : { ...withoutRevisions(prev), runs };
-        return splitOff(last, `${op.prefix}${k}`, runs);
+        // A new paragraph: like the one before it (the one Enter was pressed in).
+        return splitOff(old[Math.min(k, old.length - tail) - 1] ?? last, `${op.prefix}${k}`, runs);
       }),
       old,
     );

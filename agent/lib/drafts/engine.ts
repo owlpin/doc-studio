@@ -295,6 +295,7 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       }
       shiftAllFormulas(state, s.name, "row", at, op.kind === "insertRows" ? op.count : -op.count);
       shiftConditional(s, "row", at, op.kind === "insertRows" ? op.count : -op.count);
+      shiftMerges(s, "row", at, op.kind === "insertRows" ? op.count : -op.count);
       recount(s);
       return `${op.kind === "insertRows" ? "插入" : "删除"} ${op.count} 行（第 ${at + 1} 行${op.kind === "insertRows" ? "前" : "起"}）`;
     }
@@ -316,6 +317,7 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       adopt(s, s.styles);
       shiftAllFormulas(state, s.name, "col", at, insert ? op.count : -op.count);
       shiftConditional(s, "col", at, insert ? op.count : -op.count);
+      shiftMerges(s, "col", at, insert ? op.count : -op.count);
       recount(s);
       return `${insert ? "插入" : "删除"} ${op.count} 列（${colLetter(at)} 列${insert ? "前" : "起"}）`;
     }
@@ -763,6 +765,25 @@ function colIndex(letters: string): number {
 function sheetOf(prefix: string | undefined): string | undefined {
   if (!prefix) return undefined;
   return prefix.startsWith("'") ? prefix.slice(1, -1).replace(/''/g, "'") : prefix;
+}
+
+/**
+ * Merged ranges follow inserted and deleted rows / columns (one left with a single cell is no merge):
+ * header detection and the filled-down values of vertical merges read them from the draft.
+ */
+function shiftMerges(s: SheetState, axis: "row" | "col", at: number, delta: number) {
+  if (!s.merges.length) return;
+  // Replaced, not mutated: the array is shared with the states this one was copied from.
+  s.merges = s.merges.flatMap((m) => {
+    const p = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(m.toUpperCase());
+    if (!p) return [m];
+    let [c0, r0, c1, r1] = [colIndex(p[1]!), Number(p[2]) - 1, colIndex(p[3]!), Number(p[4]) - 1];
+    const span = axis === "row" ? shiftSpan(r0, r1, at, delta) : shiftSpan(c0, c1, at, delta);
+    if (!span) return [];
+    if (axis === "row") [r0, r1] = span;
+    else [c0, c1] = span;
+    return r0 === r1 && c0 === c1 ? [] : [`${colLetter(c0)}${r0 + 1}:${colLetter(c1)}${r1 + 1}`];
+  });
 }
 
 /** Shift a 0-based index range [a, b] for an insert (delta > 0) or delete (delta < 0) at `at`. */

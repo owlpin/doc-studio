@@ -150,7 +150,11 @@ export default function WordBlockEditor({
     },
     onUpdate: () => {
       clearTimeout(timer.current);
-      timer.current = setTimeout(() => commit(), COMMIT_AFTER_MS);
+      timer.current = setTimeout(function later() {
+        // An input method still composing (pinyin not chosen yet): its letters aren't the text. Wait.
+        if (editor?.view.composing) timer.current = setTimeout(later, COMMIT_AFTER_MS);
+        else commit();
+      }, COMMIT_AFTER_MS);
     },
     onBlur: () => commit(),
     onSelectionUpdate: ({ editor }) => props.current.onMarks?.(marksAt(editor.state.selection.$from.marks(), editor.state)),

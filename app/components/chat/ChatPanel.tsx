@@ -592,7 +592,10 @@ export function ChatPanel({
         event.preventDefault();
         return move(event.key === "ArrowDown" ? 1 : -1);
       }
-      if (event.key === "Enter" || event.key === "Tab") {
+      // Enter on "@word" that matches no document ("发给 @all") sends the message; the file dialog is
+      // for "@" alone, Tab, or the item chosen with the arrows from a list.
+      const noMatch = event.key === "Enter" && mentionDocs.length === 0 && mention.query !== "";
+      if ((event.key === "Enter" || event.key === "Tab") && !noMatch) {
         event.preventDefault();
         const doc = mentionDocs[mention.index]?.doc;
         return doc ? pickMention(doc) : void importAndMention();

@@ -276,13 +276,15 @@ function PreviewPanelImpl({
    * may show an optimistic value that didn't apply).
    */
   const applyOps = useCallback(
-    async (ops: DraftOp[], label: string) => {
-      if (!doc || !bridge) return;
+    async (ops: DraftOp[], label: string): Promise<boolean> => {
+      if (!doc || !bridge) return false;
       try {
         await bridge.drafts.apply(doc.id, label, ops);
+        return true;
       } catch (e) {
         flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
         await loadRef.current();
+        return false;
       }
     },
     [doc, flash],
@@ -758,7 +760,8 @@ function PreviewPanelImpl({
                 editable={editable}
                 onSelect={setSheet}
                 onOp={(op, label, next) => {
-                  void applyOps([op], label).then(() => next !== undefined && setSheet(next));
+                  // Only once the operation went through: a refused rename or copy leaves the view where it is.
+                  void applyOps([op], label).then((ok) => ok && next !== undefined && setSheet(next));
                 }}
               />
             </>

@@ -89,6 +89,8 @@ export async function htmlToBlocks(html: string): Promise<Block[]> {
     const runs: TextRun[] = [];
     inline(el, withoutAlign(style), runs);
     trimRuns(runs);
+    // An empty paragraph comes as <p><br></p>: no text, not a paragraph holding a line break.
+    if (runs.every((r) => !r.t.replace(/\n/g, ""))) runs.length = 0;
     return { type: "p", id: id(), role: "p", ...(style.align && style.align !== "left" && style.align !== "justify" ? { align: style.align } : {}), runs, ...extra };
   };
 

@@ -69,6 +69,8 @@ function blockMatches(b: Block, re: RegExp): boolean {
 }
 
 function toOps(blocks: Block[], edits: Edit[]): WordOp[] {
+  // Blocks an earlier edit of this batch deleted: a replace over the whole document leaves them out.
+  const deleted = new Set<string>();
   return edits.map((e): WordOp => {
     switch (e.action) {
       case "rewrite":
@@ -77,7 +79,7 @@ function toOps(blocks: Block[], edits: Edit[]): WordOp[] {
         let ids = e.ids;
         if (!ids) {
           const re = makeRegex(e.find, e.regex, e.caseSensitive);
-          ids = blocks.filter((b) => blockMatches(b, re)).map((b) => b.id);
+          ids = blocks.filter((b) => !deleted.has(b.id) && blockMatches(b, re)).map((b) => b.id);
           if (!ids.length) throw new Error(`全文没有找到「${e.find}」。`);
         }
         return { kind: "replace", ids, find: e.find, replace: e.replace, ...(e.regex ? { regex: true } : {}), ...(e.caseSensitive ? { caseSensitive: true } : {}) };
@@ -85,6 +87,7 @@ function toOps(blocks: Block[], edits: Edit[]): WordOp[] {
       case "insert":
         return { kind: "insert", markdown: e.markdown, prefix: `n${randomBytes(2).toString("hex")}_`, ...(e.after ? { after: e.after } : {}), ...(e.before ? { before: e.before } : {}) };
       case "delete":
+        for (const id of e.ids) deleted.add(id);
         return { kind: "delete", ids: e.ids };
       case "move":
         return { kind: "move", ids: e.ids, ...(e.after ? { after: e.after } : {}), ...(e.before ? { before: e.before } : {}) };

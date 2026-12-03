@@ -2,7 +2,7 @@ import { store } from "./context";
 import { autosave } from "./excel-context";
 import type { DocMeta } from "./document-store";
 import { WordDraftService, type WordMaterialized } from "./drafts/word-service";
-import { describeRenames, type WordRenames } from "./drafts/word-ops";
+import { describeRenames, GONE, type WordRenames } from "./drafts/word-ops";
 import type { WordDoc } from "./formats/word/model";
 
 let shared: WordDraftService | undefined;
@@ -28,7 +28,7 @@ export function wordOutcome(out: { name: string; docId: string; summary: string 
 export function renumberNote(renames: WordRenames | undefined, inserted: string[] = []): string | null {
   if (renames === undefined) return null;
   // Blocks this change inserted are reported by their saved id: the model never saw the draft's.
-  const seen = renames && Object.fromEntries(Object.entries(renames).filter(([from]) => !inserted.includes(from)));
+  const seen = renames && Object.fromEntries(Object.entries(renames).filter(([from, to]) => to !== GONE && !inserted.includes(from)));
   if (seen && !Object.keys(seen).length) return null;
   const list = seen && describeRenames(seen);
   if (!list) return "注意：保存后块 id 已按位置重新编号，之前读到的块 id 不能再用。继续修改前先用 word_read / word_inspect 重新读取。";

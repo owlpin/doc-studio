@@ -44,7 +44,7 @@ export default defineTool({
       async (out) => {
         warnings.length = 0;
         if (patching) warnings.push(...(await writeAppendingSheets(doc.path, out, [{ name: chartSheet, grid: sheetGrid }])));
-        else await writeNewWorkbook(out, [...doc.wb.sheets.map((g) => ({ name: g.name, grid: g })), { name: chartSheet, grid: sheetGrid }]);
+        else await writeNewWorkbook(out, [...doc.wb.sheets.map((g) => ({ name: g.name, grid: g, typed: true })), { name: chartSheet, grid: sheetGrid }]);
         await writeFile(out, await addNativeCharts(await readFile(out), [laid.chart]));
       },
       { kind: "edit", author: "agent", summary: `插入图表：${chart.title}` },

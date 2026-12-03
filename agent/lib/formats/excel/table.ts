@@ -690,6 +690,9 @@ function pick(t: Table, cols: number[]): Table {
 function castValue(v: Cell, to: "number" | "string" | "date" | "boolean"): Cell {
   switch (to) {
     case "number":
+      // More digits than a number holds exactly (ID numbers, card numbers): as a number the last ones
+      // would become zeros. Not converted, so it stays the text it was.
+      if (typeof v === "string" && v.replace(/[^\d]/g, "").replace(/^0+/, "").length > 15 && !/[eE]/.test(v)) return null;
       return toNumber(v);
     case "string":
       return v === null ? null : String(v);

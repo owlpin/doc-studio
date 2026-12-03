@@ -328,9 +328,11 @@ export default function SheetPreview({
 
   const lastSent = useRef<string>("");
   /** The selection whose chip the user dismissed: not sent again until the grid selection changes. */
-  const dismissed = useRef<SheetSelection | null>(null);
-  const selectionNow = useRef(selection);
-  selectionNow.current = selection;
+  // Held as the grid's own selection: the range derived from it is a new object whenever the row
+  // count changes (the AI starting or finishing), which must not bring a dismissed chip back.
+  const dismissed = useRef<GridSelection | null>(null);
+  const gridSelectionNow = useRef(gridSelection);
+  gridSelectionNow.current = gridSelection;
 
   // ---- going to a selection referenced in the chat
   const gridRef = useRef<DataEditorRef>(null);
@@ -354,12 +356,12 @@ export default function SheetPreview({
   // The parent dropped what was sent (the chip's ×): selecting the same range again must send it again.
   useEffect(() => {
     if (selected || !lastSent.current) return;
-    dismissed.current = selectionNow.current;
+    dismissed.current = gridSelectionNow.current;
     lastSent.current = "";
   }, [selected]);
   useEffect(() => {
     const key = selection ? rangeLabel(selection) : "";
-    if (key === lastSent.current || (selection && selection === dismissed.current)) return;
+    if (key === lastSent.current || (selection && gridSelectionNow.current === dismissed.current)) return;
     dismissed.current = null;
     lastSent.current = key;
     onSelectionChange(selection);

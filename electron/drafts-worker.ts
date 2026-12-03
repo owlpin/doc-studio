@@ -10,7 +10,7 @@ import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 import { WordDraftService } from "../agent/lib/drafts/word-service";
-import { renameWordOp, type WordOp, wordOpSchema, type WordRenames } from "../agent/lib/drafts/word-ops";
+import { blockRenames, renameWordOp, type WordOp, wordOpSchema, type WordRenames } from "../agent/lib/drafts/word-ops";
 import { redoHistory, restoreBackup, undoHistory } from "../agent/lib/drafts/save-in-place";
 import { CompareService, type CompareSide, type CompareSpec } from "../agent/lib/compare/service";
 import { readDocx } from "../agent/lib/formats/word/read";
@@ -114,14 +114,16 @@ const wordGen = (docId: string) => wordRenames.get(docId)?.length ?? 0;
 const wordNotices = new Map<string, string[]>();
 
 async function persistWord(docId: string): Promise<void> {
-  const before = (await word.load(docId)).current.map((b) => b.id);
+  const loaded = await word.load(docId);
+  const before = loaded.current.map((b) => b.id);
+  const saved = loaded.initial.blocks.map((b) => b.id);
   // What the save did that the user should know (tracked changes accepted): shown with the next preview.
   const warnings = await word.persist(docId);
   if (warnings.length) wordNotices.set(docId, [...new Set([...(wordNotices.get(docId) ?? []), ...warnings])]);
   const after = (await word.load(docId)).current.map((b) => b.id);
-  if (after.length === before.length && before.every((id, i) => id === after[i])) return;
-  const map = after.length === before.length ? Object.fromEntries(before.map((id, i) => [id, after[i]!] as const).filter(([a, b]) => a !== b)) : null;
-  wordRenames.set(docId, [...(wordRenames.get(docId) ?? []), map]);
+  // Blocks the edits deleted are marked in the map: their ids are other blocks' from here on.
+  const map = blockRenames(before, after, saved);
+  if (map !== undefined) wordRenames.set(docId, [...(wordRenames.get(docId) ?? []), map]);
 }
 
 /**

@@ -181,6 +181,8 @@ export async function startBrowserLogin(opts: { timeoutMs?: number } = {}): Prom
   done.catch(() => {});
 
   let finished = false;
+  // Cancelled or timed out, possibly while the code was being exchanged: that sign-in must not be saved.
+  let abandoned = false;
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");
     if (req.method !== "GET" || url.pathname !== "/callback") {
@@ -195,7 +197,7 @@ export async function startBrowserLogin(opts: { timeoutMs?: number } = {}): Prom
     finished = true;
     const error = url.searchParams.get("error");
     const code = url.searchParams.get("code");
-    const exchange = error || !code ? Promise.reject(new Error(error === "access_denied" ? "已取消登录" : `登录失败：${error ?? "没有收到授权码"}`)) : exchangeCode(code, redirectUri, verifier);
+    const exchange = error || !code ? Promise.reject(new Error(error === "access_denied" ? "已取消登录" : `登录失败：${error ?? "没有收到授权码"}`)) : exchangeCode(code, redirectUri, verifier, () => !abandoned);
     exchange.then(
       (auth) => {
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }).end(page("登录成功", "可以关闭此页，回到 Doc Studio。"));
@@ -216,6 +218,7 @@ export async function startBrowserLogin(opts: { timeoutMs?: number } = {}): Prom
 
   const timer = setTimeout(() => {
     finished = true;
+    abandoned = true;
     finish(() => settle.reject(new Error("登录超时，请重试")));
   }, opts.timeoutMs ?? BROWSER_LOGIN_TIMEOUT_MS);
   function finish(then: () => void) {
@@ -241,7 +244,8 @@ export async function startBrowserLogin(opts: { timeoutMs?: number } = {}): Prom
     url: url.toString(),
     done,
     cancel: () => {
-      if (finished) return;
+      // Also while the code is being exchanged (finished already): nothing is saved, and the caller is told.
+      abandoned = true;
       finished = true;
       finish(() => settle.reject(new Error("已取消登录")));
     },
@@ -249,10 +253,19 @@ export async function startBrowserLogin(opts: { timeoutMs?: number } = {}): Prom
 }
 
 /** Swaps the authorization code for tokens, reads who signed in, and saves the sign-in. */
-async function exchangeCode(code: string, redirectUri: string, verifier: string): Promise<OwlpinAuth> {
+async function exchangeCode(code: string, redirectUri: string, verifier: string, wanted: () => boolean = () => true): Promise<OwlpinAuth> {
   const tokens = toTokens(await tokenRequest({ grant_type: "authorization_code", code, redirect_uri: redirectUri, code_verifier: verifier }));
   const account = await fetchAccount(tokens.access);
   const auth: OwlpinAuth = { ...tokens, user: { id: account.id, email: account.email } };
+  // Given up meanwhile (`wanted`): the session just made is ended at the gateway instead of kept.
+  if (!wanted()) {
+    await request("/oauth/revoke", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: tokens.refresh, token_type_hint: "refresh_token", client_id: OWLPIN_OAUTH_CLIENT_ID }).toString(),
+    }).catch(() => {});
+    throw new Error("已取消登录");
+  }
   save(auth);
   return auth;
 }

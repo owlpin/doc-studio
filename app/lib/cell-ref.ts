@@ -9,6 +9,8 @@ export type CellRef = { sheet: string | null; sel: SheetSelection };
 const MAX_ROW = 1_048_575;
 const REF = /^(?:(?:'((?:[^']|'')+)'|([^\s!'"`[\]]+))[!！])?\$?([A-Za-z]{1,3})\$?(\d*)(?::\$?([A-Za-z]{1,3})\$?(\d*))?$/;
 
+const TIME_PARTS = new Set(["HH", "H", "MM", "M", "SS", "S", "DD", "D", "YY"]);
+
 function col(letters: string) {
   let n = 0;
   for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
@@ -30,6 +32,10 @@ export function parseCellRef(text: string): CellRef | null {
     const r = Number(r0s) - 1;
     return r < 0 || r > MAX_ROW ? null : { sheet, sel: { r0: r, r1: r, c0, c1: c0 } };
   }
+  // Without a sheet name a range is written in capitals too, and isn't a time or date format:
+  // `a:b`, `min:max`, `mm:ss`, `HH:MM` stay code.
+  if (sheet === null && (c0s !== c0s!.toUpperCase() || c1s !== c1s.toUpperCase())) return null;
+  if (sheet === null && !r0s && TIME_PARTS.has(c0s!) && TIME_PARTS.has(c1s)) return null;
   const c1 = col(c1s);
   if (c1 > 16_383 || Boolean(r0s) !== Boolean(r1s)) return null;
   const ra = r0s ? Number(r0s) - 1 : 0;
