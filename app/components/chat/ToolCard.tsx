@@ -296,7 +296,7 @@ function MiniTable({ columns, rows }: { columns: string[]; rows: unknown[][] }) 
                 const v = r[j];
                 return (
                   <td key={j} className={cn("px-2 py-0.5 whitespace-nowrap", typeof v === "number" && "text-right tabular-nums")}>
-                    {v === null || v === undefined ? "" : typeof v === "number" ? v.toLocaleString() : String(v)}
+                    {v === null || v === undefined ? "" : typeof v === "number" ? v.toLocaleString(undefined, { maximumFractionDigits: 10, useGrouping: false }) : String(v)}
                   </td>
                 );
               })}

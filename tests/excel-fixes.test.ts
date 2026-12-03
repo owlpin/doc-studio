@@ -408,3 +408,77 @@ describe("saved number formats, frozen panes, conditional formats and validation
     expect((await drafts().preview(docId, "S")).conditional.length).toBe(1);
   });
 });
+
+describe("edits match what Excel does", () => {
+  const sheet = async (docId: string) => (await openDoc(docId)).getWorksheet("S")! as any;
+  const saveAll = (docId: string) => drafts().save(docId);
+
+  it("a formula typed in lower case is stored upper-cased and follows inserted rows", async () => {
+    const { normalizeFormula } = await import("../agent/lib/drafts/engine");
+    expect(normalizeFormula(`sum(a1:a3)+if(b1="a1",1,0)+_xlfn.xlookup(c1,'my sheet'!a:a,d:d)`)).toBe(
+      `SUM(A1:A3)+IF(B1="a1",1,0)+_xlfn.XLOOKUP(C1,'my sheet'!A:A,D:D)`,
+    );
+    const docId = await importWorkbook((wb) => wb.addWorksheet("S").addRows([[1], [2], [3]]));
+    await add(docId, [
+      { kind: "setCells", sheet: "S", cells: [{ r: 3, c: 0, v: null, f: "sum(a1:a3)" }] },
+      { kind: "insertRows", sheet: "S", at: 0, count: 1 },
+    ]);
+    await saveAll(docId);
+    expect((await sheet(docId)).getCell("A5").formula).toBe("SUM(A2:A4)");
+  });
+
+  it("formatting, rules, notes, hidden rows and merges past the data move with inserted rows", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["h", "x"], [1, "a"], [2, "b"]]);
+      ws.getCell("A10").fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFFFFF00" } };
+      ws.getCell("A10").note = "备注";
+      ws.getRow(8).hidden = true;
+      ws.getCell("A8").numFmt = "0.00"; // ExcelJS writes no row without cells
+      ws.mergeCells("A12:B12");
+      ws.mergeCells("B2:B3");
+      // A list from a range: not a kind the draft edits, so the file's own copy is moved.
+      (ws as any).dataValidations.add("C2:C20", { type: "list", formulae: ["$H$1:$H$3"] });
+    });
+    await add(docId, [{ kind: "insertRows", sheet: "S", at: 2, count: 1 }]);
+    await saveAll(docId);
+    const ws = await sheet(docId);
+    expect(ws.getCell("A11").fill.fgColor.argb).toBe("FFFFFF00");
+    expect(ws.getCell("A11").note).toBe("备注");
+    expect(ws.getCell("A10").fill?.type === "pattern" && ws.getCell("A10").fill.pattern === "solid").toBe(false);
+    expect([ws.getRow(9).hidden, ws.getRow(8).hidden]).toEqual([true, false]);
+    // B2:B3 had a row inserted inside it: it grows, as in Excel.
+    expect(Object.values(ws._merges).map((m: any) => m.range).sort()).toEqual(["A13:B13", "B2:B4"]);
+    const dv = Object.keys(ws.dataValidations.model);
+    expect(dv).toContain("C21");
+    expect(dv).toContain("C2");
+    expect(dv.length).toBe(20);
+  });
+
+  it("a sort leaves the draft's validations where the preview shows them", async () => {
+    const docId = await importWorkbook((wb) => wb.addWorksheet("S").addRows([["n", "k"], [3, "a"], [1, "b"], [2, "c"]]));
+    await add(docId, [{ kind: "addValidation", sheet: "S", r0: 1, r1: 1, c0: 1, c1: 1, rule: { type: "list", values: ["a", "b"] } }]);
+    await saveAll(docId);
+    await add(docId, [{ kind: "sortRows", sheet: "S", col: 0 }]);
+    const shown = (await drafts().preview(docId, "S")).validations.map((v: any) => [v.r0, v.c0]);
+    await saveAll(docId);
+    expect(shown).toEqual([[1, 1]]);
+    expect(Object.keys((await sheet(docId)).dataValidations.model)).toEqual(["B2"]);
+  });
+
+  it("each conditional format gets its own priority, after the file's own", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["n"], [5]]);
+      ws.addConditionalFormatting({ ref: "A2", rules: [{ priority: 4, type: "cellIs", operator: "lessThan", formulae: ["0"], style: { font: { color: { theme: 4 } } } } as any] });
+    });
+    const rule = (v: number) => ({ when: { type: "compare", op: "gt", value: v }, style: { bold: true } });
+    await add(docId, [
+      { kind: "addConditional", sheet: "S", r0: 1, r1: 1, c0: 0, c1: 0, rule: rule(1) },
+      { kind: "addConditional", sheet: "S", r0: 1, r1: 1, c0: 0, c1: 0, rule: rule(2) },
+    ]);
+    await saveAll(docId);
+    const priorities = (await sheet(docId)).conditionalFormattings.flatMap((c: any) => c.rules.map((r: any) => r.priority));
+    expect(priorities.sort()).toEqual([4, 5, 6]);
+  });
+});

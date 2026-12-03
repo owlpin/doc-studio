@@ -107,19 +107,22 @@ export async function writeDraft(opts: {
     }
     used.add(ws);
     placed.push({ ws, name: fs.name });
-    // Rules the draft changed: the file's rules of our kinds are taken out here and written back
-    // from the draft (which has them, moved with their rows and columns) by applyStyles.
-    if (!sameRules(bs.conditional, fs.conditional)) dropOurConditional(ws, bs);
-    if (!sameRules(bs.validations, fs.validations)) dropOurValidations(ws, bs);
     const identity =
       fs.rowOrigin.length === bs.rows.length &&
       fs.colCount === bs.colCount &&
       fs.rowOrigin.every((o, i) => o === i) &&
       fs.colOrigin.every((o, i) => o === i);
+    // Rules the draft changed: the file's rules of our kinds are taken out here and written back
+    // from the draft (which has them, moved with their rows and columns) by applyStyles. Validations
+    // of our kinds also when rows or columns moved: the draft keeps them in place on a sort, as the
+    // preview shows, where the file's per-cell copies would follow their rows.
+    const rewrite = { conditional: !sameRules(bs.conditional, fs.conditional), validations: !identity || !sameRules(bs.validations, fs.validations) };
+    if (rewrite.conditional) dropOurConditional(ws, bs);
+    if (rewrite.validations) dropOurValidations(ws, bs);
     if (ws === origin) fates.push({ from: fs.sheetOrigin!, to: safeSheetName(fs.name), restructured: !identity });
     if (identity) patchCells(ws, bs, fs, writeValue);
     else warnings.push(...rebuildSheet(ws, bs, fs, writeValue));
-    applyStyles(ws, fs, bs);
+    applyStyles(ws, fs, bs, rewrite);
   }
   for (const ws of [...source.values()]) if (!used.has(ws)) wb.removeWorksheet(ws.id);
   if (patching) retargetDefinedNames(wb, base, final, new Set(source.keys()));
@@ -147,6 +150,10 @@ const CF_OPS = { gt: "greaterThan", gte: "greaterThanOrEqual", lt: "lessThan", l
 
 /** Conditional formats added in the draft, as real Excel rules. */
 function applyConditional(ws: Worksheet, fs: SheetState) {
+  // Each rule its own priority, in the draft's order (the preview applies the first that matches),
+  // after the rules already in the file (lower number = applied first).
+  const existing = (ws as unknown as { conditionalFormattings?: { rules: { priority?: number }[] }[] }).conditionalFormattings ?? [];
+  let priority = existing.reduce((p, cf) => Math.max(p, ...cf.rules.map((r) => r.priority ?? 0)), 0);
   for (const f of fs.conditional ?? []) {
     const ref = `${colLetterOf(f.c0)}${f.r0 + 1}:${colLetterOf(f.c1)}${f.r1 + 1}`;
     const style: Style = {};
@@ -165,7 +172,7 @@ function applyConditional(ws: Worksheet, fs: SheetState) {
               formulae: [`NOT(ISERROR(SEARCH("${w.text.replace(/"/g, '""')}",${colLetterOf(f.c0)}${f.r0 + 1})))`],
               style,
             };
-    ws.addConditionalFormatting({ ref, rules: [{ priority: 1, ...rule } as never] });
+    ws.addConditionalFormatting({ ref, rules: [{ priority: ++priority, ...rule } as never] });
   }
 }
 
@@ -257,12 +264,13 @@ function dropOurValidations(ws: Worksheet, bs: SheetState) {
 }
 
 /**
- * The draft's sheet-level formatting: conditional formats and data validations when they differ
- * from the starting state `bs` (all of them for a new sheet), frozen panes likewise; then cell styles.
+ * The draft's sheet-level formatting: conditional formats and data validations where `rewrite`
+ * says so (all of them for a new sheet), frozen panes when they differ from the starting state
+ * `bs`; then cell styles.
  */
-function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined) {
-  if (!bs || !sameRules(bs.conditional, fs.conditional)) applyConditional(ws, fs);
-  if (!bs || !sameRules(bs.validations, fs.validations)) applyValidations(ws, fs);
+function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined, rewrite = { conditional: true, validations: true }) {
+  if (!bs || rewrite.conditional) applyConditional(ws, fs);
+  if (!bs || rewrite.validations) applyValidations(ws, fs);
   if (JSON.stringify(fs.freeze ?? null) !== JSON.stringify(bs?.freeze ?? null)) {
     const { rows, cols } = fs.freeze ?? { rows: 0, cols: 0 };
     // Keep the view's other settings (zoom, gridlines, selection).
@@ -437,30 +445,82 @@ function patchCells(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue: W
   );
 }
 
+/**
+ * Where the file's rows (or columns) go in the draft. Inside the draft's grid they follow their
+ * origin. Past it (formatting, merges and rules below or right of the data) they shift like the
+ * last row of the data did, as Excel shifts everything below an inserted or deleted row.
+ */
+function axisMap(origins: (number | null)[], baseLen: number) {
+  const at = new Map<number, number>();
+  let last = -1;
+  origins.forEach((o, i) => {
+    if (o !== null) {
+      at.set(o, i);
+      last = i;
+    }
+  });
+  const delta = last - (baseLen - 1);
+  return {
+    /** Draft position of file row/column `o` (undefined: deleted). */
+    to: (o: number): number | undefined => (o < baseLen ? at.get(o) : o + delta),
+    /** File row/column whose content and formatting draft position `i` carries (undefined: inserted). */
+    source: (i: number): number | undefined => {
+      const o = origins[i];
+      if (o !== null && o !== undefined) return o;
+      return i > last && i - delta >= baseLen ? i - delta : undefined;
+    },
+  };
+}
+type AxisMap = ReturnType<typeof axisMap>;
+
+/**
+ * Where the block of file rows/columns [a, b] ends up: from its first to its last surviving one,
+ * grown by rows inserted inside it and shrunk by deleted ones (as Excel does for a merge).
+ * Undefined when it was deleted or its rows were split up (e.g. by a sort).
+ */
+function spanOf(map: AxisMap, a: number, b: number): [number, number] | undefined {
+  const targets: number[] = [];
+  for (let o = a; o <= b; o++) {
+    const t = map.to(o);
+    if (t !== undefined) targets.push(t);
+  }
+  if (!targets.length || targets.some((t, i) => i > 0 && t <= targets[i - 1]!)) return undefined;
+  const lo = targets[0]!;
+  const hi = targets.at(-1)!;
+  for (let i = lo; i <= hi; i++) {
+    const s = map.source(i);
+    if (s !== undefined && (s < a || s > b)) return undefined;
+  }
+  return [lo, hi];
+}
+
 /** Rows/columns moved, were inserted or deleted: re-lay the sheet, carrying styles by origin. */
 function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue: WriteValue): string[] {
   const warnings: string[] = [];
-  const internal = ws as unknown as { _merges: Record<string, { range: string }> };
+  const internal = ws as unknown as { _merges: Record<string, { range: string }>; _columns?: unknown[] };
   const merges = Object.values(internal._merges ?? {}).map((m) => m.range);
   for (const m of merges) ws.unMergeCells(m);
 
-  type Snap = { value: ExcelCell["value"]; style: Style };
+  type Snap = { value: ExcelCell["value"]; style: Style; comment: unknown };
+  type CellComment = { _comment?: unknown };
   const snap = new Map<number, Map<number, Snap>>();
-  const heights = new Map<number, number | undefined>();
-  let maxRow = 0;
+  const rowProps = new Map<number, { height?: number; hidden: boolean }>();
   let maxCol = 0;
   ws.eachRow({ includeEmpty: true }, (row, rn) => {
-    maxRow = Math.max(maxRow, rn);
-    heights.set(rn, row.height);
+    rowProps.set(rn, { height: row.height, hidden: row.hidden });
     const cells = new Map<number, Snap>();
     row.eachCell({ includeEmpty: true }, (cell, cn) => {
       maxCol = Math.max(maxCol, cn);
-      cells.set(cn, { value: cell.value, style: cell.style });
+      cells.set(cn, { value: cell.value, style: cell.style, comment: (cell as unknown as CellComment)._comment });
     });
     snap.set(rn, cells);
   });
-  const widths: (number | undefined)[] = [];
-  for (let c = 1; c <= Math.max(maxCol, bs.colCount); c++) widths[c] = ws.getColumn(c).width;
+  const colCount = Math.max(maxCol, bs.colCount, internal._columns?.length ?? 0);
+  const colProps: { width?: number; hidden: boolean }[] = [];
+  for (let c = 1; c <= colCount; c++) {
+    const col = ws.getColumn(c);
+    colProps[c] = { width: col.width, hidden: col.hidden };
+  }
 
   // Clear everything, then write the new layout.
   for (const [rn, cells] of snap) {
@@ -469,17 +529,32 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
       const cell = row.getCell(cn);
       cell.value = null;
       cell.style = {};
+      (cell as unknown as CellComment)._comment = undefined;
     }
     row.height = undefined as unknown as number;
+    row.hidden = false;
   }
+
+  const rows = axisMap(fs.rowOrigin, bs.rows.length);
+  const cols = axisMap(fs.colOrigin, bs.colCount);
+  const setRow = (r: number, p: { height?: number; hidden: boolean } | undefined) => {
+    if (p?.height) ws.getRow(r + 1).height = p.height;
+    if (p?.hidden) ws.getRow(r + 1).hidden = true;
+  };
+  const place = (cell: ExcelCell, src: Snap) => {
+    cell.style = src.style;
+    if (src.comment) (cell as unknown as CellComment)._comment = src.comment;
+  };
 
   let prevRowStyles: (Style | undefined)[] = [];
   fs.rows.forEach((row, r) => {
     const ro = fs.rowOrigin[r];
+    const rs = rows.source(r);
     const rowStyles: (Style | undefined)[] = [];
     for (let c = 0; c < fs.colCount; c++) {
       const co = fs.colOrigin[c];
-      const src = ro !== null && co !== null ? snap.get(ro + 1)?.get(co + 1) : undefined;
+      const cs = cols.source(c);
+      const src = rs !== undefined && cs !== undefined ? snap.get(rs + 1)?.get(cs + 1) : undefined;
       // New rows take the style of the row above; new columns the column to the left.
       const style = src?.style ?? (ro === null ? prevRowStyles[c] : co === null ? rowStyles[c - 1] : undefined);
       rowStyles.push(style);
@@ -487,53 +562,82 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
       const f = fs.formulas[r]?.[c];
       if (!style && v === null && !f && !src) continue;
       const cell = ws.getCell(r + 1, c + 1);
-      if (style) cell.style = style;
+      if (src) place(cell, src);
+      else if (style) cell.style = style;
       // Shared formulas point at a master cell by address, which may have moved or gone: write
       // those from the expanded formula text instead of copying the ExcelJS value.
       if (src && ro !== null && co !== null && sameCell(bs, ro, co, fs, r, c) && !isSharedFormula(src.value)) cell.value = src.value;
       else if (v !== null || f) writeValue(cell, v, f, style?.numFmt);
     }
     prevRowStyles = rowStyles;
-    if (ro !== null && heights.get(ro + 1)) ws.getRow(r + 1).height = heights.get(ro + 1)!;
+    if (rs !== undefined) setRow(r, rowProps.get(rs + 1));
   });
+
+  // Cells past the draft's grid (formatting, notes below or right of the data) move with it too.
+  let endRow = fs.rows.length;
+  let endCol = fs.colCount;
+  for (const [rn, cells] of snap) {
+    const tr = rows.to(rn - 1);
+    if (tr === undefined) continue;
+    if (tr >= fs.rows.length) {
+      setRow(tr, rowProps.get(rn));
+      if (rowProps.get(rn)?.height || rowProps.get(rn)?.hidden) endRow = Math.max(endRow, tr + 1);
+    }
+    for (const [cn, src] of cells) {
+      const tc = cols.to(cn - 1);
+      if (tc === undefined || (tr < fs.rows.length && tc < fs.colCount)) continue;
+      if (src.value === null && !src.comment && !Object.keys(src.style ?? {}).length) continue;
+      const cell = ws.getCell(tr + 1, tc + 1);
+      place(cell, src);
+      if (src.value !== null && !isSharedFormula(src.value)) cell.value = src.value;
+      endRow = Math.max(endRow, tr + 1);
+      endCol = Math.max(endCol, tc + 1);
+    }
+  }
   // Rows past the new end (left by deleted rows) were cleared above; drop them, or the file keeps
   // empty <row> elements and its old dimension, and reads back with the old row count. ExcelJS's
   // spliceRows leaves trailing rows in place, so cut its row list (index = row number - 1).
   const rowList = (ws as unknown as { _rows: ({ _cells: unknown[] } | undefined)[] })._rows;
-  if (rowList.length > fs.rows.length) rowList.length = fs.rows.length;
+  if (rowList.length > endRow) rowList.length = endRow;
   // Likewise cells past the new last column (left by deleted columns; index = column number - 1).
-  for (const row of rowList) if (row && row._cells.length > fs.colCount) row._cells.length = fs.colCount;
+  for (const row of rowList) if (row && row._cells.length > endCol) row._cells.length = endCol;
 
+  // Column widths and hidden columns: existing columns keep theirs, new ones copy the column to their left.
+  const nextCols: ({ width?: number; hidden: boolean } | undefined)[] = [];
   for (let c = 0; c < fs.colCount; c++) {
-    const co = fs.colOrigin[c];
-    // Existing columns keep their width; new ones copy the column to their left.
-    const w = co !== null ? widths[co + 1] : c > 0 ? ws.getColumn(c).width : undefined;
-    ws.getColumn(c + 1).width = w as number;
+    const cs = cols.source(c);
+    nextCols[c] = cs !== undefined ? colProps[cs + 1] : c > 0 ? { width: nextCols[c - 1]?.width, hidden: false } : undefined;
+  }
+  for (let o = bs.colCount; o < colCount; o++) {
+    const tc = cols.to(o);
+    if (tc !== undefined && tc >= fs.colCount) nextCols[tc] = colProps[o + 1];
+  }
+  for (let c = 0; c < Math.max(nextCols.length, colCount); c++) {
+    const col = ws.getColumn(c + 1);
+    col.width = nextCols[c]?.width as number;
+    col.hidden = nextCols[c]?.hidden ?? false;
   }
 
-  // Merges follow their cells when the whole block survived intact.
-  const rowAt = new Map<number, number>();
-  fs.rowOrigin.forEach((o, r) => o !== null && rowAt.set(o, r));
-  const colAt = new Map<number, number>();
-  fs.colOrigin.forEach((o, c) => o !== null && colAt.set(o, c));
+  // Merges follow their cells, growing with rows/columns inserted inside and shrinking with deleted ones.
   const dropped: string[] = [];
   for (const m of merges) {
     const [tl, br] = m.split(":").map(parseAddr) as [{ r: number; c: number }, { r: number; c: number }];
-    const r1 = rowAt.get(tl.r);
-    const r2 = rowAt.get(br.r);
-    const c1 = colAt.get(tl.c);
-    const c2 = colAt.get(br.c);
-    if (r1 !== undefined && r2 !== undefined && c1 !== undefined && c2 !== undefined && r2 - r1 === br.r - tl.r && c2 - c1 === br.c - tl.c) {
+    const rs = spanOf(rows, tl.r, br.r);
+    const cs = spanOf(cols, tl.c, br.c);
+    if (rs && cs) {
+      if (rs[0] === rs[1] && cs[0] === cs[1]) continue; // down to one cell: nothing to merge
       try {
-        ws.mergeCells(r1 + 1, c1 + 1, r2 + 1, c2 + 1);
+        ws.mergeCells(rs[0] + 1, cs[0] + 1, rs[1] + 1, cs[1] + 1);
         continue;
       } catch {
         /* overlaps a new merge */
       }
     }
-    dropped.push(m);
+    // Wholly deleted: gone, as in Excel; otherwise (split up by a sort) worth a warning.
+    if ([...Array(br.r - tl.r + 1).keys()].some((i) => rows.to(tl.r + i) !== undefined) && [...Array(br.c - tl.c + 1).keys()].some((i) => cols.to(tl.c + i) !== undefined))
+      dropped.push(m);
   }
-  shiftDataValidations(ws, rowAt, colAt);
+  shiftDataValidations(ws, rows, cols, { rows: fs.rows.length, cols: fs.colCount });
   if (dropped.length) warnings.push(`工作表「${fs.name}」的合并单元格 ${dropped.slice(0, 5).join("、")} 因行列变化已取消合并`);
   // Our kinds of rules move with the draft; others stay where they were.
   const cf = (ws as unknown as { conditionalFormattings?: { rules: ExcelCfRule[] }[] }).conditionalFormattings;
@@ -543,15 +647,15 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
 
 /**
  * The file's own data validations (ExcelJS keeps one entry per cell, keyed by address) follow
- * their rows and columns; rules on deleted cells go away.
+ * their rows and columns, including those past the data; rules on deleted cells go away.
  */
-function shiftDataValidations(ws: Worksheet, rowAt: Map<number, number>, colAt: Map<number, number>) {
+function shiftDataValidations(ws: Worksheet, rows: AxisMap, cols: AxisMap, size: { rows: number; cols: number }) {
   const dv = (ws as unknown as { dataValidations?: { model: Record<string, unknown> } }).dataValidations;
   if (!dv?.model || !Object.keys(dv.model).length) return;
   const move = (a: string) => {
     const p = parseAddr(a.replace(/^.*!/, ""));
-    const r = rowAt.get(p.r);
-    const c = colAt.get(p.c);
+    const r = rows.to(p.r);
+    const c = cols.to(p.c);
     return r === undefined || c === undefined ? null : `${colLetterOf(c)}${r + 1}`;
   };
   const next: Record<string, unknown> = {};
@@ -566,6 +670,36 @@ function shiftDataValidations(ws: Worksheet, rowAt: Map<number, number>, colAt: 
     const nb = b ? move(b) : na;
     if (na && nb) next[b ? `${na}:${nb}` : na] = rule;
   }
+  // Rows / columns inserted inside a rule's range get the rule too (Excel grows the range).
+  const at = (r: number, c: number) => next[`${colLetterOf(c)}${r + 1}`];
+  const fill = (map: AxisMap, size: number, cellAt: (i: number, j: number) => [number, number], other: number) => {
+    for (let i = 0; i < size; i++) {
+      if (map.source(i) !== undefined) continue;
+      let above = i - 1;
+      while (above >= 0 && map.source(above) === undefined) above--;
+      let below = i + 1;
+      while (below < size && map.source(below) === undefined) below++;
+      if (above < 0 || below >= size) continue;
+      for (let j = 0; j < other; j++) {
+        const rule = at(...cellAt(above, j));
+        if (rule && rule === at(...cellAt(below, j))) {
+          const [r, c] = cellAt(i, j);
+          next[`${colLetterOf(c)}${r + 1}`] = rule;
+        }
+      }
+    }
+  };
+  // Only inserted rows / columns are looked at, across the columns / rows that have rules.
+  let width = 0;
+  let height = 0;
+  for (const a of Object.keys(next)) {
+    if (!/^[A-Z]+\d+$/.test(a)) continue;
+    const p = parseAddr(a);
+    if (p.c >= width) width = p.c + 1;
+    if (p.r >= height) height = p.r + 1;
+  }
+  fill(rows, size.rows, (i, j) => [i, j], width);
+  fill(cols, size.cols, (i, j) => [j, i], height);
   dv.model = next;
 }
 

@@ -245,7 +245,7 @@ export function applyOp(state: DraftState, op: DraftOp): string {
         growCols(s, cell.c + 1);
         growRows(s, cell.r + 1);
         rowW(s, cell.r)[cell.c] = cell.v === "" ? null : cell.v;
-        if (cell.f) formulasW(s, cell.r, true)![cell.c] = cell.f.replace(/^=/, "");
+        if (cell.f) formulasW(s, cell.r, true)![cell.c] = normalizeFormula(cell.f.replace(/^=/, ""));
         else if (s.formulas[cell.r]?.[cell.c] !== undefined) delete formulasW(s, cell.r, false)![cell.c];
       }
       recount(s);
@@ -704,12 +704,13 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
 
 // ---------------------------------------------------------------- formula reference shifting
 
+// Case-insensitive: a formula typed as =sum(a1:a3) refers to A1:A3 too.
 const REF_RE =
-  /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?/y;
+  /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?/iy;
 
 function colIndex(letters: string): number {
   let n = 0;
-  for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+  for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
   return n - 1;
 }
 
@@ -765,7 +766,7 @@ function rewriteRefs(f: string, fn: (ref: Ref, text: string) => string): string 
 }
 
 const WHOLE_RE =
-  /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(?:(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})|(\$?)(\d+):(\$?)(\d+))/y;
+  /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(?:(\$?)([A-Z]{1,3}):(\$?)([A-Z]{1,3})|(\$?)(\d+):(\$?)(\d+))/iy;
 
 type WholeRef = { sheet: string | undefined; axis: "row" | "col"; a: number; b: number; abs: [boolean, boolean] };
 
@@ -840,6 +841,23 @@ export function shiftFormula(f: string, target: string, inTarget: boolean, axis:
     const b2 = axis === "row" ? { c: b.c, r: nb } : { c: nb, r: b.r };
     return formatRef(prefix, { ...ref, a: a2, b: ref.b ? b2 : null });
   });
+}
+
+/**
+ * A typed formula as Excel stores it: cell references and function names upper-cased
+ * (=sum(a1:b2) -> SUM(A1:B2)); text in quotes and sheet names are left as typed.
+ */
+export function normalizeFormula(f: string): string {
+  const wholes = rewriteWholeRefs(f, (w, text) => {
+    const prefix = prefixOf(text);
+    const part = (n: number, abs: boolean) => `${abs ? "$" : ""}${w.axis === "col" ? colLetter(n) : n + 1}`;
+    return `${prefix ? `${prefix}!` : ""}${part(w.a, w.abs[0])}:${part(w.b, w.abs[1])}`;
+  });
+  const refs = rewriteRefs(wholes, (ref, text) => formatRef(prefixOf(text), ref));
+  // Function names: a name followed by "(" outside quotes.
+  return refs.replace(/("(?:[^"]|"")*")|('(?:[^']|'')+'!)|(?<![\w.$])([A-Za-z_][\w.]*)(?=\()/g, (m, str, sheet, fn) =>
+    str || sheet ? m : (fn as string).toUpperCase().replace(/^_XL(FN|WS|UDF)\./, (p) => p.toLowerCase()),
+  );
 }
 
 /** Excel copy/move semantics: relative parts of every reference move by (dRow, dCol). */

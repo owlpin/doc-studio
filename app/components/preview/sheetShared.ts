@@ -54,7 +54,8 @@ export function formatValue(v: Cell, numFmt?: string): string {
     const out = applyNumFmt(v, numFmt);
     if (out !== undefined) return out;
   }
-  if (typeof v === "number") return v.toLocaleString(undefined, { maximumFractionDigits: 10 });
+  // General, as Excel shows it: no thousands separators (13800138000, not 13,800,138,000).
+  if (typeof v === "number") return v.toLocaleString(undefined, { maximumFractionDigits: 10, useGrouping: false });
   if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
   return v;
 }
