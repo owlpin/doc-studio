@@ -255,6 +255,8 @@ export type DocStudioBridge = {
     rename(path: string, name: string): Promise<string>;
     move(path: string, destDir: string): Promise<string>;
     mkdir(parentDir: string, name?: string): Promise<string>;
+    /** 创建副本: a copy next to it ("名 副本.ext"); returns its path. */
+    duplicate(path: string): Promise<string>;
     /** To the system trash; documents of files in it leave the app. */
     trash(path: string): Promise<void>;
     reveal(path: string): Promise<void>;

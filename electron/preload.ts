@@ -63,6 +63,7 @@ const bridge: DocStudioBridge = {
     move: (p, dest) => ipcRenderer.invoke("fs:move", p, dest),
     mkdir: (parent, name) => ipcRenderer.invoke("fs:mkdir", parent, name),
     trash: (p) => ipcRenderer.invoke("fs:trash", p),
+    duplicate: (p) => ipcRenderer.invoke("fs:duplicate", p),
     reveal: (p) => ipcRenderer.invoke("fs:reveal", p),
     onChanged: (cb) => {
       const listener = () => cb();

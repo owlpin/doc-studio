@@ -2,8 +2,8 @@
 // changed, and the file operations the sidebar offers (rename, move, new folder, move to trash). Every
 // path from the renderer is checked to be inside the folder. Documents bound to a file that is renamed or
 // moved here follow it. No Electron imports, so the logic can be tested in Node.
-import { watch, type FSWatcher } from "node:fs";
-import { mkdir, readdir, rename, stat } from "node:fs/promises";
+import { constants as fsConstants, watch, type FSWatcher } from "node:fs";
+import { copyFile, mkdir, readdir, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import { isInside, type DocMeta, type DocumentStore } from "../agent/lib/document-store";
 
@@ -149,6 +149,27 @@ export class FilesFolder {
     await rename(p, next);
     await this.relink(p, next);
     return next;
+  }
+
+  /**
+   * 创建副本: a copy of a file next to it, "名 副本.ext" ("名 副本 2.ext"… when taken), as it is on disk
+   * (every change is saved as it is made). Returns its path.
+   */
+  async duplicate(file: string): Promise<string> {
+    const p = await this.inside(file, { notRoot: true });
+    if (!(await stat(p)).isFile()) throw new Error("只能为文件创建副本");
+    const ext = path.extname(p);
+    const stem = path.basename(p, ext);
+    for (let i = 1; i < 1000; i++) {
+      const next = path.join(path.dirname(p), `${stem} 副本${i === 1 ? "" : ` ${i}`}${ext}`);
+      try {
+        await copyFile(p, next, fsConstants.COPYFILE_EXCL);
+        return next;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    throw new Error("同名副本太多");
   }
 
   /** A new folder in `parentDir` ("新建文件夹", numbered when taken). Returns its path. */

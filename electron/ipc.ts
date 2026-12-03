@@ -403,6 +403,7 @@ export function registerIpc(opts: {
   handle("fs:move", async (e, file: unknown, dest: unknown) => (await filesOf(e)).move(file as string, dest as string));
   handle("fs:mkdir", async (e, parent: unknown, name: unknown) => (await filesOf(e)).mkdir(parent as string, typeof name === "string" ? name : undefined));
   handle("fs:trash", async (e, file: unknown) => (await filesOf(e)).trash(file as string));
+  handle("fs:duplicate", async (e, file: unknown) => (await filesOf(e)).duplicate(file as string));
   handle("fs:reveal", async (e, file: unknown) => {
     const folder = await folderOf(e);
     if (typeof file !== "string" || !isInside(folder, path.resolve(file))) throw new Error("只能显示文件夹里的文件");

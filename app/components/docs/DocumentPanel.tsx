@@ -484,7 +484,10 @@ function TreeNode({ node, depth, ctx }: { node: FileNode; depth: number; ctx: Tr
                 <CtxItem label="新建文件夹" onSelect={() => void ctx.newFolder(node.path)} />
               </>
             ) : (
-              <CtxItem label="打开" onSelect={() => ctx.open(node.path)} />
+              <>
+                <CtxItem label="打开" onSelect={() => ctx.open(node.path)} />
+                <CtxItem label="创建副本" onSelect={() => void bridge?.files.duplicate(node.path).catch(fail)} />
+              </>
             )}
             <ContextMenu.Separator className="my-1 h-px bg-border" />
             <CtxItem label="重命名" onSelect={() => ctx.startRename(node.path)} />

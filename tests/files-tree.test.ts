@@ -88,6 +88,14 @@ describe("file folder tree", () => {
     await expect(files.move(dest, path.join(dest, "项目"))).rejects.toThrow(/自己里面/);
   });
 
+  it("duplicate copies a file next to it, numbering taken names", async () => {
+    const p = await put("预算.xlsx", "v1");
+    expect(await files.duplicate(p)).toBe(path.join(root, "预算 副本.xlsx"));
+    expect(await files.duplicate(p)).toBe(path.join(root, "预算 副本 2.xlsx"));
+    expect(await readFile(path.join(root, "预算 副本 2.xlsx"), "utf8")).toBe("v1");
+    await expect(files.duplicate(root)).rejects.toThrow(/只能操作/);
+  });
+
   it("mkdir numbers a taken default name", async () => {
     const a = await files.mkdir(root);
     const b = await files.mkdir(root);
