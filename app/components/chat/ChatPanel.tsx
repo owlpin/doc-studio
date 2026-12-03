@@ -18,7 +18,7 @@ import { bridge, type DocMeta } from "@/lib/bridge";
 import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep } from "@/lib/selections";
 import { DOC_DRAG_TYPE, docToken, type FileRef, groupDocs, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
 import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
-import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
+import { bindGroup, listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
 import { pendingIndicator } from "@/lib/turn-activity";
 import { cn } from "@/lib/utils";
 import { CREDITS_SHOP_URL, OWLPIN_BILLING_URL } from "../../../electron/links";
@@ -72,7 +72,7 @@ export type ChatPanelHandle = {
 };
 
 type Props = {
-  /** The document group the conversation belongs to (`rootId`, or the general group). */
+  /** The document the conversation belongs to (its id), or the general group. */
   groupKey: string;
   /** The group's original document, named in the title bar (none for the general group). */
   groupDoc?: DocMeta;
@@ -517,6 +517,9 @@ export function ChatPanel({
         const edited = EDITING_TOOLS.has(p.name) || (p.name === "excel_chart" && out?.chartSheet);
         const produced = (out?.newDocId ?? (edited ? out?.docId : undefined)) as string | undefined;
         if (produced) onOpenDoc(produced, sessionIdRef.current);
+        // Files made alongside (a split into several files) continue this conversation when opened later.
+        const made = Array.isArray(out?.files) ? (out.files as { docId?: unknown }[]) : [];
+        for (const f of made) if (typeof f.docId === "string" && sessionIdRef.current) bindGroup(f.docId, sessionIdRef.current);
       }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agent.messages, resuming]);

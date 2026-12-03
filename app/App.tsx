@@ -23,10 +23,10 @@ import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/
 import { markOnboardingDone, shouldShowOnboarding } from "@/lib/onboarding";
 import { Tour } from "@/components/onboarding/Tour";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
-import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
+import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateGroupsPerDoc, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
 
 /** The key background activity is filed under for a document (its conversation group). */
-const activityKey = (doc: DocMeta) => doc.rootId;
+const activityKey = (doc: DocMeta) => doc.id;
 
 const LAST_DOC_KEY = "doc-studio.lastDoc";
 function readLastDoc(): string | null {
@@ -198,16 +198,19 @@ export function App() {
     [],
   );
 
-  // Conversations belong to document groups (an original and its derived versions share a rootId);
-  // the chat panel is remounted per group. While the active document is still loading, the previous
-  // group stays.
+  // Conversations belong to documents (one group per document); the chat panel is remounted per
+  // group. While the active document is still loading, the previous group stays.
   useState(() => migrateLegacySession());
+  // Declared before the group effect below: it runs first in the commit the documents arrive in.
+  useEffect(() => {
+    if (docsLoaded) migrateGroupsPerDoc(allDocs);
+  }, [docsLoaded, allDocs]);
   const [groupKey, setGroupKey] = useState<string | null>(() => (activeId ? null : GENERAL_GROUP));
   /** A document the agent opened from a conversation: its group continues that conversation if it has none. */
   const carryRef = useRef<{ docId: string; sessionId: string } | null>(null);
   useEffect(() => {
     if (opening) return;
-    const next = activeDoc ? activeDoc.rootId : GENERAL_GROUP;
+    const next = activeDoc ? activeDoc.id : GENERAL_GROUP;
     if (next === groupKey) return;
     const carry = carryRef.current;
     if (carry && carry.docId === activeDoc?.id) bindGroup(next, carry.sessionId);
@@ -443,11 +446,10 @@ export function App() {
       return;
     await bridge.removeDoc(doc.id);
     // The group's last document: forget its conversations (they stay on the server).
-    if (!docs.some((d) => d.id !== doc.id && d.rootId === doc.rootId)) {
-      droppedGroups.current.add(doc.rootId);
-      dropGroup(doc.rootId);
-      for (const w of Object.values(watched)) if (w.groupKey === doc.rootId) stopWatching(w.sessionId);
-    }
+    // Its conversations go with it (they stay on the server).
+    droppedGroups.current.add(doc.id);
+    dropGroup(doc.id);
+    for (const w of Object.values(watched)) if (w.groupKey === doc.id) stopWatching(w.sessionId);
     setActiveId((cur) => (cur === doc.id ? null : cur));
   }, [docs, watched, stopWatching]);
   const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);

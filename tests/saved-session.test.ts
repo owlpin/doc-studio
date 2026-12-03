@@ -5,6 +5,7 @@ import {
   GENERAL_GROUP,
   listGroupSessions,
   loadGroupSession,
+  migrateGroupsPerDoc,
   migrateLegacySession,
   removeGroupSession,
   saveGroupSession,
@@ -142,5 +143,30 @@ describe("removeGroupSession", () => {
     expect(listGroupSessions("r1", kv)).toEqual({ list: [] });
     expect(loadGroupSession("r1", kv)).toBeUndefined();
     removeGroupSession("missing", "x", kv);
+  });
+});
+
+describe("groups per document", () => {
+  it("a derived document continues its original's current conversation, once", () => {
+    const s = memoryStorage();
+    saveGroupSession("d_root", { sessionId: "s1", streamIndex: 1 }, s);
+    saveGroupSession("d_own", { sessionId: "s9", streamIndex: 1 }, s);
+    const docs = [
+      { id: "d_root", rootId: "d_root" },
+      { id: "d_child", rootId: "d_root" },
+      { id: "d_own", rootId: "d_root" },
+      { id: "d_orphan", rootId: "d_gone" },
+    ];
+    migrateGroupsPerDoc(docs, s);
+    expect(loadGroupSession("d_root", s)?.sessionId).toBe("s1");
+    expect(loadGroupSession("d_child", s)?.sessionId).toBe("s1");
+    // A document with a conversation of its own keeps it.
+    expect(loadGroupSession("d_own", s)?.sessionId).toBe("s9");
+    expect(loadGroupSession("d_orphan", s)).toBeUndefined();
+
+    // Only once: a later run changes nothing.
+    saveGroupSession("d_root", { sessionId: "s2", streamIndex: 1 }, s);
+    migrateGroupsPerDoc([...docs, { id: "d_new", rootId: "d_root" }], s);
+    expect(loadGroupSession("d_new", s)).toBeUndefined();
   });
 });
