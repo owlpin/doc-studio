@@ -358,10 +358,13 @@ export function App() {
   // After the upgrade: say once what 「从旧版迁移」 is.
   useEffect(() => {
     void bridge?.migrationNotice().then((n) => {
-      if (n)
-        flash(
-          `升级后，以前只保存在 Doc Studio 里的 ${n.moved} 个文档（AI 生成的报告、存过的版本等）已放进文件夹「从旧版迁移」，可以像普通文件一样整理或删除。`,
-        );
+      if (!n) return;
+      const parts = [
+        n.moved ? `以前只保存在 Doc Studio 里的 ${n.moved} 个文档（AI 生成的报告、存过的版本等）已放进文件夹「从旧版迁移」，可以像普通文件一样整理或删除` : "",
+        n.rebound ? `${n.rebound} 个以前导入的文件已重新关联到电脑上的原文件，「从旧版迁移」里多余的副本已移到废纸篓` : "",
+        n.kept.length ? `这些副本之后被改过，没有动：${n.kept.join("、")}` : "",
+      ].filter(Boolean);
+      flash(`升级后：${parts.join("；")}。`);
     }, () => {});
   }, [flash]);
 

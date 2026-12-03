@@ -371,6 +371,27 @@ export class DocumentStore {
   }
 
   /**
+   * Bind a document to an existing `file` (its original, say). With `pull`, the file's content is taken
+   * in at the next check of the bound files (the snapshot it replaces stays in the history); without,
+   * the two are taken to hold the same content.
+   */
+  async bindToFile(id: string, file: string, opts: { pull?: boolean } = {}): Promise<DocMeta> {
+    const meta = await this.get(id);
+    const st = await stat(file, { bigint: true });
+    if (!st.isFile()) throw new Error("不是文件");
+    await this.writeLink(id, {
+      path: path.resolve(file),
+      dev: String(st.dev),
+      ino: String(st.ino),
+      // An impossible size makes the next check compare contents (and pull the file in when they differ).
+      size: opts.pull ? -1 : Number(st.size),
+      mtimeMs: Number(st.mtimeMs),
+      sig: await fileSignature(this.filePath(meta)),
+    });
+    return this.get(id);
+  }
+
+  /**
    * Bind an unbound document to a new file in `dir` holding its current content (named after it,
    * numbered when taken). Returns the document with its link.
    */

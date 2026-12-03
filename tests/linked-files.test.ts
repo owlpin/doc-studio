@@ -62,6 +62,25 @@ describe("documents bound to their original file", () => {
     expect((await store.importFile(file)).link).toBeUndefined();
   });
 
+  it("bindToFile: an unbound document bound to its original takes in the original's content (pull), or not", async () => {
+    const file = await original("a,b\n1,2\n");
+    const doc = await store.importFile(file); // the old way: a copy, not bound
+    await writeFile(file, "a,b\n9,9\n"); // changed outside since
+    await store.bindToFile(doc.id, file, { pull: true });
+    const lf = linkedFiles();
+    await lf.checkAll();
+    expect(await snapshot(doc.id)).toBe("a,b\n9,9\n");
+    expect((await store.history(doc.id)).undo).toHaveLength(1);
+    // Same content, no pull: nothing to take in, nothing written out.
+    const same = await original("x\n");
+    const d2 = await store.importFile(same);
+    await store.bindToFile(d2.id, same);
+    await lf.checkAll();
+    expect((await store.history(d2.id)).undo).toHaveLength(0);
+    expect(await readFile(same, "utf8")).toBe("x\n");
+    lf.close();
+  });
+
   it("follows a rename in the same folder", async () => {
     const file = await original();
     const doc = await store.importFile(file, { link: true });

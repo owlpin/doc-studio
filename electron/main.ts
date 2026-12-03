@@ -9,7 +9,7 @@ import { startKeyBroker } from "./api-keys";
 import { startEve, type EveServer } from "./eve-process";
 import { pickFolder, registerIpc, watchDocs } from "./ipc";
 import { windowFolders } from "./window-folders";
-import { migrateToFolder } from "./migrate-to-folder";
+import { migrateToFolder, repairMigration } from "./migrate-to-folder";
 import { installMenu } from "./menu";
 import { exportPdf } from "./pdf-export";
 import { RENDERER_CSP } from "./security-policy";
@@ -289,6 +289,8 @@ app.whenReady().then(async () => {
   await migrateToFolder(store)
     .then((r) => r.failed.length && console.error("[doc-studio] migrating to the file folder:", r.failed.join("; ")))
     .catch((e) => console.error("[doc-studio] migrating to the file folder:", e));
+  // Once: copies the first version of that migration made of imports whose original is still there.
+  await repairMigration(store, (file) => shell.trashItem(file)).catch((e) => console.error("[doc-studio] repairing the migration:", e));
   const ipc = registerIpc({
     defaultFolder: defaultFolder(),
     openFolder,
