@@ -29,9 +29,9 @@ import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateGroupsPer
 /** The key background activity is filed under for a document (its conversation group). */
 const activityKey = (doc: DocMeta) => doc.id;
 
-/** The folder this window shows (each window shows one; main.ts puts it in the URL). */
+/** The folder the window shows (main.ts puts it in the URL; switching folders reloads the page). */
 const WINDOW_FOLDER = new URLSearchParams(location.search).get("folder") ?? "";
-/** Per folder: windows of different folders each reopen their own last document. */
+/** Per folder: each folder reopens its own last document. */
 const LAST_DOC_KEY = WINDOW_FOLDER ? `doc-studio.lastDoc:${WINDOW_FOLDER}` : "doc-studio.lastDoc";
 function readLastDoc(): string | null {
   try {
@@ -434,15 +434,6 @@ export function App() {
     setSettingsTab("model");
     setSettingsOpen(true);
   }, []);
-  // A file opened from another window that belongs to this window's folder.
-  useEffect(
-    () =>
-      bridge?.onRevealDoc((id) => {
-        void refreshDocs().then(() => setActiveId(id));
-      }),
-    [refreshDocs],
-  );
-
   /** A file of the folder clicked in the sidebar: bound to a document on first open. */
   const onOpenFile = useCallback(
     (p: string) => {
@@ -461,13 +452,12 @@ export function App() {
     e.preventDefault();
     setDragging(false);
     if (!bridge) return;
-    const { imported, errors, folders, elsewhere } = await bridge.importFiles([
+    const { imported, errors, folders } = await bridge.importFiles([
       ...e.dataTransfer.files,
     ]);
     if (imported.length) setActiveId(imported[imported.length - 1]!.id);
     const opened = folders.length ? `已打开文件夹：${folders.map((f) => f.split(/[\\/]/).pop()).join("、")}` : "";
-    const away = elsewhere.length ? `${elsewhere.join("、")} 在另一个窗口的文件夹里，已在那个窗口打开` : "";
-    const notes = [conversionNotes(imported), opened, away, ...errors].filter(Boolean);
+    const notes = [conversionNotes(imported), opened, ...errors].filter(Boolean);
     if (notes.length) flash(notes.join("；"));
   }
 

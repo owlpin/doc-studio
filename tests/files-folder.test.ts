@@ -98,43 +98,18 @@ describe("file folder", () => {
     // No source: the current folder.
     expect((await make("无源.csv")).link!.path).toBe(path.join(second, "无源.csv"));
 
-    await store.setOpenFolders([folder, second, folder]);
-    expect(await store.openFolders()).toEqual([path.resolve(folder), second]);
     await store.setFilesFolder(folder);
     expect(await store.knownFolders()).toEqual([path.resolve(folder), second]);
-    expect(await store.openFolders()).toEqual([path.resolve(folder), second]);
   });
 
   it("forgetting a folder takes it off the list; the current one gives way", async () => {
     const extra = path.join(dir, "临时");
     await store.setFilesFolder(extra);
-    await store.setOpenFolders([extra, folder]);
     await store.forgetFolder(extra, folder);
     expect(await store.filesFolder()).toBe(path.resolve(folder));
     expect(await store.knownFolders()).not.toContain(extra);
-    expect(await store.openFolders()).toEqual([path.resolve(folder)]);
     // Its files stay.
     expect((await import("node:fs")).existsSync(extra)).toBe(true);
-  });
-
-  it("window folders", async () => {
-    const { windowFolders } = await import("../electron/window-folders");
-    windowFolders.set(1, "/a/b/");
-    windowFolders.set(2, "/c");
-    windowFolders.set(3, "/a/b");
-    expect(windowFolders.all()).toEqual(["/a/b", "/c"]);
-    expect(windowFolders.find("/c/")).toBe(2);
-    windowFolders.delete(2);
-    expect(windowFolders.find("/c")).toBeUndefined();
-  });
-
-  it("a file opened from a window stays there, unless another open window's folder holds it", async () => {
-    const { folderForFile } = await import("../electron/window-folders");
-    const open = ["/home/a", "/home/b"];
-    expect(folderForFile("/home/a", "/home/a/x/1.csv", open)).toBeNull();
-    expect(folderForFile("/home/a", "/home/b/sub/2.csv", open)).toBe("/home/b");
-    // Never its own folder: a file doesn't bring its folder along.
-    expect(folderForFile("/home/a", "/Users/me/Downloads/3.csv", open)).toBeNull();
   });
 
   it("isInside", () => {

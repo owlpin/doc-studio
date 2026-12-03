@@ -172,22 +172,17 @@ export class DocumentStore {
   }
 
   /**
-   * The current file folder (`folder.json`: the folder of the window used last): where a new document
+   * The current file folder (`folder.json`: the folder the window shows): where a new document
    * with no source in a known folder is written as a real file. Null until set.
    */
   async filesFolder(): Promise<string | null> {
     return (await this.readFolders()).path ?? null;
   }
 
-  /** Every folder opened so far (each window shows one), the current one first. */
+  /** Every folder opened so far, the current one first. */
   async knownFolders(): Promise<string[]> {
     const f = await this.readFolders();
     return [...new Set([...(f.path ? [f.path] : []), ...f.folders])];
-  }
-
-  /** The folders whose windows were open when the app last quit (reopened at launch). */
-  async openFolders(): Promise<string[]> {
-    return (await this.readFolders()).open;
   }
 
   /** Make `dir` the current folder (and a known one). */
@@ -197,7 +192,7 @@ export class DocumentStore {
     await mkdir(p, { recursive: true });
     const f = await this.readFolders();
     if (f.path === p && f.folders.includes(p)) return;
-    await this.writeFolders({ ...f, path: p, folders: [p, ...f.folders.filter((x) => x !== p)] });
+    await this.writeFolders({ path: p, folders: [p, ...f.folders.filter((x) => x !== p)] });
   }
 
   /** Take `dir` off the known folders (its files and documents stay); a current `dir` gives way to `next`. */
@@ -206,29 +201,23 @@ export class DocumentStore {
     const f = await this.readFolders();
     const folders = f.folders.filter((x) => x !== p);
     const current = f.path === p ? (next ? path.resolve(next) : folders[0]) : f.path;
-    await this.writeFolders({ ...f, ...(current ? { path: current } : {}), folders, open: f.open.filter((x) => x !== p) });
+    await this.writeFolders({ ...(current ? { path: current } : {}), folders });
   }
 
-  async setOpenFolders(dirs: string[]): Promise<void> {
-    const f = await this.readFolders();
-    await this.writeFolders({ ...f, open: [...new Set(dirs.map((d) => path.resolve(d)))] });
-  }
-
-  private async readFolders(): Promise<{ path?: string; folders: string[]; open: string[] }> {
+  private async readFolders(): Promise<{ path?: string; folders: string[] }> {
     const abs = (x: unknown): x is string => typeof x === "string" && path.isAbsolute(x);
     try {
-      const raw = JSON.parse(await readFile(path.join(this.root, "folder.json"), "utf8")) as { path?: unknown; folders?: unknown; open?: unknown };
+      const raw = JSON.parse(await readFile(path.join(this.root, "folder.json"), "utf8")) as { path?: unknown; folders?: unknown };
       return {
         ...(abs(raw.path) ? { path: raw.path } : {}),
         folders: Array.isArray(raw.folders) ? raw.folders.filter(abs) : [],
-        open: Array.isArray(raw.open) ? raw.open.filter(abs) : [],
       };
     } catch {
-      return { folders: [], open: [] };
+      return { folders: [] };
     }
   }
 
-  private async writeFolders(f: { path?: string; folders: string[]; open: string[] }) {
+  private async writeFolders(f: { path?: string; folders: string[] }) {
     await mkdir(this.root, { recursive: true });
     await writeJsonAtomic(path.join(this.root, "folder.json"), f);
   }

@@ -1,5 +1,4 @@
 import {
-  AppWindow,
   Check,
   ChevronDown,
   ChevronRight,
@@ -335,7 +334,6 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                       ))}
                       <DropdownMenu.Separator className="my-1 h-px bg-border" />
                       <MenuItem icon={<FolderOpen />} label="打开文件夹…" onSelect={() => void bridge?.chooseFolder().catch(fail)} />
-                      <MenuItem icon={<AppWindow />} label="在新窗口中打开文件夹…" onSelect={() => void bridge?.openFolder().catch(fail)} />
                       {root !== folderList.defaultFolder && folderList.defaultFolder && (
                         <MenuItem
                           icon={<FolderX />}
@@ -364,7 +362,6 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                 <CtxItem label="在文件夹中显示" onSelect={() => void bridge?.revealFolder().catch(fail)} />
                 <ContextMenu.Separator className="my-1 h-px bg-border" />
                 <CtxItem label="打开其他文件夹…" onSelect={() => void bridge?.chooseFolder().catch(fail)} />
-                <CtxItem label="在新窗口中打开文件夹…" onSelect={() => void bridge?.openFolder().catch(fail)} />
               </ContextMenu.Content>
             </ContextMenu.Portal>
           </ContextMenu.Root>

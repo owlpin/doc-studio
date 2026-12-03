@@ -1,4 +1,4 @@
-// A folder shown in a window's sidebar (each window shows one): its tree, a watch that says when it
+// The folder shown in the sidebar: its tree, a watch that says when it
 // changed, and the file operations the sidebar offers (rename, move, new folder, move to trash). Every
 // path from the renderer is checked to be inside the folder. Documents bound to a file that is renamed or
 // moved here follow it. No Electron imports, so the logic can be tested in Node.
@@ -19,8 +19,6 @@ export type FileTree = {
   root: string | null;
   nodes: FileNode[];
   truncated: boolean;
-  /** The folders of the open windows (filled in by the IPC handler). */
-  open?: string[];
 };
 
 export type FilesFolderDeps = {

@@ -190,11 +190,8 @@ export type DocStudioBridge = {
   importDialog(): Promise<DocMeta[]>;
   /** Pick files from the computer to reference in a chat message, without adding them to the workspace. */
   referenceDialog(): Promise<DocMeta[]>;
-  /**
-   * Dropped files are opened: in this window when in its folder (`imported`), else in the window of
-   * their folder (`elsewhere`, by name). Dropped folders open in windows of their own (`folders`).
-   */
-  importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[]; folders: string[]; elsewhere: string[] }>;
+  /** Dropped files are opened (`imported`); a dropped folder is shown instead of the current one (`folders`). */
+  importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[]; folders: string[] }>;
   /** Import the bundled sample files (first-launch guide); the spreadsheet comes first. */
   importSamples(): Promise<DocMeta[]>;
   preview(docId: string, sheet?: string): Promise<DocPreview>;
@@ -270,21 +267,17 @@ export type DocStudioBridge = {
   };
   /** Open the file folder in Finder / Explorer. */
   revealFolder(): Promise<void>;
-  /** Show another folder in this window (or switch to the window showing it); null when cancelled. */
+  /** Pick a folder and show it in the window; null when cancelled. */
   chooseFolder(): Promise<string | null>;
-  /** Pick a folder and open it in a window of its own; null when cancelled. */
-  openFolder(): Promise<string | null>;
   /** The folders opened so far that still exist, the current one first; and the default folder. */
   recentFolders(): Promise<{ folders: string[]; defaultFolder: string }>;
   /** Take a folder off recentFolders() (it and its files stay). */
   forgetFolder(dir: string): Promise<void>;
-  /** This window goes back to the default folder; its folder leaves recentFolders(). */
+  /** Back to the default folder; the folder shown leaves recentFolders(). */
   closeFolder(): Promise<void>;
-  /** Show one of recentFolders() in this window. */
+  /** Show one of recentFolders(). */
   switchFolder(dir: string): Promise<void>;
   onDocsChanged(cb: () => void): () => void;
-  /** Another window sent a document of this window's folder here to be opened. */
-  onRevealDoc(cb: (docId: string) => void): () => void;
   /** Fired by the app menu (⌘, / Ctrl+,; 检查更新… opens the "about" page). */
   onOpenSettings(cb: (page?: "about") => void): () => void;
   updates: {
