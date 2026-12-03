@@ -52,6 +52,23 @@ describe("tools", () => {
     expect(model.value).toContain("| 日期 | 区域 |");
   });
 
+  it("excel_inspect keeps a wide, many-sheet workbook within budget", async () => {
+    const ExcelJS = (await import("exceljs")).default;
+    const wb = new ExcelJS.Workbook();
+    for (let s = 1; s <= 15; s++) {
+      const ws = wb.addWorksheet(`表${s}`);
+      ws.addRow(Array.from({ length: 60 }, (_, c) => `字段${c + 1}`));
+      for (let r = 1; r <= 30; r++) ws.addRow(Array.from({ length: 60 }, (_, c) => (c % 2 ? r * c : `文本${r % 7}-${c}`)));
+    }
+    const src = path.join(dir, "宽表.xlsx");
+    await wb.xlsx.writeFile(src);
+    const wide = (await new DocumentStore().importFile(src)).id;
+    const { model } = await run(inspect, { docId: wide });
+    expect(model.value.length).toBeLessThanOrEqual(16_000);
+    expect(model.value).toContain("另有 20 列未展开");
+    expect(model.value).toContain("用 sheet 参数单独查看");
+  });
+
   it("excel_read_range", async () => {
     const { out, model } = await run(readRange, { docId, range: "A2:C4" });
     expect(out.rows[0]).toEqual(["日期", "区域", " 产品 "]);

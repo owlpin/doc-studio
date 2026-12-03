@@ -6,6 +6,8 @@ import { loadWordDoc } from "../lib/word-context";
 
 /** Short documents are returned in full so a simple question needs one call. */
 const FULL_TEXT_CHARS = 6000;
+/** Outline headings shown; a longer outline is cut with a hint to read by section. */
+const MAX_OUTLINE = 80;
 
 export default defineTool({
   label: { start: () => "分析文档结构" },
@@ -45,8 +47,10 @@ export default defineTool({
     if (s.locked) parts.push(`注意：有 ${s.locked} 个段落属于目录等域，只读。`);
     if (out.outline.length) {
       parts.push("\n大纲：");
-      for (const h of out.outline)
+      for (const h of out.outline.slice(0, MAX_OUTLINE))
         parts.push(`${"  ".repeat(Math.max(0, h.level - 1))}- [${h.id}] ${h.text}（${h.id}–${h.end}，约 ${h.words} 字）`);
+      if (out.outline.length > MAX_OUTLINE)
+        parts.push(`…大纲共 ${out.outline.length} 条，只列出前 ${MAX_OUTLINE} 条；其余章节用 word_read 或 word_search 查找。`);
     } else parts.push("文档没有标题样式的段落（无大纲）。");
     if (out.fullText !== null) parts.push("\n全文：", out.fullText || "（空文档）");
     else parts.push("\n文档较长，用 word_read 按章节或块范围读取正文，用 word_search 查找内容。");

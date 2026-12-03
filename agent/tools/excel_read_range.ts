@@ -8,6 +8,8 @@ import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 
 /** Columns per read: a whole wide sheet (100+ columns × 500 rows) would flood the model's context. */
 const MAX_COLS = 50;
+/** Conditional formats / validations listed in full; more are counted. */
+const MAX_LISTED = 20;
 
 export default defineTool({
   label: { start: () => "读取单元格" },
@@ -65,6 +67,8 @@ export default defineTool({
     };
   },
   toModelOutput(out) {
+    const listed = (items: string[]) =>
+      items.slice(0, MAX_LISTED).join("\n") + (items.length > MAX_LISTED ? `\n…等共 ${items.length} 条` : "");
     const cols = ["行", ...out.columns];
     const all = clipRows(out.rows, out.rows.length).map((r, i) => [out.firstRow + i, ...r]);
     const rows = all.slice(0, rowsWithinBudget(cols, all));
@@ -78,8 +82,8 @@ export default defineTool({
         `${out.nextCol ? `（列过多，只读了前 ${out.columns.length} 列，从 ${out.nextCol} 列继续读取）` : ""}\n${toMarkdownTable(cols, rows)}` +
         (out.formulas.length ? `\n公式：\n${out.formulas.join("\n")}` : "") +
         (out.styles.length ? `\n草稿中设置的格式：\n${out.styles.join("\n")}` : "") +
-        (out.conditional.length ? `\n草稿中添加的条件格式：\n${out.conditional.join("\n")}` : "") +
-        (out.validations.length ? `\n草稿中添加的数据验证：\n${out.validations.join("\n")}` : "") +
+        (out.conditional.length ? `\n草稿中添加的条件格式：\n${listed(out.conditional)}` : "") +
+        (out.validations.length ? `\n草稿中添加的数据验证：\n${listed(out.validations)}` : "") +
         (out.freeze ? `\n冻结窗格：前 ${out.freeze.rows} 行、前 ${out.freeze.cols} 列` : ""),
     };
   },

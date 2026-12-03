@@ -1,12 +1,14 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { clipRows, loadExcelDoc, toMarkdownTable } from "../lib/excel-context";
+import { MODEL_TABLE_CHARS, clipRows, loadExcelDoc, toMarkdownTable } from "../lib/excel-context";
 import { colLetter } from "../lib/formats/excel/a1";
 import { findSheet } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { profileTable, tableFromGrid, type ColumnProfile } from "../lib/formats/excel/table";
 
 const MAX_SHEETS = 10;
+/** Columns profiled in full per sheet; the rest are listed by name only. */
+const MAX_PROFILED_COLS = 40;
 
 const inspectTool = defineTool({
   label: { start: () => "分析表格结构" },
@@ -60,21 +62,45 @@ const inspectTool = defineTool({
       parts.push(
         `该文档有 ${out.draft.changes} 项修改还没写入文件（最近：${out.draft.labels.join("、")}）。以下内容已包含这些修改。`,
       );
-    for (const s of out.sheets) {
-      parts.push(
-        `\n## 工作表「${s.name}」${s.hidden ? "（隐藏）" : ""}\n已用范围 ${s.usedRange}；表头在第 ${s.headerRow} 行；数据 ${s.dataRows} 行；公式 ${s.formulaCount} 个；合并单元格 ${s.mergeCount} 处${s.merges.length ? `（${s.merges.join(", ")}）` : ""}`,
+    // Sheets are shown in full while the result stays within the budget; later ones only by name and
+    // size, so a wide or many-sheet workbook can't flood the context.
+    let used = parts[0].length;
+    const brief: string[] = [];
+    for (const [i, s] of out.sheets.entries()) {
+      const head =
+        `\n## 工作表「${s.name}」${s.hidden ? "（隐藏）" : ""}\n已用范围 ${s.usedRange}；表头在第 ${s.headerRow} 行；数据 ${s.dataRows} 行；公式 ${s.formulaCount} 个；合并单元格 ${s.mergeCount} 处${s.merges.length ? `（${s.merges.join(", ")}）` : ""}`;
+      const profiled = s.columns.slice(0, MAX_PROFILED_COLS);
+      const rest = s.columns.slice(MAX_PROFILED_COLS);
+      const block = [
+        head,
         ...sheetNotes(s),
         "列信息：",
-        ...s.columns.map((c) => {
+        ...profiled.map((c) => {
           const range = c.min !== undefined ? `，范围 ${c.min} ~ ${c.max}` : "";
           const sum = c.sum !== undefined ? `，合计 ${c.sum}` : "";
           const top = c.topValues ? `，常见值 ${c.topValues.map((v) => `${v.value}(${v.count})`).join(" ")}` : "";
           return `- ${c.letter} 「${c.name}」${c.type}，空值 ${c.nullCount}，不同值 ${c.distinct}${range}${sum}${top}${columnNotes(c)}`;
         }),
+        ...(rest.length
+          ? [`另有 ${rest.length} 列未展开：${rest.map((c) => `${c.letter}「${c.name}」`).join(" ")}（需要时用 excel_read_range 或 excel_query 查看）`]
+          : []),
         "样例：",
-        toMarkdownTable(s.sample.columns, s.sample.rows),
-      );
+        toMarkdownTable(
+          s.sample.columns.slice(0, MAX_PROFILED_COLS),
+          s.sample.rows.map((r) => r.slice(0, MAX_PROFILED_COLS)),
+        ),
+      ];
+      const size = block.reduce((n, l) => n + l.length + 1, 0);
+      // The first sheet is always shown; later ones only while they fit the budget.
+      if (i > 0 && used + size > MODEL_TABLE_CHARS) {
+        brief.push(`「${s.name}」${s.usedRange}，数据 ${s.dataRows} 行`);
+        continue;
+      }
+      used += size;
+      parts.push(...block);
     }
+    if (brief.length)
+      parts.push(`\n内容较多，以下工作表未展开（用 sheet 参数单独查看）：${brief.join("；")}`);
     return { type: "text", value: parts.join("\n") };
   },
 });
