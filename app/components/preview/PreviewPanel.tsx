@@ -1,10 +1,11 @@
 import { AlertCircle, Columns2, Download, Ellipsis, FileSpreadsheet, History, Loader2, Plus, Redo2, Save, Undo2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { bridge, type DocMeta, type DocPreview, type DraftOp, type MenuCommand } from "@/lib/bridge";
+import { bridge, type DocMeta, type DocPreview, type DraftOp, type MenuCommand, type WordBlock, type WordOp } from "@/lib/bridge";
+import { applyWordOps } from "../../../agent/lib/drafts/word-engine";
 import { cn } from "@/lib/utils";
 import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
 import { isMac, MOD } from "@/lib/keys";
@@ -12,6 +13,7 @@ import { docIcon } from "../docs/docIcon";
 import { changeSummary, changeTime, HistoryPanel, isMark, type HistorySelection } from "./HistoryPanel";
 import { SaveConflictDialog } from "./SaveConflictDialog";
 import type { SheetOp, SheetSelection } from "./SheetPreview";
+import { EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
 const DocxPreview = lazy(() => import("./DocxPreview"));
@@ -132,6 +134,14 @@ function PreviewPanelImpl({
   const clientApp = useClientApp(doc);
   const gridBox = useRef<HTMLDivElement>(null);
   const seq = useRef(0);
+  /**
+   * Manual Word edits not yet in the loaded preview, shown on top of it. `after`: the load count when
+   * the edit was saved in the draft; a load started after that includes it.
+   */
+  const [pendingWord, setPendingWord] = useState<{ op: WordOp; key: number; after?: number }[]>([]);
+  const pendingKey = useRef(0);
+  /** Manual edits go to the draft one after another, in the order they were made. */
+  const applyQueue = useRef<Promise<unknown>>(Promise.resolve());
 
   useEffect(() => setSheet(undefined), [doc?.id]);
   // Runs after the reset above: going to a selection on another sheet (or in a document just opened).
@@ -193,6 +203,7 @@ function PreviewPanelImpl({
       if (n === seq.current) {
         setPreview(p);
         setError(null);
+        setPendingWord((ps) => (ps.some((x) => x.after !== undefined && x.after < n) ? ps.filter((x) => x.after === undefined || x.after >= n) : ps));
       }
     } catch (e) {
       if (n === seq.current) setError((e as Error).message);
@@ -205,6 +216,7 @@ function PreviewPanelImpl({
     setPreview((p) => (p && p.docId === docId ? p : null));
     void load();
   }, [load, docId]);
+  useEffect(() => setPendingWord([]), [docId]);
   // The latest load: an action that finishes after the user switched documents must reload the
   // document now shown, not the one it started on (whose preview would then be thrown away).
   const loadRef = useRef(load);
@@ -267,6 +279,30 @@ function PreviewPanelImpl({
     },
     [doc, flash],
   );
+  /** A manual edit in the Word preview: shown at once (on top of the loaded content), then saved in the draft. */
+  const onWordEdit = useCallback(
+    (op: WordOp, label: string) => {
+      if (!doc || !bridge) return;
+      const id = doc.id;
+      const key = ++pendingKey.current;
+      setPendingWord((ps) => [...ps, { op, key }]);
+      const run = applyQueue.current.then(async () => {
+        try {
+          await bridge!.drafts.apply(id, label, [op]);
+          const after = seq.current;
+          setPendingWord((ps) => ps.map((x) => (x.key === key ? { ...x, after } : x)));
+          // The draft-change notification reloads the preview; make sure a load starts after this edit.
+          setTimeout(() => seq.current === after && shownId.current === id && void loadRef.current(), 300);
+        } catch (e) {
+          setPendingWord((ps) => ps.filter((x) => x.key !== key));
+          flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+          if (shownId.current === id) await loadRef.current();
+        }
+      });
+      applyQueue.current = run;
+    },
+    [doc, flash],
+  );
   const onSheetEdit = useCallback(
     (ops: SheetOp[], label: string) => {
       if (!sheetName) return;
@@ -284,7 +320,9 @@ function PreviewPanelImpl({
         : busy
           ? "正在处理…"
           : undefined;
-  const editable = Boolean(excel) && readOnlyReason === undefined;
+  const editable = Boolean(excel ?? word) && readOnlyReason === undefined;
+  /** The Word content shown: the loaded preview with the manual edits still on their way. */
+  const wordBlocks = useMemo(() => (word ? withPending(word.blocks, pendingWord.map((x) => x.op)) : null), [word, pendingWord]);
 
   const undo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.undo(doc.id)), [doc, mutate]);
   const redo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.redo(doc.id)), [doc, mutate]);
@@ -297,6 +335,9 @@ function PreviewPanelImpl({
         const inGrid = Boolean(el && gridBox.current?.contains(el));
         // The chat input keeps its own undo history (ChatPanel handles the command).
         if (el?.hasAttribute("data-chat-input")) return;
+        // The Word preview's editor has its own history too.
+        const wordEditor = el?.closest(`[${EDITOR_ATTR}]`);
+        if (wordEditor) return void wordEditor.dispatchEvent(new CustomEvent(EDIT_COMMAND_EVENT, { detail: cmd }));
         const textual = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
         if (textual && !inGrid) return void document.execCommand(cmd);
         if (!drafted) return;
@@ -652,8 +693,11 @@ function PreviewPanelImpl({
           ) : preview?.kind === "word" && preview.docId === doc.id ? (
             <Suspense fallback={null}>
               <DocxPreview
-                blocks={word!.blocks}
+                blocks={wordBlocks!}
                 images={word!.images}
+                editable={editable}
+                readOnlyReason={readOnlyReason}
+                onEdit={onWordEdit}
                 onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
                 onPin={hasSelection ? onPinSelection : undefined}
                 reveal={revealHere && "word" in revealHere.at ? { ...revealHere.at.word, n: revealHere.n } : null}
@@ -884,3 +928,31 @@ function IconButton({ label, disabled, onClick, children }: { label: string; dis
 
 /** Memoized: App re-renders on every streamed token; this only needs to when its props change. */
 export const PreviewPanel = memo(PreviewPanelImpl);
+
+/**
+ * `blocks` with manual edits applied that the loaded preview may not have yet. Only edits that can be
+ * applied twice without harm are shown early: an edit or insert whose new blocks are already there
+ * is skipped, rewriting text or styling again changes nothing. Deletions wait for the reload.
+ */
+function withPending(blocks: WordBlock[], ops: WordOp[]): WordBlock[] {
+  const shown = ops.filter((op) => op.kind === "edit" || op.kind === "insert" || op.kind === "style" || op.kind === "addRows");
+  if (!shown.length) return blocks;
+  const state = [...blocks];
+  for (const op of shown) {
+    if ("prefix" in op && hasPrefix(state, op.prefix)) continue;
+    try {
+      applyWordOps(state, [op]);
+    } catch {
+      // Already applied (a merged paragraph is gone) or no longer applicable: the reload shows the outcome.
+    }
+  }
+  return state;
+}
+
+function hasPrefix(blocks: WordBlock[], prefix: string): boolean {
+  return blocks.some(
+    (b) =>
+      b.id.startsWith(prefix) ||
+      (b.type === "table" && b.rows.some((r) => r.cells.some((c) => c.paras.some((p) => p.id.startsWith(prefix) || p.id.includes(`.${prefix}`))))),
+  );
+}

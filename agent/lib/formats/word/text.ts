@@ -1,4 +1,4 @@
-import { type Block, headingLevel, isInline, isText, type Para, paraText, ROLE_LABEL, type TableBlock, type WordDoc } from "./model";
+import { type Block, headingLevel, isInline, isText, type Marks, type Para, paraText, ROLE_LABEL, type TableBlock, type WordDoc } from "./model";
 
 /**
  * How the model sees a Word document: one line per block, tagged with its id.
@@ -199,7 +199,14 @@ export function indexOfBlock(blocks: Block[], id: string): number {
 }
 
 /** One character (or placeholder) of model-written text, with the formatting its markup asks for. */
-export type Unit = { s: string; inline: boolean; bold?: boolean; italic?: boolean };
+export type Unit = {
+  s: string;
+  inline: boolean;
+  bold?: boolean;
+  italic?: boolean;
+  /** The character formatting it must end up with (manual edits): every key of EDIT_MARKS, absent = off/default. */
+  marks?: EditMarks;
+};
 
 /**
  * Parse text written in the inline markup of `inlineMarkup`. With `marks: false` asterisks
@@ -245,4 +252,48 @@ export function parseInlineMarkup(text: string, marks = true): Unit[] {
     out.push(unit(ch === LINE_BREAK ? "\n" : ch === "\r" ? "" : ch));
   }
   return out.filter((u) => u.s !== "");
+}
+
+// ---- manual edits (the preview's editor) ----
+
+/** The character formatting the preview's editor can change; other formatting (font…) is kept as is. */
+export const EDIT_MARKS = ["bold", "italic", "underline", "strike", "color", "highlight", "size"] as const;
+export type EditMarks = Pick<Marks, (typeof EDIT_MARKS)[number]>;
+
+/** A piece of a manually edited paragraph: text with its formatting, or an object kept by its placeholder. */
+export type EditUnit = { t: string; m?: EditMarks } | { inline: string };
+
+/** The editable formatting of `m`, without keys that are off or default. */
+export function editMarks(m: Marks): EditMarks {
+  const out: EditMarks = {};
+  for (const k of EDIT_MARKS) {
+    const v = m[k];
+    if (v) (out as Record<string, unknown>)[k] = v;
+  }
+  return out;
+}
+
+const sameEditMarks = (a: EditMarks = {}, b: EditMarks = {}) => EDIT_MARKS.every((k) => (a[k] || undefined) === (b[k] || undefined));
+
+/** A paragraph's content as edit units (the form the preview editor starts from). */
+export function paraUnits(p: Para): EditUnit[] {
+  const out: EditUnit[] = [];
+  for (const r of p.runs) {
+    if (isInline(r)) out.push({ inline: r.inline });
+    else if (isText(r)) {
+      if (!r.t) continue;
+      const m = editMarks(r.m);
+      const last = out.at(-1);
+      if (last && "t" in last && sameEditMarks(last.m, m)) last.t += r.t;
+      else out.push(Object.keys(m).length ? { t: r.t, m } : { t: r.t });
+    }
+  }
+  return out;
+}
+
+/** Edit units as characters for rewritePara. */
+export function editUnitsToUnits(units: EditUnit[]): Unit[] {
+  return units.flatMap((u): Unit[] =>
+    "inline" in u ? [{ s: u.inline, inline: true }] : Array.from(u.t.replace(/\r/g, "")).map((s) => ({ s, inline: false, marks: u.m ?? {} })),
+  );
 }

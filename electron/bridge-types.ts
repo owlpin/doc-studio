@@ -7,11 +7,12 @@ import type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetWind
 import type { SheetAlign } from "../agent/lib/compare/sheet-align";
 import type { WordRow } from "../agent/lib/compare/word-align";
 import type { Block as WordBlock } from "../agent/lib/formats/word/model";
+import type { WordOp } from "../agent/lib/drafts/word-ops";
 
 export type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetAlign, SheetWindow, WordCompare, WordRow };
 export type DocCompare = WordCompare | ExcelCompare;
 
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, SheetDiff, WordBlock, ExternalImport };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, SheetDiff, WordBlock, WordOp, ExternalImport };
 
 export type DraftInfo = {
   /** clean = no draft; draft = changes not yet written to the file. */
@@ -228,10 +229,10 @@ export type DocStudioBridge = {
   onExternalError(cb: (message: string) => void): () => void;
   drafts: {
     /**
-     * A manual edit in the spreadsheet preview. Shown at once; written to the file (one history entry
-     * per batch) once the user pauses. Returns the change's id.
+     * A manual edit in the spreadsheet or document preview (ops of the document's format). Shown at
+     * once; written to the file (one history entry per batch) once the user pauses. Returns the change's id.
      */
-    apply(docId: string, label: string, ops: DraftOp[]): Promise<string>;
+    apply(docId: string, label: string, ops: DraftOp[] | WordOp[]): Promise<string>;
     /** Back to the content before the latest change (recorded in the history too). */
     undo(docId: string): Promise<DocMeta>;
     /** Take back the last undo. */

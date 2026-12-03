@@ -79,6 +79,29 @@ describe("autosave", () => {
     expect(await b3(docId)).toBe(original);
   });
 
+  it("manual Word edits wait in the draft, then are saved together as one history entry", async () => {
+    const src = path.join(dir, "手动编辑.docx");
+    await makeSampleDocx(src);
+    const docId = (await store.importFile(src)).id;
+    const text = async (i: number) => paraText((await readDocx(store.filePath(await store.get(docId)))).blocks[i] as Para);
+    const original = await text(2);
+    await word.addEntry(docId, { author: "user", label: "编辑段落", ops: [{ kind: "edit", id: "b2", paras: [[{ t: "第一处" }]], prefix: "nu_" }] }, { persist: false });
+    await word.addEntry(docId, { author: "user", label: "插入段落", ops: [{ kind: "insert", after: "b2", markdown: "", prefix: "nv_" }] }, { persist: false });
+    expect(await text(2)).toBe(original);
+    const preview = await word.preview(docId);
+    expect(preview.draft.mode).toBe("draft");
+    expect(paraText(preview.blocks[2] as Para)).toBe("第一处");
+
+    await word.persist(docId);
+    expect(await text(2)).toBe("第一处");
+    expect(await word.drafts.read(docId)).toBeNull();
+    const list = await entries(docId);
+    expect(list.map((e) => e.change?.summary)).toEqual(["编辑段落；插入段落"]);
+    expect(list[0]!.change?.author).toBe("user");
+    await undoHistory(store, word.drafts, docId);
+    expect(await text(2)).toBe(original);
+  });
+
   it("Word edits are saved as they are made too", async () => {
     const src = path.join(dir, "自动保存.docx");
     await makeSampleDocx(src);

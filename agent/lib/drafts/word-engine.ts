@@ -18,7 +18,17 @@ import {
   type TableRow,
   type TextRun,
 } from "../formats/word/model";
-import { cellParaMarkup, indexOfBlock, inlineMarkup, parseInlineMarkup, splitCellParas, type Unit } from "../formats/word/text";
+import {
+  cellParaMarkup,
+  EDIT_MARKS,
+  type EditUnit,
+  editUnitsToUnits,
+  indexOfBlock,
+  inlineMarkup,
+  parseInlineMarkup,
+  splitCellParas,
+  type Unit,
+} from "../formats/word/text";
 import type { WordOp } from "./word-ops";
 
 /**
@@ -82,15 +92,31 @@ function withMarks(tpl: TextRun, marks: Marks): TextRun {
   return { ...tpl, m, set: { ...tpl.set, ...over } };
 }
 
-/** Explicit bold/italic of a unit (from markup) applied to the formatting it inherits. */
+/** Explicit bold/italic of a unit (from markup), or its full formatting (manual edits), applied to the formatting it inherits. */
 function unitStyle(tpl: TextRun, u: Unit): TextRun {
   const marks: Marks = {};
+  if (u.marks) {
+    const over = marks as Record<string, unknown>;
+    for (const k of EDIT_MARKS) {
+      const cur = tpl.m[k];
+      const want = u.marks[k];
+      if (k === "size") {
+        if ((cur || 0) !== (want || 0)) over[k] = want || 0;
+      } else if (k === "color" || k === "highlight") {
+        if (String(cur || "").toUpperCase() !== String(want || "").toUpperCase()) over[k] = want || "";
+      } else if (!!cur !== !!want) over[k] = !!want;
+    }
+    return Object.keys(marks).length ? withMarks(tpl, marks) : tpl;
+  }
   if (u.bold !== undefined && !!tpl.m.bold !== u.bold) marks.bold = u.bold;
   if (u.italic !== undefined && !!tpl.m.italic !== u.italic) marks.italic = u.italic;
   return Object.keys(marks).length ? withMarks(tpl, marks) : tpl;
 }
 
 const EMPTY_RUN: TextRun = { t: "", m: {} };
+
+/** Paragraph separator inside a manual edit (never part of document text). */
+const SPLIT = "\u2029";
 
 /**
  * Replace a paragraph's text, keeping the formatting of every character that survives
@@ -119,13 +145,13 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
   const a = content.map((c) => (c.k === "c" ? `c${c.s}` : `i${c.run.inline}`));
   const b = units.map((u) => (u.inline ? `i${u.s}` : `c${u.s}`));
   const steps = diffSeq(a, b);
-  const firstText = content.find((c) => c.k === "c")?.run;
+  const firstText = content.find((c): c is Extract<Item, { k: "c" }> => c.k === "c" && c.s !== SPLIT)?.run;
   // Formatting of the next surviving character after each step, for text inserted at the start.
   const nextTpl: (TextRun | undefined)[] = new Array(steps.length + 1).fill(undefined);
   for (let k = steps.length - 1; k >= 0; k--) {
     const s = steps[k]!;
     const c = s.op === "eq" ? content[s.a] : undefined;
-    nextTpl[k] = c?.k === "c" ? c.run : nextTpl[k + 1];
+    nextTpl[k] = c?.k === "c" && c.s !== SPLIT ? c.run : nextTpl[k + 1];
   }
 
   const out: Item[] = [];
@@ -135,8 +161,12 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
   };
   const usedInline = new Set<InlineRun>();
   let prev: TextRun | undefined;
+  let lastA = -1;
   steps.forEach((s, k) => {
-    if (s.op !== "ins") flushMarkers(s.a);
+    if (s.op !== "ins") {
+      flushMarkers(s.a);
+      lastA = s.a;
+    } else if (units[s.b]!.s === SPLIT) flushMarkers(lastA + 1); // e.g. a bookmark end stays with the text before a new paragraph break
     if (s.op === "del") return;
     if (s.op === "eq") {
       const c = content[s.a]!;
@@ -145,8 +175,9 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
         out.push(c);
         return;
       }
-      prev = c.run;
-      out.push({ k: "c", s: c.s, run: unitStyle(c.run, units[s.b]!) });
+      // Text typed at the start of a paragraph (after a separator) takes the formatting that follows it.
+      prev = c.s === SPLIT ? undefined : c.run;
+      out.push({ k: "c", s: c.s, run: c.s === SPLIT ? c.run : unitStyle(c.run, units[s.b]!) });
       return;
     }
     const u = units[s.b]!;
@@ -168,6 +199,59 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
   flushMarkers(content.length);
   const { revisions: _rev, ...rest } = p;
   return { ...rest, runs: implode(out) };
+}
+
+// ---- manual edits ----
+
+/**
+ * The runs of each paragraph after a manual edit of `olds` (one paragraph, or the paragraphs
+ * of a cell). They are rewritten as one sequence joined by separators, so text and objects
+ * keep their formatting even when they move to a neighbouring paragraph (Enter, Backspace).
+ */
+function splitEdit(olds: Para[], parts: EditUnit[][]): Run[][] {
+  const joined: Para = { ...olds[0]!, runs: olds.flatMap((p, k) => (k ? [{ t: SPLIT, m: {} }, ...p.runs] : p.runs)) };
+  const units = parts.flatMap((u, k): Unit[] => (k ? [{ s: SPLIT, inline: false }, ...editUnitsToUnits(u)] : editUnitsToUnits(u)));
+  const pieces: Run[][] = [[]];
+  for (const r of rewritePara(joined, units, true).runs) {
+    if (!isText(r) || !r.t.includes(SPLIT)) {
+      pieces.at(-1)!.push(r);
+      continue;
+    }
+    r.t.split(SPLIT).forEach((t, k) => {
+      if (k) pieces.push([]);
+      if (t) pieces.at(-1)!.push({ ...r, t });
+    });
+  }
+  return pieces;
+}
+
+const sameRuns = (a: Run[], b: Run[]) => deepEqual(a, b);
+
+/** Structural equality of plain JSON values, key order aside. (Not node:util: the preview applies manual edits locally too.) */
+function deepEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  const ka = Object.keys(a).filter((k) => (a as Record<string, unknown>)[k] !== undefined);
+  const kb = Object.keys(b).filter((k) => (b as Record<string, unknown>)[k] !== undefined);
+  return ka.length === kb.length && ka.every((k) => deepEqual((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]));
+}
+
+function withoutRevisions(p: Para): Para {
+  const { revisions: _r, ...rest } = p;
+  return rest;
+}
+
+const SECTION = /<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g;
+const hasSection = (p: Para) => !!p.pPr && new RegExp(SECTION.source).test(p.pPr);
+const stripSection = (pPr: string) => pPr.replace(SECTION, "");
+
+/** A new paragraph made from `from` by a manual edit: its style, without breaks, revisions or the file's position. */
+function splitOff(from: Para, id: string, runs: Run[], keepSection: boolean): Para {
+  const { o: _o, revisions: _r, pPr, ...rest } = from;
+  const next: Para = { ...rest, id, runs };
+  if (pPr) next.pPr = stripParagraphBreaks(pPr);
+  if (keepSection && pPr) next.pPr = withSection(next.pPr, pPr);
+  return next;
 }
 
 // ---- helpers ----
@@ -334,7 +418,8 @@ function applyOp(state: WordState, op: WordOp): string {
     }
     case "insert": {
       const at = anchorIndex(state, op, "插入");
-      const blocks = markdownToBlocks(op.markdown, op.prefix);
+      // An empty string inserts one empty paragraph (the preview's "insert paragraph below").
+      const blocks: Block[] = op.markdown === "" ? [{ type: "p", id: `${op.prefix}0`, role: "p", runs: [] }] : markdownToBlocks(op.markdown, op.prefix);
       if (!blocks.length) throw new Error("没有要插入的内容。");
       state.splice(at, 0, ...blocks);
       matchNeighbors(state, at, blocks.length);
@@ -444,6 +529,8 @@ function applyOp(state: WordState, op: WordOp): string {
       state[i] = { ...t, rows: t.rows.map((r, k) => (k === op.r ? { ...r, cells } : r)) };
       return `修改 ${op.id} 第 ${op.r + 1} 行第 ${op.c + 1} 列`;
     }
+    case "edit":
+      return applyEdit(state, op);
     case "addRows": {
       const { i, t } = findTable(state, op.id);
       if (op.at > t.rows.length) throw new Error(`${op.id} 只有 ${t.rows.length} 行，不能在第 ${op.at + 1} 行插入。`);
@@ -492,6 +579,73 @@ function applyOp(state: WordState, op: WordOp): string {
       return `删除 ${op.id} 的 ${drop.size} 行`;
     }
   }
+}
+
+function applyEdit(state: WordState, op: Extract<WordOp, { kind: "edit" }>): string {
+  if (op.cell) {
+    const { r, c } = op.cell;
+    const { i, t } = findTable(state, op.id);
+    const row = t.rows[r];
+    const cell = row?.cells[c];
+    if (!row || !cell) throw new Error(`${op.id} 没有第 ${r + 1} 行第 ${c + 1} 列。`);
+    if (cell.locked) throw new Error(`${op.id} 第 ${r + 1} 行第 ${c + 1} 列${cell.locked}，不能修改。`);
+    const old = cell.paras;
+    const last = old.at(-1)!;
+    const paras = splitEdit(old, op.paras).map((runs, k): Para => {
+      const prev = old[k];
+      if (prev) return sameRuns(prev.runs, runs) ? prev : { ...withoutRevisions(prev), runs };
+      return splitOff(last, `${op.prefix}${k}`, runs, false);
+    });
+    if (paras.length === old.length && paras.every((p, k) => p === old[k])) return `${op.id} 没有变化`;
+    const cells = row.cells.map((x, k): TableCell => (k === c ? { ...x, paras } : x));
+    state[i] = { ...t, rows: t.rows.map((x, k) => (k === r ? { ...x, cells } : x)) };
+    return `修改 ${op.id} 第 ${r + 1} 行第 ${c + 1} 列`;
+  }
+  const { i, p } = findPara(state, op.id, "编辑");
+  const merged = (op.merge ?? []).map((id, k): Para => {
+    const q = state[i + 1 + k];
+    if (q?.id !== id) throw new Error(`${id} 不在 ${op.id} 之后，不能合并。`);
+    if (q.type !== "p") throw new Error(`${id} 不是段落，不能合并。`);
+    if (q.locked) throw new Error(`${id} ${q.locked}。`);
+    return q;
+  });
+  // The last paragraph of the joined ones carries their section break, if any (moved to the last piece).
+  const tail = merged.at(-1) ?? p;
+  const section = hasSection(tail);
+  if (merged.length && [p, ...merged.slice(0, -1)].some(hasSection)) throw new Error("分节符处的两段不能合并。");
+  const pieces = splitEdit([p, ...merged], op.paras);
+  const n = pieces.length;
+  const paras = pieces.map((runs, k): Para => {
+    if (k === 0) {
+      if (!merged.length && sameRuns(p.runs, runs)) return p;
+      const first = { ...withoutRevisions(p), runs };
+      // A section break ends the last of the pieces.
+      if (n > 1 && section) return { ...first, pPr: stripSection(p.pPr!) };
+      return section && tail !== p ? { ...first, pPr: withSection(p.pPr, tail.pPr!) } : first;
+    }
+    const next = splitOff(p, `${op.prefix}${k}`, runs, section && k === n - 1);
+    // Enter at the end of a heading starts body text, as in Word.
+    if (k === n - 1 && !runs.length && p.role !== "p" && p.role !== "quote") {
+      next.role = "p";
+      next.propsChanged = true;
+      delete next.list;
+    }
+    return next;
+  });
+  if (n === 1 && !merged.length && paras[0] === p) return `${op.id} 没有变化`;
+  state.splice(i, 1 + merged.length, ...paras);
+  if (merged.length) return `编辑 ${op.id}，合并 ${merged.join("、")}`;
+  return n > 1 ? `编辑 ${op.id}，分为 ${n} 段` : `编辑 ${op.id}`;
+}
+
+/** `pPr` with its own section break (if any) replaced by the one in `from`. */
+function withSection(pPr: string | undefined, from: string): string {
+  const section = from.match(SECTION)![0];
+  const base = stripSection(pPr ?? "");
+  if (!base.endsWith("</w:pPr>")) return `<w:pPr>${section}</w:pPr>`; // none, or an empty <w:pPr/>
+  // sectPr comes before a tracked property change, if any (schema order).
+  const at = base.search(/<w:pPrChange\b/);
+  return at >= 0 ? base.slice(0, at) + section + base.slice(at) : base.replace(/<\/w:pPr>$/, `${section}</w:pPr>`);
 }
 
 // ---- vertical merges ----

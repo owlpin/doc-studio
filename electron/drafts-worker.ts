@@ -10,6 +10,7 @@ import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 import { WordDraftService } from "../agent/lib/drafts/word-service";
+import { wordOpSchema } from "../agent/lib/drafts/word-ops";
 import { redoHistory, restoreBackup, undoHistory } from "../agent/lib/drafts/save-in-place";
 import { CompareService, type CompareSide, type CompareSpec } from "../agent/lib/compare/service";
 import { readDocx } from "../agent/lib/formats/word/read";
@@ -70,12 +71,12 @@ async function flush(docId: string): Promise<void> {
   timers.delete(docId);
   const running = flushing.get(docId);
   if (running) await running.catch(() => {});
-  // Word drafts share the drafts folder; only spreadsheets are edited by hand.
   const meta = await store.get(docId).catch(() => null);
-  if (meta?.format !== "excel") return;
-  const d = await drafts.drafts.read(docId);
+  const s = meta?.format === "excel" ? drafts : meta?.format === "word" ? word : null;
+  if (!s) return;
+  const d = await s.drafts.read(docId);
   if (!d?.entries.length) return;
-  const p = drafts.persist(docId).then(() => {});
+  const p = s.persist(docId).then(() => {});
   flushing.set(docId, p);
   try {
     await p;
@@ -84,8 +85,9 @@ async function flush(docId: string): Promise<void> {
   }
 }
 
-/** Every spreadsheet with changes not yet in its file (pending edits, or left over from a crash). */
+/** Every document with changes not yet in its file (pending edits, or left over from a crash). */
 async function flushAll(): Promise<void> {
+  // Word and spreadsheet drafts share the drafts folder: one summary lists both.
   const ids = new Set([...timers.keys(), ...Object.keys(await drafts.drafts.summary())]);
   for (const id of ids) await flush(id).catch((e) => console.error("[doc-studio] saving edits:", e));
 }
@@ -94,11 +96,12 @@ const api = {
   preview: (docId: string, sheet?: string) => drafts.preview(docId, sheet),
   rows: (docId: string, sheet: string, from: number, to: number) => drafts.rows(docId, sheet, from, to),
   suggestions: (docId: string, sheet?: string) => drafts.suggestions(docId, sheet),
-  /** A manual edit from the spreadsheet preview; ops are validated here. Returns the entry id. */
+  /** A manual edit from the spreadsheet or document preview; ops are validated here. Returns the entry id. */
   apply: async (docId: string, label: string, ops: unknown) => {
-    if ((await serviceFor(docId)) === word) throw new Error("Word 文档不支持在预览里直接编辑");
-    const parsed = draftOpSchema.array().min(1).parse(ops);
-    const { entry } = await drafts.addEntry(docId, { author: "user", label, ops: parsed }, { persist: false });
+    const { entry } =
+      (await serviceFor(docId)) === word
+        ? await word.addEntry(docId, { author: "user", label, ops: wordOpSchema.array().min(1).parse(ops) }, { persist: false })
+        : await drafts.addEntry(docId, { author: "user", label, ops: draftOpSchema.array().min(1).parse(ops) }, { persist: false });
     schedule(docId);
     return entry.id;
   },
@@ -143,7 +146,7 @@ const api = {
   /** The draft's version, or null when the document has no unsaved changes. */
   draftVersion: async (docId: string) => {
     await flush(docId);
-    const d = await drafts.drafts.read(docId);
+    const d = await (await serviceFor(docId)).drafts.read(docId);
     return d?.entries.length ? d.version : null;
   },
   /** Overwrite the document with an external edit unless it has a draft (see overwriteIfNoDraft); null if it has one. */

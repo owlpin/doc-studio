@@ -19,6 +19,12 @@ export const marksSchema = z
   })
   .partial();
 
+/** A piece of a manually edited paragraph: text with its formatting, or an object kept by its placeholder. */
+export const editUnitSchema = z.union([
+  z.object({ t: z.string(), m: marksSchema.omit({ font: true }).optional() }),
+  z.object({ inline: z.string() }),
+]);
+
 const anchor = { after: z.string().optional(), before: z.string().optional() };
 
 export const wordOpSchema = z.discriminatedUnion("kind", [
@@ -56,6 +62,20 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("addRows"), id: z.string(), at: z.number().int().min(0), rows: z.array(z.array(z.string())).min(1), prefix: z.string() }),
   z.object({ kind: z.literal("deleteRows"), id: z.string(), rows: z.array(z.number().int().min(0)).min(1) }),
+  /**
+   * A manual edit from the preview (not offered to the agent): the new content of a paragraph, or of
+   * a table cell, as one list of units per resulting paragraph. Extra paragraphs (the user pressed
+   * Enter) get ids `prefix + k`. `merge`: the paragraphs right after `id` that were joined into it
+   * (Backspace at the start of the next one / Delete at the end of this one); they are removed.
+   */
+  z.object({
+    kind: z.literal("edit"),
+    id: z.string(),
+    cell: z.object({ r: z.number().int().min(0), c: z.number().int().min(0) }).optional(),
+    paras: z.array(z.array(editUnitSchema)).min(1),
+    merge: z.array(z.string()).optional(),
+    prefix: z.string(),
+  }),
 ]);
 
 export type WordOp = z.infer<typeof wordOpSchema>;

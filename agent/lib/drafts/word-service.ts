@@ -69,8 +69,15 @@ export class WordDraftService {
     return value;
   }
 
-  /** Append a change. Throws (and records nothing) if an op doesn't apply. */
-  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[]}): Promise<WordEntryResult> {
+  /**
+   * Append a change. Throws (and records nothing) if an op doesn't apply. With autosave the file is
+   * written right away unless `persist: false` (manual edits: the caller batches them into one save).
+   */
+  async addEntry(
+    docId: string,
+    input: { author: DraftEntry["author"]; label: string; ops: WordOp[] },
+    opts: { persist?: boolean } = {},
+  ): Promise<WordEntryResult> {
     const result = await this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       if (m.meta.external) throw new Error(`「${m.meta.name}」是从电脑临时引用的文件，只能读取，不能修改。需要修改时请让用户先把它导入工作区。`);
@@ -89,7 +96,7 @@ export class WordDraftService {
       startOver(draft);
       return { entry, logs, diff, after, warnings: [] as string[] };
     });
-    if (this.opts.autosave) {
+    if (this.opts.autosave && opts.persist !== false) {
       result.warnings = await this.persist(docId);
       result.logs.push(...result.warnings.map((w) => `注意：${w}`));
     }
@@ -135,7 +142,7 @@ export class WordDraftService {
       ext: "docx",
       parentIds: [docId],
       tool: "draft",
-      summary: entries.map((e) => e.label).join("；").slice(0, 300),
+      summary: summarize(entries),
       write: async (outPath) => {
         await writeDocx({ base: m.path, initial: m.initial, final: m.current, outPath });
       },
@@ -163,7 +170,7 @@ export class WordDraftService {
         await writeDocx({ base: m.path, initial: m.initial, final: m.current, outPath });
         return [];
       },
-      { kind: "edit", summary: entries.map((e) => e.label).join("；").slice(0, 300), author: entries.at(-1)!.author },
+      { kind: "edit", summary: summarize(entries), author: entries.at(-1)!.author },
     );
     if (out && lostRevisions) out.warnings.push("改写过的段落中原有的修订标记已按「接受修订」处理");
     return out;
@@ -223,6 +230,9 @@ export function revisionsLost(initial: Block[], applied: Block[]): boolean {
     );
   });
 }
+
+/** A change's summary: its entries' labels, each once (typing in the preview adds many alike). */
+const summarize = (entries: DraftEntry<WordOp>[]) => [...new Set(entries.map((e) => e.label))].join("；").slice(0, 300);
 
 function withExt(name: string, ext: string) {
   return new RegExp(`\\.${ext}$`, "i").test(name) ? name : `${name.replace(/\.[^.]+$/, "")}.${ext}`;

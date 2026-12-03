@@ -608,3 +608,110 @@ describe("word fixes", async () => {
     expect(markdownToBlocks("|---|---|", "t")).toEqual([]);
   });
 });
+
+describe("manual edits", async () => {
+  const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+  const { paraUnits } = await import("../agent/lib/formats/word/text");
+  const doc = await readDocx(sample);
+  const state = () => [...doc.blocks];
+  const texts = (b: Block | undefined) => p(b).runs.filter((r): r is Extract<typeof r, { t: string }> => "t" in r);
+
+  it("changing a few characters keeps the formatting of the rest", () => {
+    const s = state();
+    const units = paraUnits(p(s[2])).map((u) => ("t" in u && u.t === "本季度收入" ? { ...u, t: "本年度收入" } : u));
+    applyWordOps(s, [{ kind: "edit", id: "b2", paras: [units], prefix: "nx_" }]);
+    expect(paraText(p(s[2]))).toBe("本年度收入增长 20%，详见官网⟦脚注1⟧。");
+    expect(texts(s[2]).find((r) => r.t === "增长 20%")).toMatchObject({ m: { bold: true, color: "FF0000" } });
+    expect(texts(s[2]).find((r) => r.t === "官网")?.link).toContain("rIdLink");
+  });
+
+  it("formatting from the editor is written as direct formatting", async () => {
+    const s = state();
+    const units = paraUnits(p(s[2])).map((u) =>
+      "t" in u ? (u.t === "本季度收入" ? { ...u, m: { bold: true, underline: true, color: "0000FF", size: 16 } } : u.t === "增长 20%" ? { ...u, m: { color: "FF0000" } } : u) : u,
+    );
+    applyWordOps(s, [{ kind: "edit", id: "b2", paras: [units], prefix: "nx_" }]);
+    expect(texts(s[2]).find((r) => r.t === "本季度收入")?.m).toMatchObject({ bold: true, underline: true, color: "0000FF", size: 16 });
+    expect(texts(s[2]).find((r) => r.t === "增长 20%")?.m).toMatchObject({ bold: false, color: "FF0000" });
+    const out = await reread(await writeDocx({ base: sample, initial: doc, final: s }));
+    const runs = texts(out.blocks[2]);
+    expect(runs.find((r) => r.t === "本季度收入")?.m).toMatchObject({ bold: true, underline: true, color: "0000FF", size: 16 });
+    expect(runs.find((r) => r.t === "增长 20%")?.m.bold).toBeFalsy();
+  });
+
+  it("Enter splits a paragraph: the second part keeps the style, text formatting, link and objects", async () => {
+    const s = state();
+    const [a, bold] = paraUnits(p(s[2]));
+    applyWordOps(s, [
+      {
+        kind: "edit",
+        id: "b2",
+        paras: [
+          [a!, bold!, { t: "，" }],
+          [{ t: "详见官网" }, { inline: "⟦脚注1⟧" }, { t: "。" }],
+        ],
+        prefix: "nx_",
+      },
+    ]);
+    expect(s.map((b) => b.id).slice(2, 4)).toEqual(["b2", "nx_1"]);
+    expect(paraText(p(s[3]))).toBe("详见官网⟦脚注1⟧。");
+    expect(p(s[3]).role).toBe("p");
+    expect(p(s[3]).o).toBeUndefined();
+    expect(texts(s[3]).find((r) => r.t === "官网")?.link).toContain("rIdLink");
+    const out = await reread(await writeDocx({ base: sample, initial: doc, final: s }));
+    expect(out.blocks.map((b) => (b.type === "p" ? paraText(b) : b.type)).slice(2, 5)).toEqual(["本季度收入增长 20%，", "详见官网⟦脚注1⟧。", "⟦图1⟧"]);
+  });
+
+  it("Backspace merges the next paragraph into this one", async () => {
+    const s = state();
+    applyWordOps(s, [{ kind: "edit", id: "b5", paras: [[...paraUnits(p(s[5])), ...paraUnits(p(s[6]))]], merge: ["b6"], prefix: "nx_" }]);
+    expect(s.map((b) => b.id)).not.toContain("b6");
+    expect(paraText(p(s[5]))).toBe(paraText(p(doc.blocks[5])) + paraText(p(doc.blocks[6])));
+    expect(() => applyWordOps(state(), [{ kind: "edit", id: "b5", paras: [[{ t: "x" }]], merge: ["b8"], prefix: "nx_" }])).toThrow(/不在/);
+    const out = await reread(await writeDocx({ base: sample, initial: doc, final: s }));
+    expect(out.blocks).toHaveLength(doc.blocks.length - 1);
+  });
+
+  it("Enter at the end of a heading starts body text and leaves the heading untouched", async () => {
+    const s = state();
+    const h1 = s[1];
+    applyWordOps(s, [{ kind: "edit", id: "b1", paras: [paraUnits(p(h1)), []], prefix: "nx_" }]);
+    expect(s[1]).toBe(h1); // unchanged: written back byte for byte, bookmark included
+    expect(p(s[2])).toMatchObject({ id: "nx_1", role: "p", runs: [] });
+    const out = await reread(await writeDocx({ base: sample, initial: doc, final: s }));
+    expect(p(out.blocks[1]).runs.filter((r) => "marker" in r)).toHaveLength(2);
+    expect(p(out.blocks[2])).toMatchObject({ role: "p" });
+    expect(paraText(p(out.blocks[2]))).toBe("");
+  });
+
+  it("deleting an object is allowed; unchanged content is a no-op", () => {
+    const s = state();
+    applyWordOps(s, [{ kind: "edit", id: "b2", paras: [[{ t: "本季度收入增长 20%。" }]], prefix: "nx_" }]);
+    expect(paraText(p(s[2]))).toBe("本季度收入增长 20%。");
+    const t = state();
+    expect(applyWordOps(t, [{ kind: "edit", id: "b3", paras: [paraUnits(p(t[3]))], prefix: "nx_" }])[0]).toMatch(/没有变化/);
+    expect(t[3]).toBe(doc.blocks[3]);
+  });
+
+  it("edits a table cell, adding a paragraph", () => {
+    const s = state();
+    applyWordOps(s, [{ kind: "edit", id: "b7", cell: { r: 1, c: 0 }, paras: [[{ t: "华东" }], [{ t: "（含上海）" }]], prefix: "nx_" }]);
+    const paras = (s[7] as TableBlock).rows[1]!.cells[0]!.paras;
+    expect(paras.map((x) => paraText(x))).toEqual(["华东", "（含上海）"]);
+    expect(paras[0]).toBe((doc.blocks[7] as TableBlock).rows[1]!.cells[0]!.paras[0]);
+    expect(paras[1]!.id).toBe("nx_1");
+    expect(paras[1]!.o).toBeUndefined();
+  });
+
+  it("locked paragraphs can't be edited", () => {
+    const s = state();
+    s[2] = { ...p(s[2]), locked: "是目录的一部分" };
+    expect(() => applyWordOps(s, [{ kind: "edit", id: "b2", paras: [[{ t: "x" }]], prefix: "nx_" }])).toThrow(/目录/);
+  });
+
+  it("an empty insert adds one empty paragraph", () => {
+    const s = state();
+    applyWordOps(s, [{ kind: "insert", after: "b2", markdown: "", prefix: "nx_" }]);
+    expect(p(s[3])).toMatchObject({ id: "nx_0", role: "p", runs: [] });
+  });
+});
