@@ -12,13 +12,11 @@ import {
 } from "@/components/ui/resizable";
 import { DocActionsContext, type DocActions } from "@/hooks/useDocActions";
 import { useDocs } from "@/hooks/useDocs";
-import { isBlankDoc } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import type { FileRef } from "@/lib/mentions";
 import { modOnly, openLayer } from "@/lib/keys";
 import type { CellRef } from "@/lib/cell-ref";
 import { type ContextSelection, type PinnedSelection, pinSelection, toContextSelection } from "@/lib/selections";
-import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
 import { markOnboardingDone, shouldShowOnboarding } from "@/lib/onboarding";
 import { Tour } from "@/components/onboarding/Tour";
@@ -77,8 +75,6 @@ export function App() {
   }, [settingsOpen, refreshModelState]);
   const activeDoc = docs.find((d) => d.id === activeId);
   const [compareRequest, setCompareRequest] = useState<CompareRequest | null>(null);
-  const activeBlank = isBlankDoc(activeDoc, activeDoc ? drafts[activeDoc.id] : null);
-  const [newKind, setNewKind] = useState<BlankKind | null>(null);
   const [selection, setSelection] = useState<PreviewSelection | null>(null);
   const current = selection && selection.docId === activeId ? selection : null;
   /** What the agent gets as `selection`, and the chip shown above the input. */
@@ -371,15 +367,12 @@ export function App() {
     });
   }, []);
 
-  async function createBlank(kind: BlankKind, name: string) {
-    if (!bridge) return;
-    const meta = await bridge.createBlank(kind, name);
-    setNewKind(null);
-    await refreshDocs();
-    // A new document is a group of its own: the panel mounting for it takes the focus.
+  /** 让 AI 新写一个文件: the conversation of no file (what it writes becomes a file of its own), focused. */
+  const startNewFile = useCallback(() => {
     pendingFocus.current = undefined;
-    setActiveId(meta.id);
-  }
+    setActiveId(null);
+    focusChat();
+  }, [focusChat]);
 
   // Stable callbacks: the document and preview panels are memoized and must not re-render per token.
   const importDialog = useCallback(async () => {
@@ -547,7 +540,7 @@ export function App() {
                 onSelect={setActiveId}
                 onCompare={onCompare}
                 onImport={onImport}
-                onNew={setNewKind}
+                onNew={startNewFile}
                 onRemove={onRemove}
                 onSettings={openSettings}
                 activity={activity}
@@ -568,7 +561,6 @@ export function App() {
                   groupDoc={groupDoc}
                   docs={docs}
                   activeDoc={activeDoc}
-                  activeBlank={activeBlank}
                   selection={chatSelection}
                   onClearSelection={() => setSelection(null)}
                   pinned={pinned}
@@ -611,8 +603,6 @@ export function App() {
                   onOpenDoc={setActiveId}
                   onSelectionChange={setSelection}
                   flash={flash}
-                  onAskAI={focusChat}
-                  blank={activeBlank}
                   docs={allDocs}
                   compareRequest={compareRequest}
                   aiBusy={aiBusy}
@@ -652,7 +642,6 @@ export function App() {
         />
         {onboarding === "tour" && <Tour onClose={endOnboarding} />}
         <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} initialTab={settingsTab} />
-        <NewDocDialog kind={newKind} onClose={() => setNewKind(null)} onCreate={createBlank} />
       </div>
     </DocActionsContext.Provider>
   );

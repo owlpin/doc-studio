@@ -1,4 +1,4 @@
-import { ChevronRight, Download, FileInput, FileQuestion, FolderSearch, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
+import { ChevronRight, Download, FileInput, FileQuestion, FolderSearch, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -6,14 +6,13 @@ import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { isMac, MOD } from "@/lib/keys";
 import { cn } from "@/lib/utils";
-import { ContextMenu, DropdownMenu } from "radix-ui";
+import { ContextMenu } from "radix-ui";
 import type { Activity } from "@/lib/background-sessions";
 import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { UpdateButton } from "@/components/update/UpdateButton";
 import { derivedTime, shortDerivedName, stripKindPrefix } from "@/lib/derived-label";
 import { docIcon } from "./docIcon";
 import { FileName } from "./FileName";
-import type { BlankKind } from "./NewDocDialog";
 
 
 /** Root ids whose derived versions the user folded away (survives restarts). */
@@ -48,8 +47,8 @@ type Props = {
   activeId: string | null;
   onSelect: (id: string) => void;
   onImport: () => void;
-  /** Start creating a blank document (asks for its name). */
-  onNew: (kind: BlankKind) => void;
+  /** A conversation of no file, to have the AI write a new one. */
+  onNew: () => void;
   onRemove: (doc: DocMeta) => void;
   onSettings: () => void;
   /** Compare a version with the one it was derived from (side by side). */
@@ -80,6 +79,8 @@ export function derivedKind(doc: DocMeta): string | undefined {
       return /^按「/.test(doc.source.summary) ? "拆分" : "表格";
     case "word_create":
       return "文档";
+    case "excel_create":
+      return "表格";
     case "excel_chart":
       return "图表";
     case "version":
@@ -96,7 +97,7 @@ export function derivedKind(doc: DocMeta): string | undefined {
 }
 
 /** Derived files made by the AI in a conversation (what 定位到对话 can find). */
-const AI_TOOLS = new Set(["report_generate", "excel_write", "word_create", "excel_chart"]);
+const AI_TOOLS = new Set(["report_generate", "excel_write", "word_create", "excel_create", "excel_chart"]);
 
 /** Files, each with the files its conversation made nested underneath (by rootId). */
 function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, onCompare, activity, actions }: Props) {
@@ -106,15 +107,16 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
     return roots.map((root) => ({ root, children: docs.filter((d) => d.rootId === root.id && d.id !== root.id) })).reverse(); // newest imports first
   }, [docs]);
 
-  // Menu ⌘O and 新建文档…: "new" opens the format menu below rather than guessing a format.
-  const [newOpen, setNewOpen] = useState(false);
+  // Menu ⌘O and 让 AI 新写文件….
   const importRef = useRef(onImport);
   importRef.current = onImport;
+  const newRef = useRef(onNew);
+  newRef.current = onNew;
   useEffect(
     () =>
       bridge?.onMenuCommand((cmd) => {
         if (cmd === "import") importRef.current();
-        else if (cmd === "newDoc") setNewOpen(true);
+        else if (cmd === "newDoc") newRef.current();
       }),
     [],
   );
@@ -158,28 +160,14 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
             </TooltipTrigger>
             <TooltipContent>导入文件（{MOD}O，也可拖入窗口）</TooltipContent>
           </Tooltip>
-          <DropdownMenu.Root open={newOpen} onOpenChange={setNewOpen}>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <DropdownMenu.Trigger asChild>
-                  <Button variant="ghost" size="icon-sm" disabled={!bridge} aria-label="新建文档">
-                    <Plus />
-                  </Button>
-                </DropdownMenu.Trigger>
-              </TooltipTrigger>
-              <TooltipContent>新建文档</TooltipContent>
-            </Tooltip>
-            <DropdownMenu.Portal>
-              <DropdownMenu.Content
-                align="end"
-                sideOffset={4}
-                className="z-50 min-w-44 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-              >
-                <MenuItem icon={<FileType2 className="text-blue-600" />} label="新建 Word 文档" onSelect={() => onNew("word")} />
-                <MenuItem icon={<FileSpreadsheet className="text-green-600" />} label="新建 Excel 表格" onSelect={() => onNew("excel")} />
-              </DropdownMenu.Content>
-            </DropdownMenu.Portal>
-          </DropdownMenu.Root>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon-sm" onClick={onNew} aria-label="让 AI 新写一个文件">
+                <Plus />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>让 AI 新写一个文件（不关联已有文档）</TooltipContent>
+          </Tooltip>
         </div>
       </div>
 
@@ -189,24 +177,16 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
       <div data-tour="doc-list" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
         {groups.length === 0 && (
           <div className="mt-2 grid gap-1.5">
-            {(
-              [
-                [<FileType2 key="w" className="size-4 text-blue-600" />, "新建 Word 文档", () => onNew("word")],
-                [<FileSpreadsheet key="x" className="size-4 text-green-600" />, "新建 Excel 表格", () => onNew("excel")],
-                [<FileInput key="i" className="size-4" />, "导入 Excel / CSV / Word", onImport],
-              ] as const
-            ).map(([icon, label, run]) => (
-              <button
-                key={label}
-                type="button"
-                onClick={run}
-                disabled={!bridge}
-                className="flex w-full items-center gap-2 rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-              >
-                {icon}
-                {label}
-              </button>
-            ))}
+            <button
+              type="button"
+              onClick={onImport}
+              disabled={!bridge}
+              className="flex w-full items-center gap-2 rounded-lg border border-dashed px-3 py-2.5 text-xs text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+            >
+              <FileInput className="size-4" />
+              导入 Excel / CSV / Word
+            </button>
+            <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">也可以直接在右侧让 AI 新写一个表格或文档。</p>
           </div>
         )}
         {groups.map(({ root, children }) => {
@@ -475,18 +455,6 @@ function DocRowBody({
         <Trash2 className="size-3.5" />
       </button>
     </div>
-  );
-}
-
-function MenuItem({ icon, label, onSelect }: { icon: React.ReactNode; label: string; onSelect: () => void }) {
-  return (
-    <DropdownMenu.Item
-      onSelect={onSelect}
-      className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent [&_svg]:size-4"
-    >
-      {icon}
-      <span>{label}</span>
-    </DropdownMenu.Item>
   );
 }
 

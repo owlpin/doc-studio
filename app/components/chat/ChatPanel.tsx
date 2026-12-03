@@ -13,7 +13,6 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { isMac, MOD, modOnly } from "@/lib/keys";
 import { InputHistory, type Snap } from "@/lib/input-history";
-import { BLANK_PROMPTS } from "@/lib/blank";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep } from "@/lib/selections";
 import { DOC_DRAG_TYPE, docToken, type FileRef, groupDocs, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
@@ -35,6 +34,8 @@ const SUGGESTIONS = [
   "按月统计并画出趋势图",
   "生成一份分析报告",
 ];
+/** With no document open: have the AI write a new file. */
+const NEW_FILE_SUGGESTIONS = ["建一个月度预算表：类别、预算、实际、差额，差额用公式", "建一个项目任务跟踪表", "写一份会议通知", "写一份项目周报，包含本周进展、问题和下周计划"];
 const WORD_SUGGESTIONS = ["概括这篇文档的要点", "润色全文，让表达更专业", "检查错别字和语病", "把全文翻译成英文"];
 
 const QUICK_ACTIONS = [
@@ -78,7 +79,6 @@ type Props = {
   groupDoc?: DocMeta;
   docs: DocMeta[];
   activeDoc?: DocMeta;
-  activeBlank: boolean;
   /** The selection in the open document right now (sent as `selection`, shown as a dashed chip). */
   selection: ContextSelection | null;
   onClearSelection: () => void;
@@ -124,7 +124,6 @@ export function ChatPanel({
   groupDoc,
   docs,
   activeDoc,
-  activeBlank,
   selection,
   onClearSelection,
   pinned,
@@ -148,8 +147,8 @@ export function ChatPanel({
   // The agent learns which document the user is looking at through clientContext on every turn.
   // Only what the user chose reaches the agent: the open document, this conversation's document, the
   // selections and the files referenced in the message. Never the rest of the workspace.
-  const ctxRef = useRef({ activeDoc, selection, activeBlank, groupDoc });
-  ctxRef.current = { activeDoc, selection, activeBlank, groupDoc };
+  const ctxRef = useRef({ activeDoc, selection, groupDoc });
+  ctxRef.current = { activeDoc, selection, groupDoc };
   /** The selections the message being sent carries (taken when it is submitted). */
   const selectionsRef = useRef<ReturnType<typeof sentSelections>>([]);
   /** Documents the message being sent refers to with `@文件名`. */
@@ -181,11 +180,11 @@ export function ChatPanel({
       }
     },
     prepareSend: (input) => {
-      const { activeDoc: a, selection: sel, activeBlank: blank, groupDoc: g } = ctxRef.current;
+      const { activeDoc: a, selection: sel, groupDoc: g } = ctxRef.current;
       return {
         ...input,
         clientContext: {
-          activeDoc: a ? { docId: a.id, name: a.name, format: a.format, ...(blank ? { blank: true } : {}) } : null,
+          activeDoc: a ? { docId: a.id, name: a.name, format: a.format } : null,
           ...(g ? { sessionDoc: { docId: g.id, name: g.name } } : {}),
           selection: sel?.ref ?? null,
           ...(refsRef.current.length ? { refs: refsRef.current } : {}),
@@ -207,7 +206,7 @@ export function ChatPanel({
 
   // Questions made from the open spreadsheet's columns ("按「部门」统计「工资」合计"), for an empty chat.
   const [tableSuggestions, setTableSuggestions] = useState<{ docId: string; list: string[] } | null>(null);
-  const suggestFor = activeDoc?.format === "excel" && !activeBlank && agent.messages.length === 0 ? activeDoc.id : null;
+  const suggestFor = activeDoc?.format === "excel" && agent.messages.length === 0 ? activeDoc.id : null;
   useEffect(() => {
     if (!suggestFor || !bridge) return;
     let live = true;
@@ -711,7 +710,7 @@ export function ChatPanel({
           )}
           {agent.messages.length === 0 && !resuming && (
             <div className={cn("flex flex-col items-center gap-4 text-center", needsModel ? "mt-[12vh]" : "mt-[18vh]")}>
-              <div className="text-lg font-semibold">今天想处理哪个文档？</div>
+              <div className="text-lg font-semibold">{activeDoc ? "今天想处理哪个文档？" : "今天想处理什么？"}</div>
               <p className="flex max-w-full min-w-0 text-sm text-muted-foreground">
                 {activeDoc ? (
                   <>
@@ -721,19 +720,19 @@ export function ChatPanel({
                     </span>
                   </>
                 ) : (
-                  "先在左侧新建，或导入、拖入一个 Excel / CSV / Word 文件。"
+                  "导入或拖入一个 Excel / CSV / Word 文件，或者让 AI 新写一个："
                 )}
               </p>
               <div className="flex max-w-xl flex-wrap justify-center gap-2">
-                {(activeBlank && (activeDoc?.format === "word" || activeDoc?.format === "excel")
-                  ? BLANK_PROMPTS[activeDoc.format]
-                  : activeDoc?.format === "word"
+                {(!activeDoc
+                  ? NEW_FILE_SUGGESTIONS
+                  : activeDoc.format === "word"
                     ? WORD_SUGGESTIONS
                     : tableSuggestions && tableSuggestions.docId === activeDoc?.id && tableSuggestions.list.length
                       ? tableSuggestions.list
                       : SUGGESTIONS
                 ).map((s) => (
-                  <Button key={s} variant="outline" size="sm" className="font-normal" disabled={!activeDoc} onClick={() => submit(s)}>
+                  <Button key={s} variant="outline" size="sm" className="font-normal" onClick={() => submit(s)}>
                     {s}
                   </Button>
                 ))}

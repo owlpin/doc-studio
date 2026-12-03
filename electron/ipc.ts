@@ -2,7 +2,6 @@ import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell } from "electro
 import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createBlankDoc } from "../agent/lib/blank";
 import { DocumentStore, type DocMeta } from "../agent/lib/document-store";
 import { IMPORT_FILTERS, IMPORTABLE_EXTENSIONS, REFERENCE_FILTERS } from "../agent/lib/formats/registry";
 import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
@@ -86,10 +85,6 @@ export function registerIpc(opts: {
     if (meta.link) await linked.track(meta.id).catch(() => {});
     return meta;
   };
-  handle("docs:createBlank", (_e, kind: string, name: string) => {
-    if (kind !== "word" && kind !== "excel") throw new Error(`不支持新建 ${kind} 文档`);
-    return createBlankDoc(store, kind, String(name ?? ""));
-  });
   handle("docs:openExternal", async (_e, docId: string) => {
     const meta = await store.get(String(docId));
     if (!meta.link) return external.open(meta.id);

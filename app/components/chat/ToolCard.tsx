@@ -223,6 +223,8 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
       );
     case "word_create":
       return <DocResult docId={out.newDocId} name={out.name} extra={`约 ${out.words} 字`} />;
+    case "excel_create":
+      return <DocResult docId={out.newDocId} name={out.name} extra={out.rows ? `${out.rows} 行` : undefined} />;
     case "doc_list":
       return <p className="text-muted-foreground">共 {(out.docs as unknown[]).length} 个文件</p>;
     default:

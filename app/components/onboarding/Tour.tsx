@@ -17,8 +17,8 @@ const STEPS: Step[] = [
   {
     targets: ["docs-actions"],
     side: "right",
-    title: "导入或新建文档",
-    body: `支持 Excel / CSV / Word。点这里导入（${MOD}O），或者直接把文件拖进窗口；也可以新建空白文档让 AI 来写。`,
+    title: "导入文档，或让 AI 新写一个",
+    body: `支持 Excel / CSV / Word。点这里导入（${MOD}O），或者直接把文件拖进窗口；点「+」可以不关联文档，直接让 AI 新写一个表格或文档。`,
   },
   {
     targets: ["doc-list"],

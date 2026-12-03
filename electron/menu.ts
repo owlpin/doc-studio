@@ -34,7 +34,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
   const updateItem: MenuItemConstructorOptions = { id: "checkUpdates", label: "检查更新…", click: checkForUpdates };
   // The renderer decides what each does for the document shown (and says so when it can't).
   const fileItems: MenuItemConstructorOptions[] = [
-    { label: "新建文档…", click: () => sendCommand("newDoc") },
+    { label: "让 AI 新写一个文件", click: () => sendCommand("newDoc") },
     { label: "导入文件…", accelerator: "CmdOrCtrl+O", click: () => sendCommand("import") },
     { type: "separator" },
     { label: "创建副本", click: () => sendCommand("duplicate") },
