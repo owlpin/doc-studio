@@ -423,7 +423,7 @@ export default function DocxPreview({
             <div
               key={keys[i]}
               data-block-id={b.id}
-              className={cn("group/block relative rounded-sm", canEdit && "cursor-text", canEdit && current === b.id && !editor && b.type !== "p" && "ring-2 ring-primary/30 ring-offset-2 ring-offset-background")}
+              className={cn("group/block relative rounded-sm", canEdit && "cursor-text")}
             >
               {canEdit && <BlockTools onInsert={() => insertBelow(b.id)} onDelete={b.type === "p" && b.locked ? undefined : () => remove(b.id)} />}
               {editor ?? <BlockView block={b} images={images} numbers={numbers} cellContent={b.type === "table" ? (r, c) => editorFor(b, { r, c }) : undefined} />}
@@ -492,7 +492,8 @@ function BlockTools({ onInsert, onDelete }: { onInsert: () => void; onDelete?: (
   return (
     <div
       data-word-tools
-      className="absolute top-0.5 -left-12 hidden items-center gap-0.5 group-hover/block:flex"
+      // Flush with the block's left edge (the gap is padding): the pointer never leaves the block on its way here.
+      className="absolute top-0.5 right-full hidden items-center gap-0.5 pr-1.5 pl-2 group-hover/block:flex"
       onMouseDown={(e) => e.preventDefault()}
     >
       <button type="button" title="在下方插入段落" className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" onClick={onInsert}>

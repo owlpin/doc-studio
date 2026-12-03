@@ -203,7 +203,8 @@ export default function WordBlockEditor({
   return (
     <div ref={box} {...{ [EDITOR_ATTR]: "" }} className="relative">
       <div
-        className={cn("rounded-sm ring-2 ring-primary/30 ring-offset-2 ring-offset-background", single && paraClass(first), single && first.list && "flex gap-2")}
+        // No frame: the text looks as it does in the page, the caret shows where the user is.
+        className={cn(single && paraClass(first), single && first.list && "flex gap-2")}
         style={single && first.list ? listIndent(first) : undefined}
       >
         {single && first.list && marker && <span className="shrink-0 text-muted-foreground tabular-nums select-none">{marker}</span>}
@@ -211,8 +212,8 @@ export default function WordBlockEditor({
           editor={editor}
           className={cn(
             "min-w-0 flex-1 [&_.ProseMirror]:outline-none",
-            // Cell paragraphs: each as the preview draws them.
-            !single && "[&_.ProseMirror_p]:my-0",
+            // Cell paragraphs: each as the preview draws them (spacing included, so the text doesn't move).
+            !single && "[&_.ProseMirror_p]:my-1.5 [&_.ProseMirror_p]:break-words [&_.ProseMirror_p]:whitespace-pre-wrap",
           )}
         />
       </div>
