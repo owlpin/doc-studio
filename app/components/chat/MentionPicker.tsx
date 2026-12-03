@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import type { DocMeta } from "@/lib/bridge";
 import type { MentionRow } from "@/lib/mentions";
 import { cn } from "@/lib/utils";
+import { shortDerivedName } from "@/lib/derived-label";
 import { docIcon } from "../docs/docIcon";
 
 /**
@@ -42,10 +43,13 @@ export function MentionPicker({
         {rows.map(({ doc: d, child }, i) => {
           const { Icon, color } = docIcon(d.format);
           const summary = d.source.kind === "derived" ? d.source.summary : undefined;
+          // Children follow their original's row: show only what tells them apart from it.
+          const parent = child ? rows.slice(0, i).reverse().find((r) => !r.child)?.doc : undefined;
+          const name = parent ? shortDerivedName(d.name, parent.name) : d.name;
           const button = (
-            <button key={d.id} type="button" data-index={i} className={row(i)} onMouseEnter={() => onHover(i)} onClick={() => onPick(d)} title={summary ?? d.name}>
+            <button key={d.id} type="button" data-index={i} className={row(i)} onMouseEnter={() => onHover(i)} onClick={() => onPick(d)} title={child ? [d.name, summary].filter(Boolean).join("\n") : summary ?? d.name}>
               <Icon className={cn("shrink-0", color, child ? "size-3.5" : "size-4")} />
-              <span className={cn("truncate", child && "text-xs")}>{d.name}</span>
+              <span className={cn("truncate", child && "text-xs")}>{name}</span>
               {summary && <span className="ml-auto max-w-[45%] shrink-0 truncate pl-2 text-xs text-muted-foreground">{summary}</span>}
             </button>
           );

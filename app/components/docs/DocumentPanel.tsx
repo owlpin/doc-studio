@@ -10,6 +10,7 @@ import { ContextMenu, DropdownMenu } from "radix-ui";
 import type { Activity } from "@/lib/background-sessions";
 import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { UpdateButton } from "@/components/update/UpdateButton";
+import { derivedTime, shortDerivedName, stripKindPrefix } from "@/lib/derived-label";
 import { docIcon } from "./docIcon";
 import type { BlankKind } from "./NewDocDialog";
 
@@ -232,6 +233,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                       actions={actions}
                       onCompare={onCompare && compareParent(d, docs) ? () => onCompare(d, compareParent(d, docs)!) : undefined}
                       child
+                      parentName={root.name}
                     />
                   ))}
                 </div>
@@ -303,6 +305,7 @@ function DocRowBody({
   doc,
   active,
   child,
+  parentName,
   onSelect,
   onRemove,
   onCompare,
@@ -317,6 +320,8 @@ function DocRowBody({
   activity?: Activity;
   active: boolean;
   child?: boolean;
+  /** A derived file's original: its row shows only what differs from that name. */
+  parentName?: string;
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
   onCompare?: () => void;
@@ -326,8 +331,11 @@ function DocRowBody({
   fold?: { open: boolean; count: number; toggle: () => void } | null;
 }) {
   const { Icon, color } = docIcon(doc.format);
-  const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
+  const fullSummary = doc.source.kind === "derived" ? doc.source.summary : undefined;
   const kind = child ? derivedKind(doc) : undefined;
+  const summary = fullSummary && stripKindPrefix(fullSummary, kind);
+  const name = child && parentName ? shortDerivedName(doc.name, parentName) : doc.name;
+  const made = child ? derivedTime(doc.createdAt) : "";
   const missing = Boolean(doc.link?.missing);
   const fail = (e: Error) => window.alert(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
   return (
@@ -345,7 +353,7 @@ function DocRowBody({
         e.dataTransfer.effectAllowed = "copy";
       }}
       className={cn("group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/5", active && "bg-foreground/[0.07]")}
-      title={summary ?? (doc.link ? (missing ? `找不到原文件：${doc.link.path}` : doc.link.path) : doc.name)}
+      title={child ? [doc.name, fullSummary, made].filter(Boolean).join("\n") : fullSummary ?? (doc.link ? (missing ? `找不到原文件：${doc.link.path}` : doc.link.path) : doc.name)}
     >
       {fold !== undefined && (
         <span className="-mr-1 -ml-1 flex size-5 shrink-0 items-center justify-center">
@@ -370,7 +378,7 @@ function DocRowBody({
       <Icon className={cn("mt-0.5 size-4 shrink-0", color, child && "size-3.5")} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={cn("truncate", child && "text-xs", missing && "text-muted-foreground line-through")}>{doc.name}</span>
+          <span className={cn("truncate", child && "text-xs", missing && "text-muted-foreground line-through")}>{name}</span>
           {missing && (
             <span className="flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1 text-[10px] leading-4 text-amber-700 dark:text-amber-400">
               <FileQuestion className="size-3" />
@@ -399,10 +407,11 @@ function DocRowBody({
             </span>
           )}
         </div>
-        {(summary || kind) && (
+        {(summary || kind || made) && (
           <div className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
             {kind && <span className="shrink-0 rounded bg-foreground/[0.06] px-1 leading-4">{kind}</span>}
             {summary && <span className="truncate">{summary}</span>}
+            {made && <span className="ml-auto shrink-0 pl-1 tabular-nums text-muted-foreground/70">{made}</span>}
           </div>
         )}
       </div>
