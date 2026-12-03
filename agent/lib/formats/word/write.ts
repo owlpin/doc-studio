@@ -72,6 +72,22 @@ export async function writeDocx(opts: { base: string | Buffer; initial: WordDoc;
 }
 
 /** Schema order of `<w:tcPr>` children. */
+/**
+ * The formatting a draft gave to all of a paragraph's text: every text run now has the same value, and
+ * at least one was changed to it. Underline, strike-through and highlight stay off the mark (they would
+ * show on a list number).
+ */
+function wholeParaMarks(p: Para): Marks | undefined {
+  const runs = p.runs.filter((r): r is TextRun => !isInline(r) && !isMarker(r) && r.t !== "");
+  if (!runs.length) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const k of ["bold", "italic", "color", "size", "font"] as const) {
+    const changed = runs.find((r) => r.set?.[k] !== undefined);
+    if (changed && runs.every((r) => same(r.m[k] || undefined, changed.m[k] || undefined))) out[k] = changed.set![k];
+  }
+  return Object.keys(out).length ? (out as Marks) : undefined;
+}
+
 const TCPR_ORDER = [
   "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText",
   "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange",
@@ -290,6 +306,14 @@ class Writer {
       if (p.mark.set) rPr = this.patchRPr(rPr, p.mark.set);
       setOrdered(pPr, "rPr", elements(rPr).length ? rPr : null, PPR_ORDER);
     }
+    // Formatting given to all of a paragraph's text goes to its mark too, as when Word formats a whole
+    // paragraph: the mark is what colors and sizes the paragraph's bullet or number.
+    const whole = p.mark ? undefined : wholeParaMarks(p);
+    if (whole) {
+      pPr ??= wEl(this.dom, "pPr");
+      const rPr = this.patchRPr(wChild(pPr, "rPr") ?? wEl(this.dom, "rPr"), whole);
+      setOrdered(pPr, "rPr", elements(rPr).length ? rPr : null, PPR_ORDER);
+    }
     if (pPr && elements(pPr).length) el.appendChild(pPr);
     let link: string | undefined;
     let target: Element = el;
@@ -389,6 +413,8 @@ class Writer {
     flag("i", set.italic);
     if (set.italic !== undefined) flag("iCs", set.italic);
     flag("strike", set.strike);
+    // A double strike-through is not ours to set, and would stay on text whose strike-through was taken off.
+    if (set.strike !== undefined) setOrdered(rPr, "dstrike", null, RPR_ORDER);
     if (set.underline !== undefined) setOrdered(rPr, "u", wEl(d, "u", { val: set.underline ? "single" : "none" }), RPR_ORDER);
     if (set.color !== undefined) {
       setOrdered(rPr, "color", set.color ? wEl(d, "color", { val: set.color.replace(/^#/, "").toUpperCase() }) : null, RPR_ORDER);

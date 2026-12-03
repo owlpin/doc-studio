@@ -187,4 +187,30 @@ describe("word fixes", () => {
     const kept = await documentXml(await writeDocx({ base: file, initial: doc, final: sized }));
     expect(kept).toMatch(/<w:szCs w:val="28"\/><w14:textFill/);
   });
+
+  it("formatting all of a paragraph's text formats its mark (the bullet's color); part of it does not", async () => {
+    const red = `<w:rPr><w:color w:val="C0504D" w:themeColor="accent2"/></w:rPr>`;
+    const body = `<w:p><w:pPr><w:jc w:val="center"/>${red}</w:pPr><w:r><w:rPr><w:b/><w:color w:val="C0504D"/></w:rPr><w:t>批次</w:t></w:r><w:r>${red}<w:t>：10-20</w:t></w:r></w:p>`;
+    const file = await docx(body);
+    const doc = await parse(file);
+    const all = structuredClone(doc.blocks);
+    applyWordOps(all, [{ kind: "format", ids: ["b0"], marks: { color: "00B050" } }]);
+    const xml = await documentXml(await writeDocx({ base: file, initial: doc, final: all }));
+    expect(xml).toContain(`<w:pPr><w:jc w:val="center"/><w:rPr><w:color w:val="00B050"/></w:rPr></w:pPr>`);
+    expect(xml).not.toContain("C0504D");
+
+    const part = structuredClone(doc.blocks);
+    applyWordOps(part, [{ kind: "format", ids: ["b0"], find: "批次", marks: { color: "00B050" } }]);
+    const partXml = await documentXml(await writeDocx({ base: file, initial: doc, final: part }));
+    expect(partXml).toContain(`<w:pPr><w:jc w:val="center"/>${red}</w:pPr>`);
+  });
+
+  it("taking a strike-through off also takes off a double one", async () => {
+    const file = await docx(`<w:p><w:r><w:rPr><w:strike/><w:dstrike/></w:rPr><w:t>作废</w:t></w:r></w:p>`);
+    const doc = await parse(file);
+    const state = structuredClone(doc.blocks);
+    applyWordOps(state, [{ kind: "format", ids: ["b0"], marks: { strike: false } }]);
+    const xml = await documentXml(await writeDocx({ base: file, initial: doc, final: state }));
+    expect(xml).toContain(`<w:rPr><w:strike w:val="0"/></w:rPr>`);
+  });
 });
