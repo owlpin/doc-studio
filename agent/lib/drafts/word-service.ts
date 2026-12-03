@@ -8,7 +8,7 @@ import { writeDocx } from "../formats/word/write";
 import { canRedo, canUndo, discardDraft, redoDraft, startOver, undoDraft } from "./history";
 import type { DraftEntry, DraftFile } from "./ops";
 import type { DraftMode } from "./service";
-import { saveInPlace } from "./save-in-place";
+import { outsideChangeNote, saveInPlace } from "./save-in-place";
 import { DraftStore } from "./store";
 import { applyWordOps, diffBlocks, moveAffected, type WordDiff } from "./word-engine";
 import { withoutBlock, type WordOp } from "./word-ops";
@@ -302,7 +302,7 @@ export class WordDraftService {
       const m = await this.load(docId);
       if (!m.draft?.entries.length || m.pending.length) return [];
       const out = await this.save(docId);
-      if (out) return out.warnings;
+      if (out) return [...out.warnings, ...(await outsideChangeNote(this.docs, docId))];
     }
     return [];
   }

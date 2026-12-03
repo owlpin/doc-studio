@@ -214,6 +214,16 @@ export type DocStudioBridge = {
   revealOriginal(docId: string): Promise<void>;
   /** Pick the new location of a bound document whose original went missing; null when cancelled. */
   relocate(docId: string): Promise<DocMeta | null>;
+  /**
+   * 保存: write a bound document's working copy to its original. Fails with a message starting with
+   * `[LINK_CONFLICT]` when the original changed since; `force` saves over it anyway (its content is
+   * kept in the history first).
+   */
+  saveToOriginal(docId: string, force?: boolean): Promise<DocMeta>;
+  /** 更新副本: the working copy takes the original's current content (unsaved changes stay in the history). */
+  pullOriginal(docId: string): Promise<DocMeta>;
+  /** An edit made to an original outside was pulled into its (unchanged) working copy on its own. */
+  onOriginalPulled(cb: (docId: string) => void): () => void;
   /** The app the document opens in: its name (macOS) and icon as a data URL; null if unknown. */
   clientApp(docId: string): Promise<{ name: string | null; icon: string | null } | null>;
   onExternalImported(cb: (info: ExternalImport) => void): () => void;
@@ -273,6 +283,7 @@ export type DocStudioBridge = {
 };
 
 export type MenuCommand =
+  | "save"
   | "saveAs"
   | "import"
   | "newDoc"

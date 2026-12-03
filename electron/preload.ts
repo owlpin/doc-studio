@@ -21,6 +21,13 @@ const bridge: DocStudioBridge = {
   openExternal: (docId) => ipcRenderer.invoke("docs:openExternal", docId),
   revealOriginal: (docId) => ipcRenderer.invoke("docs:revealOriginal", docId),
   relocate: (docId) => ipcRenderer.invoke("docs:relocate", docId),
+  saveToOriginal: (docId, force) => ipcRenderer.invoke("docs:saveToOriginal", docId, force === true),
+  pullOriginal: (docId) => ipcRenderer.invoke("docs:pullOriginal", docId),
+  onOriginalPulled: (cb) => {
+    const listener = (_e: unknown, docId: string) => cb(docId);
+    ipcRenderer.on("docs:originalPulled", listener);
+    return () => ipcRenderer.removeListener("docs:originalPulled", listener);
+  },
   clientApp: (docId) => ipcRenderer.invoke("docs:clientApp", docId),
   onExternalImported: (cb) => {
     const listener = (_e: unknown, info: ExternalImport) => cb(info);

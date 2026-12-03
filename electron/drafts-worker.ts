@@ -3,7 +3,7 @@
 // drafts-client.ts as { id, method, args } and are answered with { id, ok, value | message }.
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { DocumentStore, type DocChange, type DocMeta } from "../agent/lib/document-store";
+import { DocumentStore, fileSignature, type DocChange, type DocMeta } from "../agent/lib/document-store";
 import type { DraftStore } from "../agent/lib/drafts/store";
 import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
@@ -26,13 +26,22 @@ async function serviceFor(docId: string) {
 /**
  * Replace the document's file with `sourcePath` (the old file kept as a backup) only if it has no draft —
  * checked and done under the draft's lock, so a draft the agent adds meanwhile is never made against a
- * file that changed under it. null when there is a draft.
+ * file that changed under it. null when there is a draft. With `ifSig`, also null when the document's
+ * file no longer has that signature (e.g. an AI edit was saved since the caller looked).
  */
-async function overwriteIfNoDraft<Op>(ds: DraftStore<Op>, docId: string, sourcePath: string, change: Omit<DocChange, "at">, ext?: string): Promise<DocMeta | null> {
+async function overwriteIfNoDraft<Op>(
+  ds: DraftStore<Op>,
+  docId: string,
+  sourcePath: string,
+  change: Omit<DocChange, "at">,
+  ext?: string,
+  ifSig?: string,
+): Promise<DocMeta | null> {
   const draft = await ds.read(docId);
   if (draft?.entries.length) return null;
   let meta: DocMeta | null = null;
   await ds.removeIfUnchanged(docId, draft?.version, async () => {
+    if (ifSig !== undefined && (await fileSignature(store.filePath(await store.get(docId)))) !== ifSig) return;
     meta = await store.overwrite(docId, sourcePath, change, { ext });
   });
   return meta;
@@ -83,9 +92,11 @@ const api = {
     return d?.entries.length ? d.version : null;
   },
   /** Overwrite the document with an external edit unless it has a draft (see overwriteIfNoDraft); null if it has one. */
-  overwriteIfNoDraft: async (docId: string, sourcePath: string, change: Omit<DocChange, "at">, ext?: string) => {
+  overwriteIfNoDraft: async (docId: string, sourcePath: string, change: Omit<DocChange, "at">, ext?: string, ifSig?: string) => {
     const s = await serviceFor(docId);
-    return s === word ? overwriteIfNoDraft(word.drafts, docId, sourcePath, change, ext) : overwriteIfNoDraft(drafts.drafts, docId, sourcePath, change, ext);
+    return s === word
+      ? overwriteIfNoDraft(word.drafts, docId, sourcePath, change, ext, ifSig)
+      : overwriteIfNoDraft(drafts.drafts, docId, sourcePath, change, ext, ifSig);
   },
   /** Throws if the file at `filePath` isn't a readable document of its type (e.g. still being written). */
   validate: async (filePath: string) => {

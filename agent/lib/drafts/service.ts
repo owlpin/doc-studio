@@ -16,7 +16,7 @@ import {
 import { canRedo, canUndo, discardDraft, redoDraft, startOver, undoDraft } from "./history";
 import type { CellStyle, DraftEntry, DraftFile, DraftOp } from "./ops";
 import { DraftStore } from "./store";
-import { saveInPlace } from "./save-in-place";
+import { outsideChangeNote, saveInPlace } from "./save-in-place";
 import { suggestQuestions } from "../suggest";
 
 export type Materialized = {
@@ -421,7 +421,7 @@ export class DraftService {
       const m = await this.load(docId);
       if (!m.draft?.entries.length || m.pending.length) return [];
       const out = await this.save(docId);
-      if (out) return out.warnings;
+      if (out) return [...out.warnings, ...(await outsideChangeNote(this.docs, docId))];
     }
     return [];
   }

@@ -1,7 +1,8 @@
 // Imported documents bound to their original file (see DocLink in document-store.ts): follow
-// renames, pull in edits made outside (Word, Excel, WPS…), and write saves back. The workspace file
-// stays the snapshot every reader uses; this keeps it and the original in step. No Electron imports,
-// so the logic can be tested in Node.
+// renames, pull in edits made outside (Word, Excel, WPS…), and write the working copy back when the
+// user saves. The workspace file is the copy every reader uses (the AI's edits go there); the original
+// is only written by save(), and only while it still holds what the copy was last synced with.
+// No Electron imports, so the logic can be tested in Node.
 import { watch, type BigIntStats, type FSWatcher } from "node:fs";
 import { readdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -11,20 +12,27 @@ export type LinkedFilesDeps = {
   store: DocumentStore;
   /** Draft version, or null without unsaved changes. */
   draftVersion: (docId: string) => Promise<number | null>;
-  /** Replace the snapshot with `sourcePath` (old one backed up) only while there is no draft; null when there is. */
-  overwriteIfNoDraft: (docId: string, sourcePath: string, change: Omit<DocChange, "at">) => Promise<DocMeta | null>;
+  /**
+   * Replace the copy with `sourcePath` (old one backed up) only while there is no draft and, with
+   * `ifSig`, while the copy still has that signature; null otherwise.
+   */
+  overwriteIfNoDraft: (docId: string, sourcePath: string, change: Omit<DocChange, "at">, ifSig?: string) => Promise<DocMeta | null>;
   /** Throws when the file can't be read as its type (e.g. still being written). */
   validate: (filePath: string) => Promise<void>;
-  /** The snapshot was replaced by the original's new content. */
+  /** The copy was replaced by the original's new content. */
   onSynced: (docId: string) => void;
+  /** An outside edit was pulled in on its own (the copy had nothing unsaved): worth telling the user. */
+  onAutoUpdated?: (docId: string) => void;
   onError?: (message: string) => void;
   timing?: { debounceMs: number; settleMs: number; retries: number };
 };
 
 /** Saving would overwrite edits made to the original outside the app. */
 export class LinkConflictError extends Error {
+  static readonly code = "LINK_CONFLICT";
   constructor(name: string) {
-    super(`「${name}」刚在别处被修改过，正在同步，请稍后再试`);
+    // The code travels in the message: IPC keeps only the message of an error.
+    super(`[${LinkConflictError.code}] 「${name}」在你上次保存后被别处修改过`);
   }
 }
 
@@ -65,43 +73,63 @@ export class LinkedFiles {
   }
 
   /**
-   * Fail with LinkConflictError when the original changed since the snapshot was last synced (only
-   * possible while the document had unsaved changes), and when it can't be found. Call before saving.
+   * Write the working copy to the original, in place (the file keeps its id, tags and permissions).
+   * Refused with LinkConflictError when the original changed since the copy was last synced with it;
+   * with `force` it is saved over anyway, after its content is kept in the document's history.
    */
-  assertInSync(docId: string): Promise<void> {
-    return this.serial(docId, async () => {
-      const meta = await this.deps.store.get(docId);
-      if (!meta.link) return;
-      const link = await this.locate(meta);
-      if (!link) throw new Error(missingMessage(meta.name));
-      if ((await fileSignature(link.path)) !== link.sig) throw new LinkConflictError(meta.name);
-    });
+  save(docId: string, opts: { force?: boolean } = {}): Promise<DocMeta> {
+    return this.serial(docId, () => this.saveNow(docId, opts.force === true));
   }
 
-  /** Write the snapshot back to the original (after a save). In place, so the file keeps its id, tags and permissions. */
-  pushOut(docId: string): Promise<DocMeta> {
-    return this.serial(docId, () => this.pushNow(docId));
-  }
-
-  private async pushNow(docId: string): Promise<DocMeta> {
+  private async saveNow(docId: string, force: boolean): Promise<DocMeta> {
     const { store } = this.deps;
     const meta = await store.get(docId);
     if (!meta.link) return meta;
     const link = await this.locate(meta);
     if (!link) {
-      await store.writeLink(docId, { ...meta.link, missing: true, unpushed: true });
-      throw new Error(`已保存在 Doc Studio 中，但${missingMessage(meta.name)}`);
+      await store.writeLink(docId, { ...meta.link, missing: true });
+      throw new Error(missingMessage(meta.name));
     }
+    if ((await fileSignature(link.path)) !== link.sig) {
+      if (!force) throw new LinkConflictError(meta.name);
+      await store.keepCopy(docId, link.path, "保存前电脑上的原文件（已被覆盖）");
+    }
+    const copy = store.filePath(meta);
     try {
-      await writeFile(link.path, await readFile(store.filePath(meta)));
+      await writeFile(link.path, await readFile(copy));
     } catch (e) {
-      // E.g. open in Excel on Windows (locked): retried at the next check once it's free.
-      await store.writeLink(docId, { ...link, unpushed: true });
-      throw new Error(`已保存在 Doc Studio 中，但没能写入原文件「${meta.name}」（${(e as Error).message}）。关闭正在使用它的程序后会自动写入`);
+      // E.g. open in Excel on Windows (locked).
+      throw new Error(`没能写入原文件「${meta.name}」（${(e as Error).message}）。如果它正在 Excel / Word / WPS 中打开，请先关闭再保存`);
     }
     const st = await stat(link.path, { bigint: true });
-    await store.writeLink(docId, { ...stampOf(link.path, st), sig: await fileSignature(store.filePath(meta)) });
+    await store.writeLink(docId, { ...stampOf(link.path, st), sig: await fileSignature(copy) });
     return store.get(docId);
+  }
+
+  /**
+   * 更新副本: replace the working copy with the original's current content (the copy's unsaved
+   * changes stay in its history). Refused while the AI has changes waiting to be accepted.
+   */
+  pullOriginal(docId: string): Promise<DocMeta> {
+    return this.serial(docId, async () => {
+      const { store } = this.deps;
+      const meta = await store.get(docId);
+      if (!meta.link) return meta;
+      const link = await this.locate(meta);
+      if (!link) {
+        await store.writeLink(docId, { ...meta.link, missing: true });
+        throw new Error(missingMessage(meta.name));
+      }
+      await this.deps.validate(link.path).catch((e) => {
+        throw new Error(`「${meta.name}」读取失败（${(e as Error).message}），请稍后再试`);
+      });
+      const st = await stat(link.path, { bigint: true });
+      const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "更新为电脑上的原文件" });
+      if (!synced) throw new Error("有待确认的 AI 修改：请先在预览中接受或拒绝，再更新副本");
+      await store.writeLink(docId, { ...stampOf(link.path, st), sig: await fileSignature(store.filePath(synced)) });
+      this.deps.onSynced(docId);
+      return store.get(docId);
+    });
   }
 
   /** Bind a document whose original went missing to `file` (same type); its content is pulled in. */
@@ -201,30 +229,30 @@ export class LinkedFiles {
     }
     const st = await statFile(link.path);
     if (!st) return;
-    // A change saved here (autosave, undo, a save that couldn't be written yet): write it to the original
-    // while the original is as it was. When the original changed too, it is pulled in below: the
-    // change made here stays in the history.
-    const ahead = link.unpushed || (await fileSignature(store.filePath(meta))) !== link.sig;
-    if (ahead && (await fileSignature(link.path)) === link.sig) {
-      // A retry is quiet: the user was told when the write first failed.
-      await this.pushNow(docId).catch((e) => {
-        if (!link.unpushed) throw e;
-      });
-      return;
-    }
+    // The copy is ahead of the original when it changed here since they were last synced (AI edits,
+    // undo…): it is written there only when the user saves.
+    const ahead = (await fileSignature(store.filePath(meta))) !== link.sig;
     const changed = Number(st.size) !== link.size || Number(st.mtimeMs) !== link.mtimeMs;
-    if (!changed && !link.stale) return;
-    if (changed) {
+    if (!changed) {
+      if (ahead !== !!link.unsaved) await store.writeLink(docId, { ...link, unsaved: ahead });
+      if (!link.outsideChanged || ahead) return;
+      // Marked as changed outside while the copy had unsaved changes, which are gone now (undone): pull it in below.
+    } else {
       // Still being written: wait until size and mtime hold still.
       await sleep(this.timing.settleMs);
       const again = await statFile(link.path);
       if (!again || again.size !== st.size || again.mtimeMs !== st.mtimeMs) return this.checkNow(docId, attempt);
     }
     const sig = await fileSignature(link.path);
-    const seen = { ...link, size: Number(st.size), mtimeMs: Number(st.mtimeMs) };
+    const seen = { ...link, size: Number(st.size), mtimeMs: Number(st.mtimeMs), unsaved: ahead };
     if (sig === link.sig) {
       // Touched, not changed (or changed back).
-      await store.writeLink(docId, { ...seen, stale: false });
+      await store.writeLink(docId, { ...seen, outsideChanged: false });
+      return;
+    }
+    if (ahead) {
+      // Both changed: keep both; the user picks (update the copy, or save over the original).
+      await store.writeLink(docId, { ...seen, outsideChanged: true });
       return;
     }
     try {
@@ -238,15 +266,16 @@ export class LinkedFiles {
       await store.writeLink(docId, seen);
       throw new Error(`「${meta.name}」读取失败（${(e as Error).message}），没有同步到 Doc Studio`);
     }
-    const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "电脑上的原文件被修改" });
+    // Only while the copy is still as synced: an AI edit saved meanwhile must not be replaced.
+    const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "电脑上的原文件被修改" }, link.sig);
     if (!synced) {
-      // Unsaved changes were made against the old content: keep both; saving asks first.
-      await store.writeLink(docId, { ...seen, stale: true });
+      // AI changes made against the old content (waiting to be accepted, or saved just now): keep both.
+      await store.writeLink(docId, { ...seen, outsideChanged: true });
       return;
     }
-    // An unwritten save was overwritten by the outside edit: it stays in the backups.
-    await store.writeLink(docId, { ...seen, sig: await fileSignature(store.filePath(synced)), stale: false, unpushed: false });
+    await store.writeLink(docId, { ...seen, sig: await fileSignature(store.filePath(synced)), outsideChanged: false, unsaved: false });
     this.deps.onSynced(docId);
+    this.deps.onAutoUpdated?.(docId);
   }
 
   /** Watch exactly the folders that hold bound originals. */

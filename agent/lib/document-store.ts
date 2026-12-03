@@ -16,9 +16,9 @@ export type DocSource =
 
 /**
  * An imported document bound to the file it came from (`docs/<id>/link.json`, written by the desktop
- * app only). The workspace file stays a snapshot of it: readers never touch the original. Saving writes
- * the snapshot back to `path`; the desktop app follows renames (same folder, same file id) and pulls
- * in edits made outside.
+ * app only). The workspace file is a working copy of it: readers never touch the original. The copy is
+ * written back to `path` only when the user saves; the desktop app follows renames (same folder, same
+ * file id) and pulls in edits made outside while the copy has nothing unsaved.
  */
 export type DocLink = {
   path: string;
@@ -30,12 +30,12 @@ export type DocLink = {
   mtimeMs: number;
   /** size:sha1 of the content the snapshot was last synced with (from or to the original). */
   sig: string;
-  /** The original changed but the document had unsaved changes: not pulled in yet. */
-  stale?: boolean;
+  /** The original changed since `sig` but the copy had unsaved changes: not pulled in yet. */
+  outsideChanged?: boolean;
   /** The original can't be found (moved elsewhere or deleted). */
   missing?: boolean;
-  /** The last save couldn't be written to the original (e.g. locked): written once possible. */
-  unpushed?: boolean;
+  /** The copy has changes not saved to the original yet (its content differs from `sig`). */
+  unsaved?: boolean;
 };
 
 /**
@@ -146,7 +146,12 @@ export class DocumentStore {
 
   async readLink(id: string): Promise<DocLink | null> {
     try {
-      return JSON.parse(await readFile(path.join(this.dirOf(id), "link.json"), "utf8")) as DocLink;
+      const link = JSON.parse(await readFile(path.join(this.dirOf(id), "link.json"), "utf8")) as DocLink & { stale?: boolean; unpushed?: boolean };
+      // Written by older versions: `stale` is now outsideChanged, `unpushed` (a save not written yet) unsaved.
+      const { stale, unpushed, ...rest } = link;
+      if (stale) rest.outsideChanged = true;
+      if (unpushed) rest.unsaved = true;
+      return rest;
     } catch (error) {
       if (error instanceof DocNotFoundError) throw error;
       return null;
@@ -155,9 +160,9 @@ export class DocumentStore {
 
   async writeLink(id: string, link: DocLink): Promise<void> {
     const clean: DocLink = { ...link };
-    if (!clean.stale) delete clean.stale;
+    if (!clean.outsideChanged) delete clean.outsideChanged;
     if (!clean.missing) delete clean.missing;
-    if (!clean.unpushed) delete clean.unpushed;
+    if (!clean.unsaved) delete clean.unsaved;
     await writeJsonAtomic(path.join(this.dirOf(id), "link.json"), clean);
   }
 
@@ -285,30 +290,9 @@ export class DocumentStore {
     change: Omit<DocChange, "at"> = { kind: "edit", summary: "" },
     opts: { ext?: string; stack?: (h: DocHistory, backupId: string) => DocHistory } = {},
   ): Promise<DocMeta> {
-    // The backup is a plain workspace document: no link, named after the current name.
     const meta = { ...(await this.rawMeta(id)), name: (await this.get(id)).name };
-    const backupId = newId();
-    const backupDir = this.dirOf(backupId);
-    await mkdir(backupDir, { recursive: true });
     const at = new Date().toISOString();
-    try {
-      await copyFile(this.filePath(meta), path.join(backupDir, `file.${meta.ext}`));
-      const backup: DocMeta = {
-        ...meta,
-        id: backupId,
-        name: derivedName(meta.name, "保存前", meta.ext),
-        createdAt: at,
-        backupOf: id,
-        change: { ...change, at },
-        // An import's backup keeps its lineage through rootId; it has no parents of its own.
-        source: meta.source.kind === "derived" ? meta.source : { kind: "derived", parentIds: [], tool: "backup", summary: "保存前的备份" },
-      };
-      delete backup.savedAt;
-      await writeJsonAtomic(path.join(backupDir, "meta.json"), backup);
-    } catch (error) {
-      await rm(backupDir, { recursive: true, force: true });
-      throw error;
-    }
+    const backupId = await this.writeBackup(id, meta, this.filePath(meta), { ...change, at });
     const ext = opts.ext && opts.ext !== meta.ext ? opts.ext : undefined;
     const next = ext ? await this.replaceWithType(id, sourcePath, ext, at) : await this.replaceFile(id, sourcePath, { savedAt: at });
     const history = await this.history(id);
@@ -319,6 +303,44 @@ export class DocumentStore {
     for (const old of dropped) await this.remove(old);
     await this.writeHistory(id, { undo: stacked.undo.filter((b) => !dropped.has(b)), redo: stacked.redo.filter((b) => !dropped.has(b)) });
     return next;
+  }
+
+  /**
+   * Keep `sourcePath` (content of the same type, e.g. the original about to be saved over) in the
+   * document's history as a mark: shown and restorable like any entry, kept however many changes
+   * follow, and not on the undo stack. The document itself is untouched.
+   */
+  async keepCopy(id: string, sourcePath: string, summary: string): Promise<DocMeta> {
+    const meta = { ...(await this.rawMeta(id)), name: (await this.get(id)).name };
+    const backupId = await this.writeBackup(id, meta, sourcePath, { kind: "mark", summary, at: new Date().toISOString() });
+    return this.get(backupId);
+  }
+
+  /** A backup of `id` holding `sourcePath`: a plain workspace document (no link), named after the current name. */
+  private async writeBackup(id: string, meta: DocMeta, sourcePath: string, change: DocChange): Promise<string> {
+    const backupId = newId();
+    const backupDir = this.dirOf(backupId);
+    await mkdir(backupDir, { recursive: true });
+    try {
+      await copyFile(sourcePath, path.join(backupDir, `file.${meta.ext}`));
+      const backup: DocMeta = {
+        ...meta,
+        id: backupId,
+        name: derivedName(meta.name, "保存前", meta.ext),
+        size: (await stat(sourcePath)).size,
+        createdAt: change.at,
+        backupOf: id,
+        change,
+        // An import's backup keeps its lineage through rootId; it has no parents of its own.
+        source: meta.source.kind === "derived" ? meta.source : { kind: "derived", parentIds: [], tool: "backup", summary: "保存前的备份" },
+      };
+      delete backup.savedAt;
+      await writeJsonAtomic(path.join(backupDir, "meta.json"), backup);
+    } catch (error) {
+      await rm(backupDir, { recursive: true, force: true });
+      throw error;
+    }
+    return backupId;
   }
 
   /** 独立为文件: a derived file leaves the file it hangs under and becomes a file of its own (its own conversation). */

@@ -8,7 +8,7 @@ import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
-import { LinkConflictError, LinkedFiles } from "./linked-files";
+import { LinkedFiles } from "./linked-files";
 import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
 import { handle, printDocOf } from "./security";
@@ -63,14 +63,15 @@ export function registerIpc(opts: {
     onError: (message) => broadcast("docs:externalError", message),
   });
   void external.restore().catch((e) => console.error("[doc-studio] restoring client sessions:", e));
-  // Imported documents bound to their original file: renames followed, outside edits pulled in, saves written back.
+  // Imported documents bound to their original file: renames followed, outside edits pulled in, written back on 保存.
   const linked = new LinkedFiles({
     store,
     draftVersion: (docId) => drafts.call("draftVersion", docId),
-    overwriteIfNoDraft: (docId, file, change) => drafts.call("overwriteIfNoDraft", docId, file, change),
+    overwriteIfNoDraft: (docId, file, change, ifSig) => drafts.call("overwriteIfNoDraft", docId, file, change, undefined, ifSig),
     validate: (file) => drafts.call("validate", file),
     // The preview of that document reloads.
     onSynced: (docId) => broadcast("drafts:changed", docId),
+    onAutoUpdated: (docId) => broadcast("docs:originalPulled", docId),
     onError: (message) => broadcast("docs:externalError", message),
   });
   void linked.start().catch((e) => console.error("[doc-studio] checking linked files:", e));
@@ -90,6 +91,8 @@ export function registerIpc(opts: {
     if (!meta.link) return external.open(meta.id);
     // A bound document opens as itself: saves there come back through LinkedFiles.
     if ((await drafts.call("draftVersion", meta.id)) !== null) throw new Error("有待确认的 AI 修改：请先在预览中接受或拒绝，再用客户端打开原文件");
+    // The original doesn't have them: edited there, they'd be missing (and saving here would then conflict).
+    if (meta.link.unsaved) throw new Error(`「${meta.name}」还有没保存到原文件的修改：请先点「保存」，再用客户端打开`);
     if (meta.link.missing) throw new Error(`找不到「${meta.name}」的原文件，请先重新定位`);
     const error = await shell.openPath(meta.link.path);
     if (error) throw new Error(`没能打开「${meta.name}」：${error}。请确认本机装有可以打开 .${meta.ext} 文件的应用。`);
@@ -219,24 +222,19 @@ export function registerIpc(opts: {
   handle("drafts:reject", (_e, docId: string, entryId?: string, blockId?: string) =>
     drafts.call("reject", docId, entryId ?? undefined, blockId ? String(blockId) : undefined),
   );
-  // Each of these replaces the document's file: a bound original gets the new content too.
-  const thenPush = async <T>(docId: string, run: () => Promise<T>): Promise<T> => {
-    try {
-      await linked.assertInSync(docId);
-    } catch (e) {
-      // The original was just changed elsewhere: pull that in first (it becomes a history entry).
-      if (e instanceof LinkConflictError) void linked.check(docId).catch(() => {});
-      throw e;
-    }
-    const r = await run();
-    await linked.pushOut(docId);
-    return r;
-  };
-  handle("drafts:undo", (_e, docId: string) => thenPush(String(docId), () => drafts.call("undo", String(docId))));
-  handle("drafts:redo", (_e, docId: string) => thenPush(String(docId), () => drafts.call("redo", String(docId))));
-  handle("drafts:restoreBackup", (_e, docId: string, backupId: string) =>
-    thenPush(String(docId), () => drafts.call("restoreBackup", String(docId), String(backupId))),
-  );
+  // These change the working copy only: a bound original is written when the user saves.
+  handle("drafts:undo", (_e, docId: string) => drafts.call("undo", String(docId)));
+  handle("drafts:redo", (_e, docId: string) => drafts.call("redo", String(docId)));
+  handle("drafts:restoreBackup", (_e, docId: string, backupId: string) => drafts.call("restoreBackup", String(docId), String(backupId)));
+  // 保存: write the working copy to the original. Refused (LINK_CONFLICT) when the original changed
+  // since; `force` saves over it anyway, keeping its content in the history first.
+  handle("docs:saveToOriginal", async (_e, docId: string, force?: boolean) => {
+    const id = String(docId);
+    if ((await drafts.call("draftVersion", id)) !== null) throw new Error("有待确认的 AI 修改：请先在预览中接受或拒绝，再保存");
+    return linked.save(id, { force: force === true });
+  });
+  // 更新副本: the working copy takes the original's current content.
+  handle("docs:pullOriginal", (_e, docId: string) => linked.pullOriginal(String(docId)));
   // 独立为文件: a derived file becomes a file of its own, with its own conversation.
   handle("docs:detach", (_e, docId: string) => store.detach(String(docId)));
   handle("drafts:summary", () => drafts.call("summary"));
@@ -332,7 +330,7 @@ export function registerIpc(opts: {
     return { balance, credits };
   });
   return {
-    /** A document's file was replaced (e.g. the agent's autosave): a bound original gets the new content. */
+    /** A document's file was replaced (e.g. the agent's autosave): a bound document's unsaved state is updated. */
     onDocSaved: (docId: string) => void linked.check(docId).catch((e) => broadcast("docs:externalError", (e as Error).message)),
   };
 }

@@ -6,7 +6,7 @@ import { tmpDir } from "./helpers";
 const dir = await tmpDir();
 process.env.DOC_STUDIO_WORKSPACE = path.join(dir, "ws");
 
-const { DocumentStore } = await import("../agent/lib/document-store");
+const { DocumentStore, fileSignature } = await import("../agent/lib/document-store");
 const { LinkedFiles, LinkConflictError } = await import("../electron/linked-files");
 
 const store = new DocumentStore();
@@ -14,13 +14,18 @@ const store = new DocumentStore();
 /** Documents with unsaved changes (stands in for the draft store). */
 const drafted = new Set<string>();
 
-function linkedFiles(synced: string[] = []) {
+function linkedFiles(synced: string[] = [], autoUpdated: string[] = []) {
   return new LinkedFiles({
     store,
     draftVersion: async (id) => (drafted.has(id) ? 1 : null),
-    overwriteIfNoDraft: async (id, file) => (drafted.has(id) ? null : store.overwrite(id, file)),
+    overwriteIfNoDraft: async (id, file, change, ifSig) => {
+      if (drafted.has(id)) return null;
+      if (ifSig !== undefined && (await fileSignature(store.filePath(await store.get(id)))) !== ifSig) return null;
+      return store.overwrite(id, file, change);
+    },
     validate: async () => {},
     onSynced: (id) => synced.push(id),
+    onAutoUpdated: (id) => autoUpdated.push(id),
     timing: { debounceMs: 30, settleMs: 15, retries: 1 },
   });
 }
@@ -68,7 +73,7 @@ describe("documents bound to their original file", () => {
     const next = path.join(folder, "next.csv");
     await writeFile(next, "x\n2\n");
     await store.overwrite(made.id, next);
-    await lf.pushOut(made.id);
+    await lf.save(made.id);
     expect(await readFile(saved, "utf8")).toBe("x\n2\n");
     lf.close();
   });
@@ -116,66 +121,139 @@ describe("documents bound to their original file", () => {
     lf.close();
   });
 
-  it("a change saved in the app (autosave, undo…) goes out to the original at the next check", async () => {
+  it("a change made in the app (AI edit, undo…) stays in the copy until saved", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
+    const lf = linkedFiles();
+    // As the agent's autosave does: the copy is replaced.
+    await store.overwrite(doc.id, await original("a,b\n5,5\n"), { kind: "edit", summary: "改" });
+    await lf.check(doc.id);
+    expect(await readFile(file, "utf8")).toBe("a,b\n1,2\n");
+    expect((await store.get(doc.id)).link?.unsaved).toBe(true);
+    // Undone back to what the original holds: nothing to save any more.
+    await store.overwrite(doc.id, await original("a,b\n1,2\n"), { kind: "undo", summary: "撤销" });
+    await lf.check(doc.id);
+    expect((await store.get(doc.id)).link?.unsaved).toBeUndefined();
+    lf.close();
+  });
+
+  it("saves in place (same file id) while the original is as last synced", async () => {
     const file = await original();
     const doc = await store.importFile(file, { link: true });
     const lf = linkedFiles();
     const ino = (await stat(file)).ino;
-    // As the agent's autosave does: the snapshot is replaced, nothing pushes it.
-    await store.overwrite(doc.id, await original("a,b\n5,5\n"), { kind: "edit", summary: "改" });
+    await store.overwrite(doc.id, await original("a,b\n2,2\n"));
     await lf.check(doc.id);
-    expect(await readFile(file, "utf8")).toBe("a,b\n5,5\n");
+    const saved = await lf.save(doc.id);
+    expect(await readFile(file, "utf8")).toBe("a,b\n2,2\n");
     expect((await stat(file)).ino).toBe(ino);
-    // In sync again: another check changes nothing.
+    expect(saved.link?.unsaved).toBeUndefined();
+    // In sync: a check pulls nothing in.
     await lf.check(doc.id);
     expect((await store.list()).filter((d) => d.backupOf === doc.id)).toHaveLength(1);
-    expect((await store.get(doc.id)).link?.unpushed).toBeUndefined();
+    lf.close();
   });
 
-  it("when the original changed too, it wins; the app's change stays in the history", async () => {
+  it("an outside edit is pulled in on its own while the copy has nothing unsaved", async () => {
     const file = await original();
     const doc = await store.importFile(file, { link: true });
     const synced: string[] = [];
-    const lf = linkedFiles(synced);
+    const auto: string[] = [];
+    const lf = linkedFiles(synced, auto);
+    await writeFile(file, "a,b\n8,8\n");
+    await lf.check(doc.id);
+    expect(await snapshot(doc.id)).toBe("a,b\n8,8\n");
+    expect(auto).toEqual([doc.id]);
+    expect((await store.get(doc.id)).link?.outsideChanged).toBeUndefined();
+    lf.close();
+  });
+
+  it("when both changed, both are kept: saving is refused until the user picks", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
+    const auto: string[] = [];
+    const lf = linkedFiles([], auto);
     await store.overwrite(doc.id, await original("a,b\n6,6\n"), { kind: "edit", summary: "应用内" });
     await writeFile(file, "a,b\n7,7\n");
     await lf.check(doc.id);
-    expect(await snapshot(doc.id)).toBe("a,b\n7,7\n");
+    expect(await snapshot(doc.id)).toBe("a,b\n6,6\n");
     expect(await readFile(file, "utf8")).toBe("a,b\n7,7\n");
-    const kept = (await store.list()).filter((d) => d.backupOf === doc.id).map((d) => d.change?.summary);
-    expect(kept).toContain("应用内");
-    expect(synced).toEqual([doc.id]);
+    const link = (await store.get(doc.id)).link!;
+    expect(link.outsideChanged).toBe(true);
+    expect(link.unsaved).toBe(true);
+    expect(auto).toEqual([]);
+    await expect(lf.save(doc.id)).rejects.toBeInstanceOf(LinkConflictError);
+    expect(await readFile(file, "utf8")).toBe("a,b\n7,7\n");
+
+    // 仍然覆盖: the original's content is kept in the history first.
+    const saved = await lf.save(doc.id, { force: true });
+    expect(await readFile(file, "utf8")).toBe("a,b\n6,6\n");
+    expect(saved.link?.outsideChanged).toBeUndefined();
+    expect(saved.link?.unsaved).toBeUndefined();
+    const mark = (await store.list()).find((d) => d.backupOf === doc.id && d.change?.kind === "mark")!;
+    expect(await readFile(store.filePath(mark), "utf8")).toBe("a,b\n7,7\n");
+    expect((await store.history(doc.id)).undo).not.toContain(mark.id);
+    lf.close();
   });
 
-  it("writes a save back in place (same file id); an outside edit under unsaved changes is a conflict", async () => {
+  it("更新副本 takes the original's content; the copy's unsaved change stays in the history", async () => {
     const file = await original();
     const doc = await store.importFile(file, { link: true });
     const lf = linkedFiles();
-    const ino = (await stat(file)).ino;
-
-    // Saved in the app: the snapshot changes, then goes out to the original.
-    await lf.assertInSync(doc.id);
-    await store.overwrite(doc.id, await original("a,b\n2,2\n"));
-    await lf.pushOut(doc.id);
-    expect(await readFile(file, "utf8")).toBe("a,b\n2,2\n");
-    expect((await stat(file)).ino).toBe(ino);
-    await lf.check(doc.id);
-    expect((await store.list()).filter((d) => d.backupOf === doc.id)).toHaveLength(1);
-
-    // Edited outside while the app has unsaved changes: not pulled in, and saving asks first.
-    drafted.add(doc.id);
+    await store.overwrite(doc.id, await original("a,b\n4,4\n"), { kind: "edit", summary: "未保存" });
     await writeFile(file, "a,b\n3,3\n");
     await lf.check(doc.id);
-    expect(await snapshot(doc.id)).toBe("a,b\n2,2\n");
-    expect((await store.get(doc.id)).link?.stale).toBe(true);
-    await expect(lf.assertInSync(doc.id)).rejects.toBeInstanceOf(LinkConflictError);
+    expect((await store.get(doc.id)).link?.outsideChanged).toBe(true);
 
-    // Changes discarded: the outside edit comes in.
+    drafted.add(doc.id);
+    await expect(lf.pullOriginal(doc.id)).rejects.toThrow(/待确认/);
     drafted.delete(doc.id);
-    await lf.check(doc.id);
+
+    const meta = await lf.pullOriginal(doc.id);
     expect(await snapshot(doc.id)).toBe("a,b\n3,3\n");
-    await lf.assertInSync(doc.id);
+    expect(meta.link?.outsideChanged).toBeUndefined();
+    expect(meta.link?.unsaved).toBeUndefined();
+    const before = (await store.list()).filter((d) => d.backupOf === doc.id);
+    expect(await Promise.all(before.map((b) => readFile(store.filePath(b), "utf8")))).toContain("a,b\n4,4\n");
+    // Now in sync: saving goes through.
+    await lf.save(doc.id);
     lf.close();
+  });
+
+  it("an AI edit saved right before an outside edit is pulled in is not replaced", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
+    await writeFile(file, "a,b\n5,5\n");
+    // The AI's save lands after the check saw a clean copy, before the overwrite (under the draft lock).
+    const lf = new LinkedFiles({
+      store,
+      draftVersion: async () => null,
+      overwriteIfNoDraft: async (id, src, change, ifSig) => {
+        await store.overwrite(id, await original("a,b\n9,9\n"), { kind: "edit", summary: "AI" });
+        if (ifSig !== undefined && (await fileSignature(store.filePath(await store.get(id)))) !== ifSig) return null;
+        return store.overwrite(id, src, change);
+      },
+      validate: async () => {},
+      onSynced: () => {},
+      timing: { debounceMs: 30, settleMs: 15, retries: 1 },
+    });
+    await lf.check(doc.id);
+    expect(await snapshot(doc.id)).toBe("a,b\n9,9\n");
+    expect((await store.get(doc.id)).link?.outsideChanged).toBe(true);
+    // The next check (the AI's save triggers one) sees the copy ahead.
+    await linkedFiles().check(doc.id);
+    expect((await store.get(doc.id)).link?.unsaved).toBe(true);
+    lf.close();
+  });
+
+  it("reads links written by older versions (stale / unpushed)", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
+    const p = path.join(store.docsDir, doc.id, "link.json");
+    await writeFile(p, JSON.stringify({ ...JSON.parse(await readFile(p, "utf8")), stale: true, unpushed: true }));
+    const link = (await store.get(doc.id)).link!;
+    expect(link.outsideChanged).toBe(true);
+    expect(link.unsaved).toBe(true);
   });
 
   it("marks a deleted original missing; relocating binds the new file and pulls it in", async () => {
@@ -185,7 +263,7 @@ describe("documents bound to their original file", () => {
     await rm(file);
     await lf.check(doc.id);
     expect((await store.get(doc.id)).link?.missing).toBe(true);
-    await expect(lf.pushOut(doc.id)).rejects.toThrow(/找不到/);
+    await expect(lf.save(doc.id)).rejects.toThrow(/找不到/);
 
     const moved = await original("a,b\n7,7\n");
     await expect(lf.relocate(doc.id, moved.replace(/\.csv$/, ".txt"))).rejects.toThrow(/\.csv/);

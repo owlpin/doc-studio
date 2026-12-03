@@ -32,6 +32,17 @@ export async function saveInPlace<Op>(
   }
 }
 
+/**
+ * After an edit: a note for the AI when the document's original on the computer was changed elsewhere
+ * and not pulled in (the copy it edits had unsaved changes). The user decides which side to keep.
+ */
+export async function outsideChangeNote(docs: DocumentStore, docId: string): Promise<string[]> {
+  const link = await docs.readLink(docId).catch(() => null);
+  return link?.outsideChanged
+    ? ["电脑上的原文件在别处被修改过，和这里的副本不一致：请提醒用户在预览上方选择「更新副本」或保存覆盖原文件"]
+    : [];
+}
+
 const unsaved = () => new Error("还有没写入文件的修改，请稍后再试");
 
 /**
