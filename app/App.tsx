@@ -194,9 +194,12 @@ export function App() {
   useEffect(() => {
     if (opening) return;
     const next = activeDoc ? activeDoc.rootId : GENERAL_GROUP;
+    // Used up once its document shows, even in the same group: a derived file made by a conversation
+    // that later becomes a file of its own must not take that conversation along.
+    const carry = carryRef.current?.docId === activeDoc?.id ? carryRef.current : null;
+    if (carry) carryRef.current = null;
     if (next === groupKey) return;
-    const carry = carryRef.current;
-    if (carry && carry.docId === activeDoc?.id) bindGroup(next, carry.sessionId);
+    if (carry) bindGroup(next, carry.sessionId);
     carryRef.current = null;
     setGroupKey(next);
   }, [activeDoc, opening, groupKey]);
@@ -331,7 +334,7 @@ export function App() {
       saveDoc: (id, sheet?: string) =>
         void bridge
           ?.saveAs(id, sheet)
-          .then((r) => r && flash(r.detached ? `已保存到 ${r.path}，并独立为文件，之后的对话和它单独进行` : `已保存到 ${r.path}`))
+          .then((r) => r && flash(r.detached ? `已保存到 ${r.path}，并移到文件列表顶层，之后它有自己的对话` : `已保存到 ${r.path}`))
           .catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
       openExternal: (id) =>
         void bridge?.openExternal(id).catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
@@ -415,7 +418,7 @@ export function App() {
     const children = doc.rootId === doc.id ? docs.filter((d) => d.rootId === doc.id && d.id !== doc.id) : [];
     const withChildren =
       children.length > 0 &&
-      window.confirm(`同时移除「${doc.name}」下面的 ${children.length} 个衍生文件？\n\n选「取消」则保留它们，各自成为独立的文件。`);
+      window.confirm(`同时移除「${doc.name}」下面的 ${children.length} 个衍生文件？\n\n选「取消」则保留它们，各自移到文件列表顶层。`);
     const removed = [doc, ...(withChildren ? children : [])];
     for (const d of removed) await bridge.removeDoc(d.id);
     if (!withChildren) for (const c of children) await bridge.detachDoc(c.id);
@@ -619,7 +622,7 @@ export function App() {
           </div>
         )}
         {notice && (
-          <div className="absolute bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg border bg-popover px-4 py-2 text-sm shadow-lg">
+          <div className="absolute top-16 left-1/2 z-50 max-w-[min(40rem,90%)] -translate-x-1/2 rounded-lg border border-sky-200 bg-sky-50 px-4 py-2 text-sm text-sky-900 shadow-lg dark:border-sky-800 dark:bg-sky-950 dark:text-sky-100">
             {notice}
           </div>
         )}

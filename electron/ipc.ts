@@ -285,13 +285,26 @@ export function registerIpc(opts: {
       // as if imported from there: 保存 writes there from now on. A bound document's 另存为 is a copy only;
       // so is a file another document is already bound to. An export to PDF / one sheet's CSV doesn't count.
       if (!meta.link && !meta.backupOf && !meta.external && !(await store.findLinked(res.filePath))) {
-        await linked.bind(meta.id, res.filePath);
-        // A derived file saved to the computer is a file in its own right: it leaves its original's
-        // group (and conversation).
+        // A derived file shares its original's conversation: it becomes a file of its own (bound to the
+        // saved file, with a new conversation) only if the user says so; otherwise the save is a copy.
         if (meta.rootId !== meta.id) {
+          const parent = await store.get(meta.rootId).then((p) => p.name, () => "原文件");
+          const { response } = await dialog.showMessageBox(win, {
+            type: "question",
+            message: `把「${path.basename(res.filePath)}」移到文件列表顶层？`,
+            detail:
+              `移出后它不再挂在「${parent}」下面，开始一段新的对话，之后「保存」会写回刚保存的文件。\n\n` +
+              `选「留在原文件下」：它和「${parent}」共用对话，刚保存的只是一份副本。`,
+            buttons: ["移到顶层", "留在原文件下"],
+            defaultId: 0,
+            cancelId: 1,
+          });
+          if (response !== 0) return { path: res.filePath, detached: false };
+          await linked.bind(meta.id, res.filePath);
           await store.detach(meta.id);
           return { path: res.filePath, detached: true };
         }
+        await linked.bind(meta.id, res.filePath);
       }
     }
     return { path: res.filePath, detached: false };

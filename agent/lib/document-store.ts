@@ -343,7 +343,7 @@ export class DocumentStore {
   /** 独立为文件: a derived file leaves the file it hangs under and becomes a file of its own (its own conversation). */
   async detach(id: string): Promise<DocMeta> {
     const meta = await this.rawMeta(id);
-    if (meta.backupOf) throw new Error("变更记录不能独立为文件");
+    if (meta.backupOf) throw new Error("变更记录不能移到文件列表顶层");
     if (meta.rootId === id) return this.get(id);
     await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), { ...meta, rootId: id });
     return this.get(id);
