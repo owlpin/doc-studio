@@ -114,7 +114,7 @@ describe("word fixes", () => {
     for (const how of ["commit", "save"] as const) {
       const docId = await imported(body);
       await wordDrafts().addEntry(docId, { author: "agent", label: "改单元格", ops: [{ kind: "cell", id: "b0", r: 0, c: 0, text: "改写内容" }] });
-      const { warnings } = how === "commit" ? await wordDrafts().commit(docId) : await wordDrafts().save(docId);
+      const { warnings } = how === "commit" ? await wordDrafts().commit(docId) : (await wordDrafts().save(docId))!;
       expect(warnings).toContain("改写过的段落中原有的修订标记已按「接受修订」处理");
     }
     // Editing another cell leaves the tracked paragraph as it was: no warning.

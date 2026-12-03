@@ -160,7 +160,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
               <AlertTriangle className="mt-0.5 size-3 shrink-0" /> {w}
             </p>
           ))}
-          <DocResult docId={out.newDocId} name={out.name} extra={`${(out.changes as string[]).length} 项修改`} />
+          <DocResult docId={out.newDocId} name={out.name} extra="已存为版本" />
         </div>
       );
     case "excel_write":
@@ -264,7 +264,7 @@ function DraftResult({ docId, name, status, changes }: { docId: string; name: st
           status === "pending" ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
         )}
       >
-        {status === "pending" ? "待确认" : "已修改，待保存"}
+        {status === "pending" ? "待确认" : "已修改"}
       </span>
       <span className="truncate font-medium">{name}</span>
       {parts.length > 0 && <span className="shrink-0 text-muted-foreground">{parts.join("，")}</span>}

@@ -9,7 +9,7 @@ type Pending = { resolve: (v: unknown) => void; reject: (e: Error) => void; time
  */
 const DEFAULT_TIMEOUT_MS = 120_000;
 const SLOW_TIMEOUT_MS = 300_000;
-const SLOW: ReadonlySet<keyof DraftsApi> = new Set<keyof DraftsApi>(["render", "commit", "save", "restoreBackup", "compare", "overwriteIfNoDraft"]);
+const SLOW: ReadonlySet<keyof DraftsApi> = new Set<keyof DraftsApi>(["render", "saveVersion", "restoreBackup", "undo", "redo", "compare", "overwriteIfNoDraft"]);
 
 export const timeoutFor = (method: keyof DraftsApi) => (SLOW.has(method) ? SLOW_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
 

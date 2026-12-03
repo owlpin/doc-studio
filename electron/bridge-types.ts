@@ -203,8 +203,15 @@ export type DocStudioBridge = {
   /** Print view (the hidden window exporting a PDF): the document has rendered, or failed to. */
   printReady(error?: string): void;
   removeDoc(docId: string): Promise<void>;
-  /** Open in the default desktop app (Word, Excel, WPS…) as a working copy, draft included; saves there come back as versions. */
+  /**
+   * Open in the default desktop app (Word, Excel, WPS…). A document bound to its original opens that file
+   * (saves there are pulled in); others open a working copy, draft included, whose saves come back as versions.
+   */
   openExternal(docId: string): Promise<void>;
+  /** Show a bound document's original file in Finder / Explorer. */
+  revealOriginal(docId: string): Promise<void>;
+  /** Pick the new location of a bound document whose original went missing; null when cancelled. */
+  relocate(docId: string): Promise<DocMeta | null>;
   /** A new empty Word document or Excel workbook named `name` (extension added, made unique). */
   createBlank(kind: "word" | "excel", name: string): Promise<DocMeta>;
   /** The app the document opens in: its name (macOS) and icon as a data URL; null if unknown. */
@@ -212,17 +219,19 @@ export type DocStudioBridge = {
   onExternalImported(cb: (info: ExternalImport) => void): () => void;
   onExternalError(cb: (message: string) => void): () => void;
   drafts: {
-    undo(docId: string): Promise<void>;
-    redo(docId: string): Promise<void>;
+    /** Back to the content before the latest change (recorded in the history too). */
+    undo(docId: string): Promise<DocMeta>;
+    /** Take back the last undo. */
+    redo(docId: string): Promise<DocMeta>;
     /** `expected`: ids of the pending changes the user was shown; refused if the AI added others meanwhile. */
     accept(docId: string, expected?: string[]): Promise<void>;
     /** Reject a pending entry (or all); for Word, `blockId` rejects only the changes to that block. */
     reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }>;
-    discard(docId: string): Promise<void>;
-    commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }>;
-    /** Save over the document itself; the old file is kept as a hidden backup version. */
-    save(docId: string): Promise<{ meta: DocMeta; warnings: string[] }>;
-    /** Put a backup kept by `save` back as the document's content (the replaced content is backed up too). */
+    /** 存为版本: the document as it is now, kept as a new document under it (`name` without extension). */
+    saveVersion(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }>;
+    /** The name 存为版本 suggests ("原名（版本 N）", no extension). */
+    nextVersionName(docId: string): Promise<string>;
+    /** Put a history entry's content back as the document's content (a new history entry itself). */
     restoreBackup(docId: string, backupId: string): Promise<DocMeta>;
     summary(): Promise<Record<string, { changes: number; pending: number }>>;
     onChanged(cb: (docId: string) => void): () => void;
@@ -268,10 +277,8 @@ export type DocStudioBridge = {
 };
 
 export type MenuCommand =
-  | "save"
   | "saveVersion"
   | "saveAs"
-  | "discard"
   | "import"
   | "newDoc"
   | "openExternal"

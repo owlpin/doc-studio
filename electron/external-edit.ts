@@ -1,25 +1,19 @@
 // Open documents in the desktop client (Word / Excel / WPS…) and bring edits saved there back
-// as new versions. The client gets a working copy named like the document under
+// into the document (each save there is one entry of its history). The client gets a working copy named like the document under
 // <workspace>/open/<sourceId>-<random>/ (the stored file is docs/<id>/file.<ext> and stays untouched);
 // each new copy gets a fresh folder, since an old one may still be open (and, on Windows, locked);
 // the copy's folder is watched, and each save there is imported. No Electron imports, so the
 // logic can be tested in Node; the caller injects how a file is opened.
-import { createHash, randomBytes } from "node:crypto";
-import { createReadStream, watch, type FSWatcher, type Stats } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { watch, type FSWatcher, type Stats } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { derivedName, type DocMeta, type DocumentStore } from "../agent/lib/document-store";
+import { fileSignature as signature, type DocChange, type DocMeta, type DocumentStore } from "../agent/lib/document-store";
 
 export type ExternalImport = {
-  /** The document that was opened. */
-  sourceId: string;
-  /** The version holding the client's edits. */
+  /** The document that was opened, now holding the client's edits. */
   docId: string;
   name: string;
-  /** True when an existing version from this session was updated rather than created. */
-  updated: boolean;
-  /** The source document still has unsaved draft changes. */
-  sourceHasDraft: boolean;
 };
 
 export type ExternalEditorDeps = {
@@ -33,7 +27,7 @@ export type ExternalEditorDeps = {
    * checked and done under the draft's lock; null when it has one. Without it, the check and the
    * overwrite are separate steps (tests).
    */
-  overwriteIfNoDraft?: (docId: string, sourcePath: string) => Promise<DocMeta | null>;
+  overwriteIfNoDraft?: (docId: string, sourcePath: string, change: Omit<DocChange, "at">, ext?: string) => Promise<DocMeta | null>;
   /** Throws when the file can't be read as its type (e.g. still being written). */
   validate: (filePath: string) => Promise<void>;
   /** Opens a file with its default app; resolves to an error message, or "" on success. */
@@ -46,8 +40,6 @@ export type ExternalEditorDeps = {
 type Session = {
   sourceId: string;
   copyPath: string;
-  /** Version created from this session's saves (updated in place while nothing builds on it). */
-  versionId?: string;
   /** size:sha1 of the copy as last written or imported. */
   sig: string;
   /** size:mtime of the copy when `sig` was taken: unchanged means no need to hash it again. */
@@ -94,9 +86,15 @@ export class ExternalEditor {
     await this.restoring.catch(() => {});
     const meta = await this.deps.store.get(docId);
     const draftVersion = await this.deps.draftVersion(docId);
-    let s = [...this.sessions.values()].find((x) => x.versionId === docId && draftVersion === null) ?? this.sessions.get(docId);
-    // Reuse the copy while it still shows what was opened: same draft, nothing imported from it since.
-    const reusable = s && (s.versionId === docId || (s.draftVersion === draftVersion && !s.versionId)) && (await exists(s.copyPath));
+    let s = this.sessions.get(docId);
+    // Reuse the copy while it still shows the document: no draft, and nothing changed it since it was
+    // written or imported (the AI may have edited the document after a save in the client).
+    const reusable =
+      s &&
+      draftVersion === null &&
+      s.draftVersion === null &&
+      (await exists(s.copyPath)) &&
+      (await signature(this.deps.store.filePath(meta)).catch(() => "")) === s.sig;
     if (!reusable) s = await this.start(meta, draftVersion);
     const error = await this.deps.openPath(s!.copyPath);
     if (error) throw new Error(`没能打开「${path.basename(s!.copyPath)}」：${error}。请确认本机装有可以打开 .${path.extname(s!.copyPath).slice(1)} 文件的应用。`);
@@ -146,7 +144,6 @@ export class ExternalEditor {
       // Still open in the client (locked on Windows): left for the next restore() to remove.
       await removeQuietly(path.dirname(s.copyPath));
     }
-    for (const x of this.sessions.values()) if (x.versionId === docId) delete x.versionId;
     await this.persist();
   }
 
@@ -245,43 +242,23 @@ export class ExternalEditor {
     const { store } = this.deps;
     const source = await store.get(s.sourceId).catch(() => null);
     if (!source) return this.forget(s.sourceId);
-    const ext = path.extname(s.copyPath).slice(1).toLowerCase();
-    const version = s.versionId ? await store.get(s.versionId).catch(() => null) : null;
-    const canUpdate = version !== null && version.ext === ext && !(await hasChildren(store, version.id));
     if (!this.current(s)) return;
-    let meta: DocMeta | null = null;
-    let updated = false;
-    if (version && canUpdate) {
-      // Like the app's own 保存: the replaced content stays reachable as a backup. Only while the
-      // version has no draft (checked under the draft's lock): a draft was made against the old file.
-      meta = this.deps.overwriteIfNoDraft
-        ? await this.deps.overwriteIfNoDraft(version.id, s.copyPath)
-        : (await this.deps.draftVersion(version.id)) === null
-          ? await store.overwrite(version.id, s.copyPath)
-          : null;
-      updated = meta !== null;
-    }
-    if (!meta) {
-      meta = await store.create({
-        name: derivedName(source.name, "客户端编辑", ext),
-        ext,
-        parentIds: [s.sourceId],
-        tool: "client",
-        summary: "在客户端中修改",
-        write: (out) => copyFile(s.copyPath, out),
-      });
-      s.versionId = meta.id;
-    }
+    // Like an edit made here: the replaced content stays in the history. Only while the document has no
+    // draft (checked under the draft's lock): a draft was made against the old file.
+    const change = { kind: "client", summary: "在客户端中修改" } as const;
+    // A copy written with a draft can be of another type than the document (an .xls rendered as .xlsx).
+    const ext = path.extname(s.copyPath).slice(1).toLowerCase();
+    const meta = this.deps.overwriteIfNoDraft
+      ? await this.deps.overwriteIfNoDraft(s.sourceId, s.copyPath, change, ext)
+      : (await this.deps.draftVersion(s.sourceId)) === null
+        ? await store.overwrite(s.sourceId, s.copyPath, change, { ext })
+        : null;
+    if (!meta) throw new Error(`「${source.name}」有待确认的 AI 修改，请先在预览中接受或拒绝，再在客户端里保存一次`);
     s.sig = sig;
     s.stamp = stamp;
+    s.draftVersion = null;
     await this.persist();
-    this.deps.onImported({
-      sourceId: s.sourceId,
-      docId: meta.id,
-      name: meta.name,
-      updated,
-      sourceHasDraft: (await this.deps.draftVersion(s.sourceId)) !== null,
-    });
+    this.deps.onImported({ docId: meta.id, name: meta.name });
   }
 
   private registry() {
@@ -296,10 +273,9 @@ export class ExternalEditor {
 
   private async writeRegistry() {
     await mkdir(this.dir, { recursive: true });
-    const list: Session[] = [...this.sessions.values()].map(({ sourceId, copyPath, versionId, sig, stamp, draftVersion }) => ({
+    const list: Session[] = [...this.sessions.values()].map(({ sourceId, copyPath, sig, stamp, draftVersion }) => ({
       sourceId,
       copyPath,
-      ...(versionId ? { versionId } : {}),
       sig,
       ...(stamp ? { stamp } : {}),
       draftVersion,
@@ -325,26 +301,10 @@ async function copyTo(src: string, dest: string) {
   return dest;
 }
 
-/** size:sha1, streamed so a large workbook is neither held in memory nor hashed in one main-thread block. */
-async function signature(file: string) {
-  const hash = createHash("sha1");
-  let size = 0;
-  for await (const chunk of createReadStream(file)) {
-    size += (chunk as Buffer).length;
-    hash.update(chunk as Buffer);
-  }
-  return `${size}:${hash.digest("hex")}`;
-}
-
 const stampOf = (st: Stats) => `${st.size}:${st.mtimeMs}`;
 
 async function exists(file: string) {
   return (await stat(file).catch(() => null)) !== null;
-}
-
-async function hasChildren(store: DocumentStore, id: string) {
-  // Backups copy their document's lineage but nothing builds on them.
-  return (await store.list()).some((d) => !d.backupOf && d.source.kind === "derived" && d.source.parentIds.includes(id));
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

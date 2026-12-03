@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Columns2, Download, GitCompare, FileSpreadsheet, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Columns2, Download, FileSpreadsheet, History, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
@@ -10,6 +10,8 @@ import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientAp
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { BACKSPACE_KEY, ENTER_KEY, isMac, MOD, modOnly, openLayer, typingText } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
+import { changeSummary, changeTime, HistoryPanel, type HistorySelection } from "./HistoryPanel";
+import { SaveVersionDialog } from "./SaveVersionDialog";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -32,6 +34,22 @@ function writeSplit(split: boolean) {
   }
 }
 
+const HISTORY_KEY = "doc-studio.historyOpen";
+function readHistoryOpen(): boolean {
+  try {
+    return localStorage.getItem(HISTORY_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function writeHistoryOpen(open: boolean) {
+  try {
+    localStorage.setItem(HISTORY_KEY, open ? "1" : "0");
+  } catch {
+    // per-viewer convenience only
+  }
+}
+
 /** Ask the panel to compare `docId` with `leftId` (from the document list); `n` makes repeats distinct. */
 export type CompareRequest = { docId: string; leftId: string; n: number };
 
@@ -43,10 +61,10 @@ export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelecti
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
 const SAVE_VERSION_KEY = isMac ? "⌥⌘S" : "Ctrl+Alt+S";
-const AI_BUSY = "有 AI 对话正在处理，完成后再保存";
+const AI_BUSY = "有 AI 对话正在修改文档，完成后再试";
 
-/** An operation running on a document: a draft edit (accept/reject/undo/…), 保存, or 保存为新版本. */
-type Op = "edit" | "save" | "version";
+/** An operation running on a document: an edit (accept/reject/undo/restore…), or 存为版本. */
+type Op = "edit" | "version";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -151,11 +169,20 @@ function PreviewPanelImpl({
     if (compareRequest && compareRequest.docId === doc?.id) setVersusId(compareRequest.leftId);
   }, [compareRequest]);
   const versus = versusId ? docs.find((d) => d.id === versusId) : undefined;
-  // Other versions of this document, plus the backups its own saves kept.
-  const versions = doc
-    ? docs.filter((d) => d.rootId === doc.rootId && d.id !== doc.id && d.format === doc.format && (!d.backupOf || d.backupOf === doc.id))
-    : [];
-  const parentId = doc?.source.kind === "derived" ? doc.source.parentIds.find((id) => versions.some((v) => v.id === id)) : undefined;
+  // The history: every change is saved as it is made, keeping the content it replaced. Newest first.
+  const history = doc ? docs.filter((d) => d.backupOf === doc.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
+  const [historyOpen, setHistoryOpenState] = useState(readHistoryOpen);
+  const setHistoryOpen = useCallback((open: boolean) => {
+    setHistoryOpenState(open);
+    writeHistoryOpen(open);
+  }, []);
+  const [historySel, setHistorySel] = useState<HistorySelection | null>(null);
+  useEffect(() => setHistorySel(null), [doc?.id]);
+  const selIndex = historySel ? history.findIndex((h) => h.id === historySel.id) : -1;
+  /** The entry looked at (gone once pruned or the document changed). */
+  const picked = selIndex >= 0 ? history[selIndex]! : null;
+  /** A change's "after": the next entry, or the document itself for the latest change. */
+  const after = picked && historySel?.mode === "change" && selIndex > 0 ? history[selIndex - 1]! : null;
 
   const docId = doc?.id;
   const load = useCallback(async () => {
@@ -191,7 +218,6 @@ function PreviewPanelImpl({
   shownId.current = docId;
   const op = docId ? ops[docId] : undefined;
   const busy = op !== undefined;
-  const saving = op === "save" || op === "version" ? op : null;
 
   // Agent edits and accept/reject from elsewhere arrive as draft-file changes.
   useEffect(() => bridge?.drafts.onChanged((id) => id === docId && void load()), [docId, load]);
@@ -204,14 +230,6 @@ function PreviewPanelImpl({
   const drafted = excel ?? word;
   const mode = drafted?.draft.mode ?? "clean";
   const sheetName = excel?.sheet;
-  // .xls / .xlsm can't be written back as they are (saving produces an .xlsx), nor a CSV that now
-  // has several sheets: new version only.
-  const canSaveInPlace = Boolean(
-    doc && doc.ext !== "xls" && doc.ext !== "xlsm" && !(doc.ext === "csv" && (excel?.sheets.length ?? 1) > 1),
-  );
-  /** Versions derived from this document: their 上一版本 comparison follows what a save writes here. */
-  const dependents = doc ? docs.filter((d) => !d.backupOf && d.source.kind === "derived" && d.source.parentIds.includes(doc.id)) : [];
-
   useEffect(() => onSelectionChange(null), [doc?.id, sheetName, onSelectionChange]);
 
   const mutate = useCallback(
@@ -267,68 +285,37 @@ function PreviewPanelImpl({
     [drafted, undo, redo],
   );
 
-  /** Save the changes as a new version; resolves to its id (null: failed). `quiet`: no notice on success. */
-  async function commit(quiet = false): Promise<string | null> {
-    if (!doc || !bridge) return null;
-    if (aiBusy) return (flash(AI_BUSY), null);
-    const id = doc.id;
-    beginOp(id, "version");
-    try {
-      const { meta, warnings } = await bridge.drafts.commit(id);
-      if (!quiet || warnings.length) flash(`已保存为「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
-      // Only when the user is still on it: switching documents meanwhile must not be undone.
-      if (shownId.current === id) onOpenDoc(meta.id);
-      return meta.id;
-    } catch (e) {
-      flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-      return null;
-    } finally {
-      endOp(id);
-    }
-  }
-
-  /**
-   * Save over this document; the previous file stays reachable as a backup in 版本对比. Resolves to the
-   * saved document's id (a new version when this one can't be saved in place), null when not saved.
-   */
-  async function save(quiet = false): Promise<string | null> {
-    if (!doc || !bridge) return null;
-    if (aiBusy) return (flash(AI_BUSY), null);
-    if (!canSaveInPlace) {
-      if (doc.ext === "csv") flash("CSV 只能保存一个工作表，已改为保存为新版本（.xlsx）");
-      return commit(quiet && doc.ext !== "csv");
-    }
-    if (
-      dependents.length &&
-      !window.confirm(
-        `「${dependents.map((d) => d.name).join("」「")}」是基于当前版本生成的。保存后，它们与「上一版本」的对比将以保存后的内容为准。\n\n继续保存？（如需保留当前版本原样，请选择「保存为新版本」）`,
-      )
-    )
-      return null;
-    const id = doc.id;
-    beginOp(id, "save");
-    try {
-      const { warnings } = await bridge.drafts.save(id);
-      if (warnings.length) flash(`已保存（${warnings.join("；")}）`);
-      else if (!quiet) flash(firstSave() ? "已保存，保存前的内容可在「与其他版本对比」中查看或恢复。要把文件存到电脑上，点右上角「另存为」" : "已保存，保存前的内容可在「与其他版本对比」中查看或恢复");
-      return id;
-    } catch (e) {
-      flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-      return null;
-    } finally {
-      endOp(id);
-      await loadRef.current();
-    }
-  }
-
-  /** Put the file on the computer (Save As dialog); unsaved changes are saved first. */
-  async function exportDoc() {
+  /** Put the file on the computer (Save As dialog). Every change is already saved. */
+  function exportDoc() {
     if (!doc) return;
     if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再另存为");
-    if (mode === "clean") return onSave(doc.id, excel?.sheet);
-    if (busy) return;
-    const id = await save(true);
-    if (id) onSave(id, excel?.sheet);
+    onSave(doc.id, excel?.sheet);
+  }
+
+  /** 存为版本: asks for a name (prefilled with "原名（版本 N）"), then copies the document as it is now. */
+  const [versionAsk, setVersionAsk] = useState<{ docId: string; ext: string; name: string | null } | null>(null);
+  function askVersion() {
+    if (!doc || !bridge) return;
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再存为版本");
+    const { id, ext } = doc;
+    const fallback = doc.name.replace(/\.[^.]+$/, "");
+    setVersionAsk({ docId: id, ext, name: null });
+    void bridge.drafts
+      .nextVersionName(id)
+      .catch(() => fallback)
+      .then((name) => setVersionAsk((cur) => (cur?.docId === id ? { ...cur, name } : cur)));
+  }
+  async function saveVersion(name: string) {
+    if (!versionAsk || !bridge) return;
+    const id = versionAsk.docId;
+    beginOp(id, "version");
+    try {
+      const { meta, warnings } = await bridge.drafts.saveVersion(id, name);
+      setVersionAsk(null);
+      flash(`已存为版本「${meta.name}」，在左侧列表的这个文档下面${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+    } finally {
+      endOp(id);
+    }
   }
 
   const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
@@ -339,18 +326,18 @@ function PreviewPanelImpl({
     void mutate(() => bridge!.drafts.accept(doc.id, seen), "已接受修改");
   };
 
-  /** Put the backup being compared back as this document's content. */
-  function restore(backup: DocMeta) {
+  /** Make a history entry's content (`what` names it) the document's content again: a new change itself. */
+  function restore(entryId: string, what: string) {
     if (!doc || !bridge) return;
     if (aiBusy) return flash(AI_BUSY);
-    if (mode !== "clean") return flash(mode === "review" ? "先接受或拒绝 AI 提议的修改，再恢复备份" : "有未保存的修改：请先保存或放弃，再恢复备份");
-    if (!window.confirm(`把「${doc.name}」恢复为${backupLabel(backup)}的内容？\n\n当前内容会自动备份，之后仍可找回。`)) return;
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再恢复");
+    if (!window.confirm(`把「${doc.name}」恢复为${what}的内容？\n\n这次恢复也会记入历史，之后仍可撤销。`)) return;
     const id = doc.id;
     void mutate(async () => {
-      await bridge!.drafts.restoreBackup(id, backup.id);
+      await bridge!.drafts.restoreBackup(id, entryId);
       // A comparison opened on another document meanwhile stays.
-      if (shownId.current === id) setVersusId(null);
-    }, `已恢复为${backupLabel(backup)}的内容`);
+      if (shownId.current === id) setHistorySel(null);
+    }, `已恢复为${what}的内容`);
   }
 
   // Shortcuts: the menu's ⌘S / ⇧⌘S, and ⌘↩ / ⌘⌫ to accept / reject the AI's proposal. The handlers
@@ -364,25 +351,15 @@ function PreviewPanelImpl({
   shortcuts.current = {
     menu: (cmd) => {
       if (!doc) return;
-      if (cmd === "save") {
-        if (busy) return;
-        if (mode === "draft") void save();
-        else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "没有未保存的修改");
-      } else if (cmd === "saveVersion") {
-        if (busy) return;
-        if (mode === "draft") void commit();
-        else flash(mode === "review" ? "先接受或拒绝 AI 提议的修改" : "没有未保存的修改");
+      if (cmd === "saveVersion") {
+        if (!busy) askVersion();
       } else if (cmd === "saveAs") {
-        void exportDoc();
-      } else if (cmd === "discard") {
-        if (busy) return;
-        if (mode === "draft") discard();
-        else flash(mode === "review" ? "AI 提议的修改请用「拒绝」" : "没有未保存的修改");
+        exportDoc();
       } else if (cmd === "openExternal") {
         onOpenExternal(doc.id);
       } else if (cmd === "toggleSplit") {
         // A version comparison is always side by side.
-        if (versus) return;
+        if (versus || picked) return;
         if (drafted && mode !== "clean") setSplit(!split);
         else flash("没有修改可以对比");
       }
@@ -409,12 +386,6 @@ function PreviewPanelImpl({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  function discard() {
-    if (!doc || !drafted) return;
-    // Undoable: the undo button brings the changes back.
-    void mutate(() => bridge!.drafts.discard(doc.id), `已放弃修改，可按撤销（${MOD}Z）恢复`);
-  }
-
   if (!doc) {
     return (
       <div className="flex flex-1 flex-col">
@@ -429,7 +400,7 @@ function PreviewPanelImpl({
   }
 
   const { Icon } = docIcon(doc.format);
-  const unsaved = drafted?.draft.entries.length ?? 0;
+  const pendingCount = pending.length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -450,22 +421,22 @@ function PreviewPanelImpl({
               </IconButton>
             </>
           )}
-          {drafted && mode !== "clean" && !versus && (
+          {drafted && mode !== "clean" && !versus && !picked && (
             <IconButton label={`${split ? "切换为内联视图" : "左右并排对比修改"}（${MOD}\\）`} onClick={() => setSplit(!split)}>
               <Columns2 className={cn(split && "text-primary")} />
             </IconButton>
           )}
-          {(doc.format === "word" || doc.format === "excel") && versions.length > 0 && (
-            <CompareMenu
-              versions={versions}
-              parentId={parentId}
-              activeId={versus?.id}
-              onPick={(id) => setVersusId(id)}
-              onClear={versus ? () => setVersusId(null) : undefined}
-            />
+          {(doc.format === "word" || doc.format === "excel") && (
+            <IconButton label={historyOpen ? "关闭历史记录" : "历史记录：每次修改都会自动保存，可以逐条对比、撤销或恢复"} onClick={() => setHistoryOpen(!historyOpen)}>
+              <History className={cn(historyOpen && "text-primary")} />
+            </IconButton>
           )}
           <IconButton
-            label={`${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）${unsaved ? "，含未保存的 AI 修改" : ""} · 在其中保存后自动导入为新版本`}
+            label={
+              doc.link
+                ? `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 打开电脑上的原文件，在其中保存后自动同步${pendingCount ? "（请先接受或拒绝 AI 提议的修改）" : ""}`
+                : `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）${pendingCount ? "，含待确认的 AI 修改" : ""} · 在其中保存后自动导入，记入历史`
+            }
             onClick={() => onOpenExternal(doc.id)}
           >
             <ClientAppIcon app={clientApp} />
@@ -473,244 +444,185 @@ function PreviewPanelImpl({
           <Tooltip>
             <TooltipTrigger asChild>
               <span>
-                <Button variant="outline" size="xs" className="ml-1" disabled={mode === "review" || busy || (mode === "draft" && aiBusy)} onClick={() => void exportDoc()}>
+                <Button variant="outline" size="xs" className="ml-1" disabled={mode === "review"} onClick={exportDoc}>
                   <Download /> 另存为
                 </Button>
               </span>
             </TooltipTrigger>
-            <TooltipContent>
-              {mode === "review"
-                ? "先接受或拒绝 AI 提议的修改，再另存为"
-                : mode === "draft" && aiBusy
-                  ? AI_BUSY
-                  : `另存为…${mode === "draft" ? "（会先保存修改）" : ""}（${SAVE_AS_KEY}）`}
-            </TooltipContent>
+            <TooltipContent>{mode === "review" ? "先接受或拒绝 AI 提议的修改，再另存为" : `把文件存到电脑上…（${SAVE_AS_KEY}）`}</TooltipContent>
           </Tooltip>
+          {(doc.format === "word" || doc.format === "excel") && <MoreMenu disabled={busy || mode === "review"} onSaveVersion={askVersion} />}
         </div>
       </div>
 
-      {mode === "draft" && drafted && (
-        <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5">
-          <span className="size-1.5 shrink-0 rounded-full bg-sky-500" />
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={drafted.draft.entries.map((e) => e.label).join("、")}>
-            <span className="font-medium text-foreground">{unsaved} 处未保存的修改</span>
-            {" · "}
-            {drafted.draft.entries.slice(-3).map((e) => e.label).join("、")}
-          </span>
-          <Button variant="ghost" size="xs" disabled={busy} onClick={discard}>
-            放弃
-          </Button>
-          <Button
-            variant={canSaveInPlace ? "outline" : "default"}
-            size="xs"
-            disabled={busy || aiBusy}
-            onClick={() => void commit()}
-            title={aiBusy ? AI_BUSY : `另存为一个新版本，当前版本不变（${canSaveInPlace ? SAVE_VERSION_KEY : `${MOD}S`}）`}
-          >
-            {saving === "version" ? (
-              <>
-                <Loader2 className="animate-spin" /> 保存中…
-              </>
-            ) : (
-              "保存为新版本"
-            )}
-          </Button>
-          {canSaveInPlace && (
-            <Button
-              size="xs"
-              disabled={busy || aiBusy}
-              onClick={() => void save()}
-              title={aiBusy ? AI_BUSY : `保存到当前版本，保存前的内容会自动备份（${MOD}S）`}
-            >
-              {saving === "save" ? (
-                <>
-                  <Loader2 className="animate-spin" /> 保存中…
-                </>
-              ) : (
-                "保存"
-              )}
-            </Button>
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          {mode === "review" && drafted && (
+            <ReviewBar
+              entries={pending}
+              stats={excel ? sheetStats(excel.diff) : wordStats(word!.diff)}
+              empty={excel ? "当前工作表没有变化（可能在其他工作表）" : "没有内容变化"}
+              legend={excel ? undefined : [["bg-amber-500/40", "改写/格式"], ["bg-green-500/40", "新增"], ["bg-red-500/30", "删除"], ["bg-sky-500/40", "移动"]]}
+              hint={word ? "鼠标移到改动处可单独拒绝" : undefined}
+              busy={busy}
+              onAccept={accept}
+              onReject={rejectChange}
+            />
           )}
-        </div>
-      )}
 
-      {mode === "review" && drafted && (
-        <ReviewBar
-          entries={pending}
-          stats={excel ? sheetStats(excel.diff) : wordStats(word!.diff)}
-          empty={excel ? "当前工作表没有变化（可能在其他工作表）" : "没有内容变化"}
-          legend={excel ? undefined : [["bg-amber-500/40", "改写/格式"], ["bg-green-500/40", "新增"], ["bg-red-500/30", "删除"], ["bg-sky-500/40", "移动"]]}
-          hint={word ? "鼠标移到改动处可单独拒绝" : undefined}
-          busy={busy}
-          onAccept={accept}
-          onReject={rejectChange}
-        />
-      )}
+          {picked && (
+            <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-3 py-1.5">
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={changeSummary(picked)}>
+                {changeTime(picked)} · <span className="font-medium text-foreground">{changeSummary(picked)}</span>
+              </span>
+              <Button variant="ghost" size="xs" onClick={() => onSave(picked.id)} title="把这次修改之前的内容存到电脑上">
+                另存为…
+              </Button>
+              <Button
+                variant="outline"
+                size="xs"
+                disabled={busy || aiBusy}
+                onClick={() => restore(picked.id, `${changeTime(picked)}「${changeSummary(picked)}」之前`)}
+                title={aiBusy ? AI_BUSY : "用这次修改之前的内容替换当前内容（这次恢复也会记入历史）"}
+              >
+                恢复到修改前
+              </Button>
+              {after && (
+                <Button
+                  size="xs"
+                  disabled={busy || aiBusy}
+                  onClick={() => restore(after.id, `${changeTime(picked)}「${changeSummary(picked)}」之后`)}
+                  title={aiBusy ? AI_BUSY : "用这次修改之后的内容替换当前内容（这次恢复也会记入历史）"}
+                >
+                  恢复到修改后
+                </Button>
+              )}
+            </div>
+          )}
 
-      {versus?.backupOf === doc.id && (
-        <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-3 py-1.5">
-          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-            左侧是<span className="font-medium text-foreground">{backupLabel(versus)}</span>的内容
-          </span>
-          <Button variant="ghost" size="xs" onClick={() => onSave(versus.id)}>
-            另存为…
-          </Button>
-          <Button
-            size="xs"
-            disabled={busy || aiBusy}
-            onClick={() => restore(versus)}
-            title={aiBusy ? AI_BUSY : "用这份备份替换当前内容（当前内容也会自动备份）"}
-          >
-            恢复此版本
-          </Button>
-        </div>
-      )}
-
-      {versus && doc ? (
-        <Suspense fallback={null}>
-          <CompareView
-            spec={{ kind: "versions", leftId: versus.id, rightId: doc.id }}
-            labels={[versus.backupOf ? backupLabel(versus) : versus.name, `${doc.name}${unsaved ? "（已保存的内容，不含未保存的修改）" : ""}`]}
-            onClose={() => setVersusId(null)}
-          />
-        </Suspense>
-      ) : split && drafted && mode !== "clean" && !error ? (
-        <Suspense fallback={null}>
-          <CompareView
-            spec={{ kind: "draft", docId: doc.id }}
-            labels={mode === "review" ? ["修改前", "AI 提议的修改"] : ["已保存的文件", "含未保存的修改"]}
-            onInline={() => setSplit(false)}
-          />
-        </Suspense>
-      ) : error ? (
-        <div className="m-4 flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" /> {error}
-        </div>
-      ) : blank && (doc.format === "word" || doc.format === "excel") ? (
-        <BlankHint
-          format={doc.format}
-          appName={clientApp?.name ?? null}
-          onPrompt={onAskAI}
-          onOpenExternal={() => onOpenExternal(doc.id)}
-        />
-      ) : preview?.kind === "report" && preview.docId === doc.id ? (
-        <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
-          <Markdown text={preview.markdown} />
-        </div>
-      ) : preview?.kind === "word" && preview.docId === doc.id ? (
-        <Suspense fallback={null}>
-          <WordReview
-            preview={word!}
-            mode={mode}
-            busy={busy}
-            onRejectBlock={(id) => rejectChange(undefined, id)}
-            onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
-            onPin={hasSelection ? onPinSelection : undefined}
-            reveal={revealHere && "word" in revealHere.at ? { ...revealHere.at.word, n: revealHere.n } : null}
-            onRevealed={onRevealed}
-          />
-        </Suspense>
-      ) : excel ? (
-        <>
-          <div ref={gridBox} className="relative min-h-0 flex-1">
+          {picked && historySel ? (
             <Suspense fallback={null}>
-              <SheetPreview
-                key={`${excel.docId}:${excel.sheet}`}
-                docId={excel.docId}
-                sheet={excel.sheet}
-                rev={excel.rev}
-                initialRows={excel.rows}
-                initialFormulas={excel.formulas}
-                initialStyles={excel.styles}
-                rowCount={excel.rowCount}
-                freeze={excel.freeze}
-                conditional={excel.conditional}
-                validations={excel.validations}
-                colCount={excel.colCount}
-                diff={excel.diff}
+              <CompareView
+                key={`${picked.id}:${historySel.mode}`}
+                spec={{ kind: "versions", leftId: picked.id, rightId: after?.id ?? doc.id }}
+                labels={historySel.mode === "current" ? [`${changeTime(picked)} 修改前`, "当前内容"] : ["修改前", after ? "修改后" : "修改后（当前内容）"]}
+                onClose={() => setHistorySel(null)}
+              />
+            </Suspense>
+          ) : versus && doc ? (
+            <Suspense fallback={null}>
+              <CompareView
+                spec={{ kind: "versions", leftId: versus.id, rightId: doc.id }}
+                labels={[versus.name, `${doc.name}${pendingCount ? "（不含待确认的修改）" : ""}`]}
+                onClose={() => setVersusId(null)}
+              />
+            </Suspense>
+          ) : split && drafted && mode !== "clean" && !error ? (
+            <Suspense fallback={null}>
+              <CompareView
+                spec={{ kind: "draft", docId: doc.id }}
+                labels={mode === "review" ? ["修改前", "AI 提议的修改"] : ["已保存的文件", "含正在写入的修改"]}
+                onInline={() => setSplit(false)}
+              />
+            </Suspense>
+          ) : error ? (
+            <div className="m-4 flex items-start gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive">
+              <AlertCircle className="mt-0.5 size-4 shrink-0" /> {error}
+            </div>
+          ) : blank && (doc.format === "word" || doc.format === "excel") ? (
+            <BlankHint
+              format={doc.format}
+              appName={clientApp?.name ?? null}
+              onPrompt={onAskAI}
+              onOpenExternal={() => onOpenExternal(doc.id)}
+            />
+          ) : preview?.kind === "report" && preview.docId === doc.id ? (
+            <div className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+              <Markdown text={preview.markdown} />
+            </div>
+          ) : preview?.kind === "word" && preview.docId === doc.id ? (
+            <Suspense fallback={null}>
+              <WordReview
+                preview={word!}
                 mode={mode}
-                onSelectionChange={onSheetSelection}
-                selected={hasSelection}
-                onPin={onPinSelection}
-                reveal={revealHere && "sheet" in revealHere.at && (revealHere.at.sheet === "" || revealHere.at.sheet.toLowerCase() === excel.sheet.toLowerCase()) ? { sel: revealHere.at.sel, n: revealHere.n } : null}
+                busy={busy}
+                onRejectBlock={(id) => rejectChange(undefined, id)}
+                onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
+                onPin={hasSelection ? onPinSelection : undefined}
+                reveal={revealHere && "word" in revealHere.at ? { ...revealHere.at.word, n: revealHere.n } : null}
                 onRevealed={onRevealed}
               />
             </Suspense>
-          </div>
-          <SheetTabs sheets={excel.sheets} active={excel.sheet} onSelect={setSheet} />
-        </>
-      ) : null}
+          ) : excel ? (
+            <>
+              <div ref={gridBox} className="relative min-h-0 flex-1">
+                <Suspense fallback={null}>
+                  <SheetPreview
+                    key={`${excel.docId}:${excel.sheet}`}
+                    docId={excel.docId}
+                    sheet={excel.sheet}
+                    rev={excel.rev}
+                    initialRows={excel.rows}
+                    initialFormulas={excel.formulas}
+                    initialStyles={excel.styles}
+                    rowCount={excel.rowCount}
+                    freeze={excel.freeze}
+                    conditional={excel.conditional}
+                    validations={excel.validations}
+                    colCount={excel.colCount}
+                    diff={excel.diff}
+                    mode={mode}
+                    onSelectionChange={onSheetSelection}
+                    selected={hasSelection}
+                    onPin={onPinSelection}
+                    reveal={revealHere && "sheet" in revealHere.at && (revealHere.at.sheet === "" || revealHere.at.sheet.toLowerCase() === excel.sheet.toLowerCase()) ? { sel: revealHere.at.sel, n: revealHere.n } : null}
+                    onRevealed={onRevealed}
+                  />
+                </Suspense>
+              </div>
+              <SheetTabs sheets={excel.sheets} active={excel.sheet} onSelect={setSheet} />
+            </>
+          ) : null}
+        </div>
+        {historyOpen && (doc.format === "word" || doc.format === "excel") && (
+          <HistoryPanel entries={history} selected={picked ? historySel : null} onSelect={setHistorySel} onClose={() => setHistoryOpen(false)} />
+        )}
+      </div>
+      <SaveVersionDialog
+        open={versionAsk !== null && versionAsk.docId === doc.id}
+        ext={versionAsk?.ext ?? doc.ext}
+        defaultName={versionAsk?.name ?? null}
+        onClose={() => setVersionAsk(null)}
+        onSave={saveVersion}
+      />
     </div>
   );
 }
 
-/** "11/30 14:20 保存前的备份" — backups all share their document's name; the time tells them apart. */
-function backupLabel(backup: DocMeta) {
-  const at = new Date(backup.createdAt).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  return `${at} 保存前的备份`;
-}
-
-const SAVE_HINT_KEY = "doc-studio.saveHintShown";
-/** True the first time anything is saved in place (once per install): ⌘S used to save a new version. */
-function firstSave(): boolean {
-  try {
-    if (localStorage.getItem(SAVE_HINT_KEY)) return false;
-    localStorage.setItem(SAVE_HINT_KEY, "1");
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Header menu: compare this document with another version of it (side by side). */
-function CompareMenu({
-  versions,
-  parentId,
-  activeId,
-  onPick,
-  onClear,
-}: {
-  versions: DocMeta[];
-  parentId?: string;
-  activeId?: string;
-  onPick: (id: string) => void;
-  onClear?: () => void;
-}) {
-  const ordered = [...versions].sort((a, b) => (a.id === parentId ? -1 : b.id === parentId ? 1 : b.createdAt.localeCompare(a.createdAt)));
+/** Header "⋯" menu: the less frequent actions (存为版本). */
+function MoreMenu({ disabled, onSaveVersion }: { disabled: boolean; onSaveVersion: () => void }) {
   return (
     <DropdownMenu.Root>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenu.Trigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="与其他版本对比">
-              <GitCompare className={cn(activeId && "text-primary")} />
+            <Button variant="ghost" size="icon-sm" aria-label="更多">
+              <MoreHorizontal />
             </Button>
           </DropdownMenu.Trigger>
         </TooltipTrigger>
-        <TooltipContent>与其他版本对比</TooltipContent>
+        <TooltipContent>更多</TooltipContent>
       </Tooltip>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={4} className="z-50 max-h-80 min-w-56 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
-          <DropdownMenu.Label className="px-2 py-1 text-xs text-muted-foreground">左右并排对比（左为所选版本）</DropdownMenu.Label>
-          {ordered.map((v) => (
-            <DropdownMenu.Item
-              key={v.id}
-              onSelect={() => onPick(v.id)}
-              className={cn("flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent", v.id === activeId && "font-medium")}
-            >
-              <span className="min-w-0 flex-1 truncate">{v.backupOf ? backupLabel(v) : v.name}</span>
-              {v.id === parentId && <span className="shrink-0 text-[11px] text-muted-foreground">上一版本</span>}
-              {v.id === activeId && <Check className="size-3.5 shrink-0" />}
-            </DropdownMenu.Item>
-          ))}
-          {onClear && (
-            <>
-              <DropdownMenu.Separator className="my-1 h-px bg-border" />
-              <DropdownMenu.Item onSelect={onClear} className="flex cursor-default rounded-sm px-2 py-1.5 outline-none data-highlighted:bg-accent">
-                退出对比
-              </DropdownMenu.Item>
-            </>
-          )}
+        <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-48 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+          <DropdownMenu.Item
+            disabled={disabled}
+            onSelect={onSaveVersion}
+            className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-disabled:opacity-50 data-highlighted:bg-accent"
+          >
+            <span className="flex-1">存为版本…</span>
+            <span className="text-xs text-muted-foreground">{SAVE_VERSION_KEY}</span>
+          </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>

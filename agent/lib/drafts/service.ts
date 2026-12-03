@@ -36,7 +36,14 @@ export type Materialized = {
 
 export type DraftMode = "clean" | "draft" | "review";
 
-export type EntryResult = { entry: DraftEntry; logs: string[]; diffs: (SheetDiff & { sheet: string })[]; after: DraftState };
+export type EntryResult = {
+  entry: DraftEntry;
+  logs: string[];
+  diffs: (SheetDiff & { sheet: string })[];
+  after: DraftState;
+  /** With autosave: notes about writing the file (e.g. an .xls saved as .xlsx). */
+  warnings: string[];
+};
 
 /** Rows sent with the first preview; the grid fetches the rest on demand with `rows()`. */
 const PREVIEW_WINDOW = 500;
@@ -83,6 +90,8 @@ export class DraftService {
   constructor(
     readonly docs: DocumentStore,
     private readonly read: (path: string) => Promise<WorkbookGrid>,
+    /** Write every change to the file as it is made (one history entry each); the draft only buffers it. */
+    private readonly opts: { autosave?: boolean } = {},
   ) {
     this.drafts = new DraftStore(docs.root);
   }
@@ -200,7 +209,7 @@ export class DraftService {
 
   /** Append a change. Throws (and records nothing) if an op doesn't apply. */
   async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: DraftOp[]}): Promise<EntryResult> {
-    return this.drafts.update(docId, async (draft) => {
+    const result = await this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       if (m.meta.external) throw new Error(`「${m.meta.name}」是从电脑临时引用的文件，只能读取，不能修改。需要修改时请让用户先把它导入工作区。`);
       if (input.author === "user" && m.pending.length) throw new Error("请先接受或拒绝 AI 提议的修改");
@@ -244,8 +253,13 @@ export class DraftService {
         const ids = draft.entries.filter((e) => e.status === "applied").map((e) => e.id);
         if (base) this.remember(docId, base, ids, composeOrigins(after, m.applied), isHeavy(input.ops));
       }
-      return { entry, logs, diffs, after };
+      return { entry, logs, diffs, after, warnings: [] as string[] };
     });
+    if (this.opts.autosave && result.entry.status === "applied") {
+      result.warnings = await this.persist(docId);
+      result.logs.push(...result.warnings.map((w) => `注意：${w}`));
+    }
+    return result;
   }
 
   /**
@@ -261,6 +275,7 @@ export class DraftService {
       }
       for (const e of d.entries) e.status = "applied";
     });
+    if (this.opts.autosave) await this.persist(docId);
   }
 
   /** Reject one pending entry (or all). Later pending entries that no longer apply are dropped too. */
@@ -370,21 +385,51 @@ export class DraftService {
   }
 
   /**
-   * Save accepted changes over the document itself (the old file is kept as a hidden backup);
-   * the draft is cleared. Only when the file keeps its type: otherwise save a new version.
+   * Write the draft's accepted changes over the document itself (the old file is kept as a backup:
+   * one history entry) and clear the draft. A file that can't keep its type (.xls, .xlsm, a CSV that
+   * now has several sheets) becomes an .xlsx. Throws when there is nothing to save or changes await
+   * review; resolves to null when the draft changed during the write (nothing saved).
    */
-  async save(docId: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+  async save(docId: string): Promise<{ meta: DocMeta; warnings: string[] } | null> {
     const m = await this.load(docId);
     if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
-    if (!m.draft?.entries.length) throw new Error("没有需要保存的修改");
+    const entries = m.draft?.entries ?? [];
+    if (!entries.length) throw new Error("没有需要保存的修改");
     const ext = m.meta.ext === "csv" && m.applied.sheets.length === 1 ? "csv" : "xlsx";
-    if (ext !== m.meta.ext)
-      throw new Error(
-        m.meta.ext === "csv" ? "CSV 只能保存一个工作表，请保存为新版本（.xlsx）" : `.${m.meta.ext} 文件无法原样保存，请保存为新版本（.xlsx）`,
-      );
-    return saveInPlace(this.docs, this.drafts, m, (outPath) =>
-      writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.applied, outPath, outExt: ext }),
+    const warnings: string[] = [];
+    if (ext !== m.meta.ext) {
+      if (m.meta.ext === "xlsm") warnings.push("宏（VBA）不会保留，已转为 .xlsx");
+      if (m.meta.ext === "xls") warnings.push("已转为 .xlsx，.xls 原有格式不会保留");
+      if (m.meta.ext === "csv") warnings.push("CSV 只能保存一个工作表，已转为 .xlsx 工作簿");
+      if (m.meta.link) warnings.push("文件类型变了，不再同步到电脑上的原文件，需要时用「另存为」导出");
+    }
+    const last = entries.at(-1)!;
+    const out = await saveInPlace(
+      this.docs,
+      this.drafts,
+      m,
+      (outPath) => writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.applied, outPath, outExt: ext }),
+      { kind: "edit", summary: entries.map((e) => e.label).join("；").slice(0, 300), author: last.author },
+      ext,
     );
+    return out && { meta: out.meta, warnings: [...warnings, ...out.warnings] };
+  }
+
+  /** Autosave: write whatever the draft holds now (retrying when a change arrives during the write). */
+  async persist(docId: string): Promise<string[]> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const m = await this.load(docId);
+      if (!m.draft?.entries.length || m.pending.length) return [];
+      const out = await this.save(docId);
+      if (out) return out.warnings;
+    }
+    return [];
+  }
+
+  /** 存为版本: the document as it is now (changes not yet written are saved first), kept as a new document under it. */
+  async saveVersion(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+    const warnings = await this.persist(docId);
+    return { meta: await this.docs.saveVersion(docId, name), warnings };
   }
 
   /** Identifies the content a preview/rows response came from (changes on every draft or file change). */
@@ -442,6 +487,7 @@ export class DraftService {
     if (diff && mode === "draft") diff.removedRows = []; // ghosts only while reviewing
     const { rows, formulas, styles } = this.slice(s, 0, PREVIEW_WINDOW);
     const entries = m.draft?.entries ?? [];
+    const history = this.opts.autosave ? await this.docs.history(docId) : null;
     return {
       sheets: state.sheets.map((x) => ({ name: x.name, hidden: x.hidden, rowCount: x.rowCount, colCount: x.colCount })),
       sheet: s.name,
@@ -458,8 +504,9 @@ export class DraftService {
       draft: {
         mode,
         entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author, status: e.status })),
-        canUndo: mode !== "review" && canUndo(m.draft),
-        canRedo: mode !== "review" && canRedo(m.draft),
+        // With autosave, undo and redo walk the document's history instead of the draft.
+        canUndo: mode !== "review" && (history ? history.undo.length > 0 : canUndo(m.draft)),
+        canRedo: mode !== "review" && (history ? history.redo.length > 0 : canRedo(m.draft)),
       },
     };
   }

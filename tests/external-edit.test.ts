@@ -27,7 +27,7 @@ function editor(events: ExternalImport[], opened: string[] = [], errors: string[
     store,
     render: async (id, d, stem) => (await (await serviceFor(id)).render(id, (ext) => path.join(d, `${stem}.${ext}`))).path,
     draftVersion: async (id) => {
-      const d = await excel.drafts.read(id);
+      const d = await (await serviceFor(id)).drafts.read(id);
       return d?.entries.length ? d.version : null;
     },
     validate: async (file) => {
@@ -68,14 +68,15 @@ async function edited(file: string, text: string) {
 }
 
 describe("open in the desktop client", () => {
-  it("opens a named copy; saves there become one version, updated in place until something builds on it", async () => {
+  it("opens a named copy; each save there replaces the document and is one history entry", async () => {
     const src = path.join(dir, "报告.docx");
     await makeSampleDocx(src);
     const id = (await store.importFile(src)).id;
     const original = await readFile(store.filePath(await store.get(id)));
     const events: ExternalImport[] = [];
     const opened: string[] = [];
-    const ed = editor(events, opened);
+    const errors: string[] = [];
+    const ed = editor(events, opened, errors);
 
     await ed.open(id);
     const copy = opened[0]!;
@@ -91,30 +92,32 @@ describe("open in the desktop client", () => {
 
     await clientSave(copy, await edited(copy, "客户端里改的第一版"));
     await until(() => events.length === 1);
-    const v = events[0]!;
-    expect(v).toMatchObject({ sourceId: id, updated: false, name: "报告（客户端编辑）.docx", sourceHasDraft: false });
-    const meta = await store.get(v.docId);
-    expect(meta.source).toMatchObject({ kind: "derived", parentIds: [id], tool: "client" });
-    expect(paraText((await readDocx(store.filePath(meta))).blocks[2] as Para)).toBe("客户端里改的第一版");
-    expect((await readFile(store.filePath(await store.get(id)))).equals(original)).toBe(true);
+    expect(events[0]).toEqual({ docId: id, name: "报告.docx" });
+    expect(paraText((await readDocx(store.filePath(await store.get(id)))).blocks[2] as Para)).toBe("客户端里改的第一版");
+    // No new document: the replaced content is a history entry of this one.
+    expect((await store.list()).filter((d) => !d.backupOf && d.rootId === id)).toHaveLength(1);
+    const [backup] = (await store.list()).filter((d) => d.backupOf === id);
+    expect(backup!.change).toMatchObject({ kind: "client", summary: "在客户端中修改" });
+    expect((await readFile(store.filePath(backup!))).equals(original)).toBe(true);
 
-    // Saving again updates that version.
+    // Saving again is another entry.
     await clientSave(copy, await edited(copy, "第二版"));
     await until(() => events.length === 2);
-    expect(events[1]).toMatchObject({ docId: v.docId, updated: true });
-    expect(paraText((await readDocx(store.filePath(await store.get(v.docId)))).blocks[2] as Para)).toBe("第二版");
-    expect((await store.get(v.docId)).size).toBe((await stat(store.filePath(await store.get(v.docId)))).size);
+    expect(paraText((await readDocx(store.filePath(await store.get(id)))).blocks[2] as Para)).toBe("第二版");
+    expect((await store.get(id)).size).toBe((await stat(store.filePath(await store.get(id)))).size);
+    expect((await store.history(id)).undo).toHaveLength(2);
 
-    // Once the version has its own draft, the next save is a new version.
-    await word.addEntry(v.docId, { author: "agent", label: "删", ops: [{ kind: "delete", ids: ["b4"] }] });
-    await clientSave(copy, await edited(copy, "第三版"));
-    await until(() => events.length === 3);
-    expect(events[2]!.updated).toBe(false);
-    expect(events[2]!.docId).not.toBe(v.docId);
-
-    // Opening the session's version reopens the same copy.
-    await ed.open(events[2]!.docId);
+    // The copy still shows the document: opening again reuses it.
+    await ed.open(id);
     expect(opened.at(-1)).toBe(copy);
+
+    // While the document has changes not yet written (a draft), a save there isn't imported.
+    await word.addEntry(id, { author: "agent", label: "删", ops: [{ kind: "delete", ids: ["b4"] }] });
+    await clientSave(copy, await edited(copy, "第三版"));
+    await until(() => errors.length === 1);
+    expect(errors[0]).toMatch(/待确认的 AI 修改/);
+    expect(events).toHaveLength(2);
+    await word.drop(id);
     ed.close();
   });
 
@@ -171,7 +174,7 @@ describe("open in the desktop client", () => {
     const second = editor(events);
     await second.restore();
     await until(() => events.length === 1);
-    expect(events[0]).toMatchObject({ sourceId: id, updated: false });
+    expect(events[0]).toMatchObject({ docId: id });
     second.close();
   });
 });

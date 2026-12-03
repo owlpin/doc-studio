@@ -1,4 +1,5 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { formatForPath, type DocFormat } from "./formats/registry";
@@ -13,6 +14,45 @@ export type DocSource =
     }
   | { kind: "derived"; parentIds: string[]; tool: string; summary: string };
 
+/**
+ * An imported document bound to the file it came from (`docs/<id>/link.json`, written by the desktop
+ * app only). The workspace file stays a snapshot of it: readers never touch the original. Saving writes
+ * the snapshot back to `path`; the desktop app follows renames (same folder, same file id) and pulls
+ * in edits made outside.
+ */
+export type DocLink = {
+  path: string;
+  /** Volume and file id (stat bigint, as strings: NTFS ids exceed 2^53). */
+  dev: string;
+  ino: string;
+  /** size and mtime last seen, to skip hashing an unchanged file. */
+  size: number;
+  mtimeMs: number;
+  /** size:sha1 of the content the snapshot was last synced with (from or to the original). */
+  sig: string;
+  /** The original changed but the document had unsaved changes: not pulled in yet. */
+  stale?: boolean;
+  /** The original can't be found (moved elsewhere or deleted). */
+  missing?: boolean;
+  /** The last save couldn't be written to the original (e.g. locked): written once possible. */
+  unpushed?: boolean;
+};
+
+/**
+ * One recorded change of a document (see DocumentStore.overwrite): kept on the backup of the content
+ * it replaced, so a backup and the next one (or the document itself) are that change's before and after.
+ */
+export type DocChange = {
+  kind: "edit" | "client" | "original" | "restore" | "undo" | "redo";
+  summary: string;
+  /** For edits: made by the AI or by the user. */
+  author?: "agent" | "user";
+  at: string;
+};
+
+/** Undo/redo stacks of a document (`docs/<id>/history.json`): ids of its backups, newest last. */
+export type DocHistory = { undo: string[]; redo: string[] };
+
 export type DocMeta = {
   id: string;
   name: string;
@@ -25,6 +65,8 @@ export type DocMeta = {
   source: DocSource;
   /** Set on the automatic backup kept when the document with this id was saved over. Hidden from lists. */
   backupOf?: string;
+  /** On a backup: the change that replaced this content. */
+  change?: DocChange;
   /** When the file was last saved over in place. */
   savedAt?: string;
   /**
@@ -32,10 +74,12 @@ export type DocMeta = {
    * reference material, kept out of the workspace lists.
    */
   external?: boolean;
+  /** Bound to the original file (imports only); `name` is that file's current name. */
+  link?: DocLink;
 };
 
-/** Backups kept per document; older ones are removed on the next save. */
-const KEEP_BACKUPS = 5;
+/** Backups (history entries) kept per document; older ones are removed on the next change. */
+export const KEEP_BACKUPS = 50;
 
 const ID_PATTERN = /^d_[a-z0-9]{6,32}$/;
 
@@ -43,8 +87,8 @@ export class DocNotFoundError extends Error {}
 
 /**
  * The workspace: one directory per document version, `docs/<id>/{meta.json,file.<ext>}`.
- * Originals are copied in on import and never modified; every change creates a new
- * document whose `source.parentIds` records lineage. All paths stay inside `root`.
+ * Imports are copied in (a bound import keeps its snapshot in step with the original, see DocLink);
+ * every change creates a new document whose `source.parentIds` records lineage. All paths stay inside `root`.
  */
 export class DocumentStore {
   readonly root: string;
@@ -80,6 +124,13 @@ export class DocumentStore {
   }
 
   async get(id: string): Promise<DocMeta> {
+    const meta = await this.rawMeta(id);
+    const link = await this.readLink(id);
+    return link ? { ...meta, link, name: safeDocName(path.basename(link.path)) } : meta;
+  }
+
+  /** meta.json as stored, without the link: what writers of meta.json start from. */
+  private async rawMeta(id: string): Promise<DocMeta> {
     try {
       return JSON.parse(await readFile(path.join(this.dirOf(id), "meta.json"), "utf8")) as DocMeta;
     } catch (error) {
@@ -88,7 +139,45 @@ export class DocumentStore {
     }
   }
 
-  async importFile(sourcePath: string, opts: { external?: boolean } = {}): Promise<DocMeta> {
+  async readLink(id: string): Promise<DocLink | null> {
+    try {
+      return JSON.parse(await readFile(path.join(this.dirOf(id), "link.json"), "utf8")) as DocLink;
+    } catch (error) {
+      if (error instanceof DocNotFoundError) throw error;
+      return null;
+    }
+  }
+
+  async writeLink(id: string, link: DocLink): Promise<void> {
+    const clean: DocLink = { ...link };
+    if (!clean.stale) delete clean.stale;
+    if (!clean.missing) delete clean.missing;
+    if (!clean.unpushed) delete clean.unpushed;
+    await writeJsonAtomic(path.join(this.dirOf(id), "link.json"), clean);
+  }
+
+  /** The document bound to `file` (same path, or same file id), if any. */
+  async findLinked(file: string): Promise<DocMeta | null> {
+    const st = await stat(file, { bigint: true }).catch(() => null);
+    const resolved = path.resolve(file);
+    for (const d of await this.list()) {
+      if (!d.link) continue;
+      if (path.resolve(d.link.path) === resolved) return d;
+      if (st && d.link.dev === String(st.dev) && d.link.ino === String(st.ino)) return d;
+    }
+    return null;
+  }
+
+  /**
+   * Import a file: copied into the workspace. With `link`, the document is bound to the original
+   * (see DocLink); importing an already bound file returns its document.
+   */
+  async importFile(sourcePath: string, opts: { external?: boolean; link?: boolean } = {}): Promise<DocMeta> {
+    const linkable = opts.link && !opts.external && path.extname(sourcePath).toLowerCase() !== ".doc";
+    if (linkable) {
+      const existing = await this.findLinked(sourcePath);
+      if (existing) return existing;
+    }
     const legacyDoc = path.extname(sourcePath).toLowerCase() === ".doc";
     const { format, ext } = legacyDoc ? { format: "word" as const, ext: "docx" } : formatForPath(sourcePath, { reference: opts.external });
     const id = newId();
@@ -116,8 +205,24 @@ export class DocumentStore {
       source: { kind: "import", originalPath: sourcePath, ...(convertedFrom ? { convertedFrom } : {}) },
       ...(opts.external ? { external: true } : {}),
     };
-    await writeJsonAtomic(path.join(dir, "meta.json"), meta);
-    return meta;
+    try {
+      if (linkable) {
+        const st = await stat(sourcePath, { bigint: true });
+        await this.writeLink(id, {
+          path: path.resolve(sourcePath),
+          dev: String(st.dev),
+          ino: String(st.ino),
+          size: Number(st.size),
+          mtimeMs: Number(st.mtimeMs),
+          sig: await fileSignature(target),
+        });
+      }
+      await writeJsonAtomic(path.join(dir, "meta.json"), meta);
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true });
+      throw error;
+    }
+    return linkable ? this.get(id) : meta;
   }
 
   /** Create a derived document. `write` receives the target file path to fill. */
@@ -157,26 +262,33 @@ export class DocumentStore {
   }
 
   /**
-   * Replace a document's file with `sourcePath` (an external edit of a version nothing else
-   * builds on yet). Atomic: readers see the old file or the new one.
+   * Save `sourcePath` over document `id` in place, keeping the old file as a hidden backup (same
+   * lineage, `backupOf: id`) that records `change`: the backups are the document's history. Only the
+   * newest KEEP_BACKUPS are kept. `ext` changes the file type (an .xls saved as .xlsx); a document
+   * bound to an original of the old type is unbound. `stack` says how the undo/redo stacks move
+   * (default: a new change, which can be undone and clears redo).
    */
-  /**
-   * Save `sourcePath` over document `id` in place, keeping the old file as a hidden backup
-   * version (same lineage, `backupOf: id`). Only the newest KEEP_BACKUPS backups are kept.
-   */
-  async overwrite(id: string, sourcePath: string): Promise<DocMeta> {
-    const meta = await this.get(id);
+  async overwrite(
+    id: string,
+    sourcePath: string,
+    change: Omit<DocChange, "at"> = { kind: "edit", summary: "" },
+    opts: { ext?: string; stack?: (h: DocHistory, backupId: string) => DocHistory } = {},
+  ): Promise<DocMeta> {
+    // The backup is a plain workspace document: no link, named after the current name.
+    const meta = { ...(await this.rawMeta(id)), name: (await this.get(id)).name };
     const backupId = newId();
     const backupDir = this.dirOf(backupId);
     await mkdir(backupDir, { recursive: true });
+    const at = new Date().toISOString();
     try {
       await copyFile(this.filePath(meta), path.join(backupDir, `file.${meta.ext}`));
       const backup: DocMeta = {
         ...meta,
         id: backupId,
         name: derivedName(meta.name, "保存前", meta.ext),
-        createdAt: new Date().toISOString(),
+        createdAt: at,
         backupOf: id,
+        change: { ...change, at },
         // An import's backup keeps its lineage through rootId; it has no parents of its own.
         source: meta.source.kind === "derived" ? meta.source : { kind: "derived", parentIds: [], tool: "backup", summary: "保存前的备份" },
       };
@@ -186,14 +298,80 @@ export class DocumentStore {
       await rm(backupDir, { recursive: true, force: true });
       throw error;
     }
-    const next = await this.replaceFile(id, sourcePath, { savedAt: new Date().toISOString() });
+    const ext = opts.ext && opts.ext !== meta.ext ? opts.ext : undefined;
+    const next = ext ? await this.replaceWithType(id, sourcePath, ext, at) : await this.replaceFile(id, sourcePath, { savedAt: at });
+    const history = await this.history(id);
+    const stacked = (opts.stack ?? pushChange)(history, backupId);
     const backups = (await this.list()).filter((d) => d.backupOf === id);
-    for (const old of backups.slice(0, Math.max(0, backups.length - KEEP_BACKUPS))) await this.remove(old.id);
+    const dropped = new Set(backups.slice(0, Math.max(0, backups.length - KEEP_BACKUPS)).map((b) => b.id));
+    for (const old of dropped) await this.remove(old);
+    await this.writeHistory(id, { undo: stacked.undo.filter((b) => !dropped.has(b)), redo: stacked.redo.filter((b) => !dropped.has(b)) });
     return next;
   }
 
-  async replaceFile(id: string, sourcePath: string, patch: Partial<Pick<DocMeta, "savedAt">> = {}): Promise<DocMeta> {
+  /**
+   * 存为版本: copy the document as it is now into a new document derived from it (shown under it,
+   * with a history of its own). `name` defaults to "原名（版本 N）".
+   */
+  async saveVersion(id: string, name?: string): Promise<DocMeta> {
     const meta = await this.get(id);
+    const stem = name?.trim() || (await this.nextVersionName(id));
+    return this.create({
+      name: stem.toLowerCase().endsWith(`.${meta.ext}`) ? stem : `${stem}.${meta.ext}`,
+      ext: meta.ext,
+      parentIds: [id],
+      tool: "version",
+      summary: "存为版本",
+      write: (target) => copyFile(this.filePath(meta), target),
+    });
+  }
+
+  /** Default name of the next version of `id` (what saveVersion uses without a name). */
+  async nextVersionName(id: string): Promise<string> {
+    const meta = await this.get(id);
+    const n = (await this.list()).filter((d) => d.rootId === meta.rootId && !d.backupOf && d.source.kind === "derived" && d.source.tool === "version").length + 1;
+    return derivedName(meta.name, `版本 ${n}`, meta.ext).replace(/\.[^.]+$/, "");
+  }
+
+  /** The document's undo/redo stacks (backup ids, newest last). */
+  async history(id: string): Promise<DocHistory> {
+    try {
+      const h = JSON.parse(await readFile(path.join(this.dirOf(id), "history.json"), "utf8")) as Partial<DocHistory>;
+      return { undo: Array.isArray(h.undo) ? h.undo : [], redo: Array.isArray(h.redo) ? h.redo : [] };
+    } catch (error) {
+      if (error instanceof DocNotFoundError) throw error;
+      return { undo: [], redo: [] };
+    }
+  }
+
+  private async writeHistory(id: string, h: DocHistory): Promise<void> {
+    await writeJsonAtomic(path.join(this.dirOf(id), "history.json"), h);
+  }
+
+  /** Replace the file with one of another type: the name follows, a binding to the old original goes. */
+  private async replaceWithType(id: string, sourcePath: string, ext: string, savedAt: string): Promise<DocMeta> {
+    const meta = await this.rawMeta(id);
+    const { format } = formatForPath(`x.${ext}`);
+    const target = path.join(this.dirOf(id), `file.${ext}`);
+    const tmp = tmpName(target);
+    try {
+      await copyFile(sourcePath, tmp);
+      await rename(tmp, target);
+    } catch (error) {
+      await rm(tmp, { force: true }).catch(() => {});
+      throw error;
+    }
+    const current = await this.get(id);
+    const name = safeDocName(`${current.name.replace(/\.[^.]+$/, "")}.${ext}`);
+    const next: DocMeta = { ...meta, name, format, ext, savedAt, size: (await stat(target)).size };
+    await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), next);
+    await rm(this.filePath(meta), { force: true });
+    await rm(path.join(this.dirOf(id), "link.json"), { force: true });
+    return this.get(id);
+  }
+
+  async replaceFile(id: string, sourcePath: string, patch: Partial<Pick<DocMeta, "savedAt">> = {}): Promise<DocMeta> {
+    const meta = await this.rawMeta(id);
     const target = this.filePath(meta);
     // Random, not just the pid: worker threads share it.
     const tmp = tmpName(target);
@@ -206,13 +384,27 @@ export class DocumentStore {
     }
     const next: DocMeta = { ...meta, ...patch, size: (await stat(target)).size };
     await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), next);
-    return next;
+    return this.get(id);
   }
 
   async remove(id: string): Promise<void> {
     await rm(this.dirOf(id), { recursive: true, force: true });
   }
 }
+
+/** size:sha1, streamed so a large workbook is neither held in memory nor hashed in one block. */
+export async function fileSignature(file: string): Promise<string> {
+  const hash = createHash("sha1");
+  let size = 0;
+  for await (const chunk of createReadStream(file)) {
+    size += (chunk as Buffer).length;
+    hash.update(chunk as Buffer);
+  }
+  return `${size}:${hash.digest("hex")}`;
+}
+
+/** A new change: it can be undone, and what was undone before can no longer be redone. */
+const pushChange = (h: DocHistory, backupId: string): DocHistory => ({ undo: [...h.undo, backupId], redo: [] });
 
 function newId(): string {
   return `d_${Date.now().toString(36)}${randomBytes(4).toString("hex")}`;

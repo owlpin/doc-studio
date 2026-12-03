@@ -23,8 +23,8 @@ const STEPS: Step[] = [
   {
     targets: ["doc-list"],
     side: "right",
-    title: "原文件不会被改动",
-    body: "导入的是一份副本。AI 的每次整理、生成都会成为新版本，挂在原文档下面，可以随时回看、对比。",
+    title: "每次修改都有记录",
+    body: "AI 的每次修改都会自动保存，并记进这个文档的历史，可以随时逐条对比、撤销或恢复。想留一个阶段性的版本，在预览右上角「⋯」里点「存为版本」。",
   },
   {
     targets: ["chat-input"],
@@ -35,8 +35,8 @@ const STEPS: Step[] = [
   {
     targets: ["preview-toolbar", "preview"],
     side: "bottom",
-    title: "审阅 AI 的修改",
-    body: `AI 改动的地方会标出来，不满意可以撤销。满意后点「保存」；要把文件存到电脑上，点右上角「另存为」。也能用 Excel / WPS / Word 打开继续编辑。`,
+    title: "查看 AI 的修改",
+    body: `AI 的修改直接生效并自动保存，不满意按撤销（${MOD}Z）。点「历史」能看到每次改了什么；要把文件存到电脑上，点右上角「另存为」。也能用 Excel / WPS / Word 打开继续编辑。`,
   },
   {
     targets: ["settings"],

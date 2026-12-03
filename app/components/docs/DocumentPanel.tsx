@@ -1,4 +1,4 @@
-import { ChevronRight, FileInput, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
+import { ChevronRight, FileInput, FileQuestion, FolderSearch, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -245,6 +245,8 @@ function DocRow({
 }) {
   const { Icon, color } = docIcon(doc.format);
   const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
+  const missing = Boolean(doc.link?.missing);
+  const fail = (e: Error) => window.alert(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
   return (
     <div
       role="button"
@@ -260,7 +262,7 @@ function DocRow({
         e.dataTransfer.effectAllowed = "copy";
       }}
       className={cn("group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/5", active && "bg-foreground/[0.07]")}
-      title={summary ?? doc.name}
+      title={summary ?? (doc.link ? (missing ? `找不到原文件：${doc.link.path}` : doc.link.path) : doc.name)}
     >
       {fold !== undefined && (
         <span className="-mr-1 -ml-1 flex size-5 shrink-0 items-center justify-center">
@@ -285,7 +287,13 @@ function DocRow({
       <Icon className={cn("mt-0.5 size-4 shrink-0", color, child && "size-3.5")} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={cn("truncate", child && "text-xs")}>{doc.name}</span>
+          <span className={cn("truncate", child && "text-xs", missing && "text-muted-foreground line-through")}>{doc.name}</span>
+          {missing && (
+            <span className="flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1 text-[10px] leading-4 text-amber-700 dark:text-amber-400">
+              <FileQuestion className="size-3" />
+              找不到原文件
+            </span>
+          )}
           {fold && !fold.open && (
             <span className="shrink-0 rounded bg-foreground/[0.06] px-1 text-[10px] leading-4 text-muted-foreground" title={`${fold.count} 个版本已收起`}>
               {fold.count} 个版本
@@ -294,7 +302,7 @@ function DocRow({
           {draft && (
             <span
               className={cn("size-1.5 shrink-0 rounded-full", draft.pending ? "bg-amber-500" : "bg-sky-500")}
-              title={draft.pending ? `${draft.pending} 处 AI 修改待确认` : `${draft.changes} 处未保存的修改`}
+              title={draft.pending ? `${draft.pending} 处 AI 修改待确认` : "正在保存修改…"}
             />
           )}
           {activity === "busy" && (
@@ -310,6 +318,21 @@ function DocRow({
         </div>
         {summary && <div className="line-clamp-1 text-[11px] text-muted-foreground">{summary}</div>}
       </div>
+      {doc.link && (
+        <button
+          type="button"
+          aria-label={missing ? "重新定位原文件" : "在文件夹中显示"}
+          title={missing ? "重新定位原文件…" : "在文件夹中显示原文件"}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (missing) void bridge?.relocate(doc.id).catch(fail);
+            else void bridge?.revealOriginal(doc.id).catch(fail);
+          }}
+          className={cn("shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground", missing ? "text-amber-600" : "invisible group-hover:visible")}
+        >
+          <FolderSearch className="size-3.5" />
+        </button>
+      )}
       {onCompare && (
         <button
           type="button"

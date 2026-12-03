@@ -26,7 +26,11 @@ export default defineTool({
 
     const doc = await loadExcelDoc(docId);
     if (doc.draft.draft?.entries.length)
-      throw new Error(`「${doc.meta.name}」有未保存的修改，请先保存为新版本，再把图表放进工作簿。`);
+      throw new Error(
+        doc.draft.pending.length
+          ? `「${doc.meta.name}」有待用户确认的修改，请先让用户在预览中接受或拒绝，再把图表放进工作簿。`
+          : `「${doc.meta.name}」有未保存的修改，请稍后再把图表放进工作簿。`,
+      );
     const chartSheet = uniqueSheetName(`图表-${chart.title}`, doc.wb.sheets.map((s) => s.name));
     const laid = chartOnSheet(chart, chartSheet);
     const sheetGrid: SheetGrid = {

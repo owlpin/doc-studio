@@ -1,8 +1,8 @@
 import type { DocMeta } from "@/lib/bridge";
 
-/** A document created blank in the app that nothing has been written to yet (client saves become separate versions). */
-export function isBlankDoc(doc: Pick<DocMeta, "source"> | null | undefined, draft?: { changes: number } | null): boolean {
-  return !!doc && doc.source.kind === "derived" && doc.source.tool === "new" && !draft?.changes;
+/** A document created blank in the app that nothing has been written to yet (every change is saved, which sets savedAt). */
+export function isBlankDoc(doc: Pick<DocMeta, "source" | "savedAt"> | null | undefined, draft?: { changes: number } | null): boolean {
+  return !!doc && doc.source.kind === "derived" && doc.source.tool === "new" && !doc.savedAt && !draft?.changes;
 }
 
 /** Example requests for a blank document, by format. */

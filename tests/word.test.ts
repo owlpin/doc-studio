@@ -373,7 +373,7 @@ describe("word drafts and edit tools", async () => {
     const { out, text } = await run(editTool, { docId, label: "润色概述", edits });
     expect(out.status).toBe("applied");
     expect(out.changes).toMatchObject({ rewritten: 3, inserted: 1 });
-    expect(text).toContain("已直接应用");
+    expect(text).toContain("已修改");
     expect(out.newIds).toHaveLength(1);
     expect((await run(readTool, { docId, from: "b2", to: "b2" })).text).toContain("大幅增长");
 
@@ -393,9 +393,11 @@ describe("word drafts and edit tools", async () => {
     expect(fmt.out.status).toBe("applied");
 
     const saved = await run(saveTool, { docId });
-    expect(saved.out.name).toBe("报告（编辑）.docx");
+    expect(saved.out.name).toBe("报告（版本 1）.docx");
+    // Changes not yet written are saved to the document first; the version is a copy of it.
     expect(await wordDrafts().drafts.read(docId)).toBeNull();
-    expect((await fs.readFile(s.filePath(await s.get(docId)))).equals(original)).toBe(true);
+    expect((await fs.readFile(s.filePath(await s.get(docId)))).equals(original)).toBe(false);
+    expect(await s.get(saved.out.newDocId)).toMatchObject({ source: { kind: "derived", parentIds: [docId], tool: "version" } });
     const doc = await readDocx(s.filePath(await s.get(saved.out.newDocId)));
     const texts = doc.blocks.filter((b) => b.type === "p").map((b) => paraText(p(b)));
     expect(texts).toContain("本季度收入大幅增长 20%，详见官网⟦脚注1⟧。");

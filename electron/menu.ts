@@ -37,10 +37,8 @@ export function installMenu({ isDev }: { isDev: boolean }) {
     { label: "新建文档…", click: () => sendCommand("newDoc") },
     { label: "导入文件…", accelerator: "CmdOrCtrl+O", click: () => sendCommand("import") },
     { type: "separator" },
-    { label: "保存", accelerator: "CmdOrCtrl+S", click: () => sendCommand("save") },
-    { label: "保存为新版本", accelerator: "Alt+CmdOrCtrl+S", click: () => sendCommand("saveVersion") },
+    { label: "存为版本…", accelerator: "Alt+CmdOrCtrl+S", click: () => sendCommand("saveVersion") },
     { label: "另存为…", accelerator: "Shift+CmdOrCtrl+S", click: () => sendCommand("saveAs") },
-    { label: "放弃未保存的修改", click: () => sendCommand("discard") },
     { type: "separator" },
     { label: "在外部程序中打开", accelerator: "Shift+CmdOrCtrl+O", click: () => sendCommand("openExternal") },
   ];

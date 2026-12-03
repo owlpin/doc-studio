@@ -53,7 +53,7 @@ export default defineTool({
     ];
     if (out.draft)
       parts.push(
-        `该文档有未保存的草稿：${out.draft.changes} 项修改（${out.draft.pending} 项待用户确认；最近：${out.draft.labels.join("、")}）。以下内容已包含草稿修改。`,
+        `该文档有 ${out.draft.pending ? `${out.draft.pending} 项修改待用户确认` : `${out.draft.changes} 项修改还没写入文件`}（最近：${out.draft.labels.join("、")}）。以下内容已包含这些修改。`,
       );
     for (const s of out.sheets) {
       parts.push(

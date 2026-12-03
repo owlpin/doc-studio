@@ -207,7 +207,7 @@ app.whenReady().then(async () => {
   installPermissionHandlers();
   // Unpackaged, `eve dev` (started by Vite) finds the key broker through a file it writes.
   if (devUrl) void startKeyBroker().catch((error) => console.error("[doc-studio] key broker:", error));
-  registerIpc({
+  const ipc = registerIpc({
     store,
     isDev: Boolean(devUrl),
     appUrl,
@@ -217,7 +217,7 @@ app.whenReady().then(async () => {
   installMenu({ isDev: Boolean(devUrl) });
   // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
   initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(updateUrlOverride())) && !devEnv("DOC_STUDIO_EXPORT_PDF") });
-  await watchDocs(store);
+  await watchDocs(store, ipc.onDocSaved);
   if (!devUrl) {
     registerAppProtocol();
     // Start eve alongside the window instead of before it: the renderer loads its static files

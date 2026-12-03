@@ -352,8 +352,7 @@ export function App() {
   useEffect(() => {
     if (!bridge) return;
     const offImported = bridge.onExternalImported((e) => {
-      flash(`${e.updated ? "已更新" : "已从客户端导入修改"}：${e.name}${e.sourceHasDraft ? "（原文档里还没保存的 AI 修改仍保留）" : ""}`);
-      setActiveId((cur) => (cur === e.sourceId || cur === e.docId ? e.docId : cur));
+      flash(`已导入客户端中的修改：${e.name}（可在「历史」中对比或撤销）`);
     });
     const offError = bridge.onExternalError(flash);
     return () => {
@@ -419,7 +418,9 @@ export function App() {
     if (
       !bridge ||
       !window.confirm(
-        `从工作区移除「${doc.name}」？（不会影响你电脑上的原始文件）`,
+        doc.link
+          ? `从列表移除「${doc.name}」？（不会删除电脑上的文件，之后可以重新导入）`
+          : `从工作区移除「${doc.name}」？（不会影响你电脑上的原始文件）`,
       )
     )
       return;

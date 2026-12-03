@@ -26,7 +26,7 @@ export type WordMaterialized = {
   pending: DraftEntry<WordOp>[];
 };
 
-export type WordEntryResult = { entry: DraftEntry<WordOp>; logs: string[]; diff: WordDiff; after: Block[] };
+export type WordEntryResult = { entry: DraftEntry<WordOp>; logs: string[]; diff: WordDiff; after: Block[]; warnings: string[] };
 
 const KEEP_DOCS = 4;
 
@@ -48,6 +48,8 @@ export class WordDraftService {
   constructor(
     readonly docs: DocumentStore,
     private readonly read: (path: string) => Promise<WordDoc> = readDocx,
+    /** Write every change to the file as it is made (one history entry each); the draft only buffers it. */
+    private readonly opts: { autosave?: boolean } = {},
   ) {
     this.drafts = new DraftStore<WordOp>(docs.root);
   }
@@ -76,7 +78,7 @@ export class WordDraftService {
 
   /** Append a change. Throws (and records nothing) if an op doesn't apply. */
   async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: WordOp[]}): Promise<WordEntryResult> {
-    return this.drafts.update(docId, async (draft) => {
+    const result = await this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       if (m.meta.external) throw new Error(`「${m.meta.name}」是从电脑临时引用的文件，只能读取，不能修改。需要修改时请让用户先把它导入工作区。`);
       const before = m.current;
@@ -96,8 +98,13 @@ export class WordDraftService {
       };
       draft.entries.push(entry);
       startOver(draft);
-      return { entry, logs, diff, after };
+      return { entry, logs, diff, after, warnings: [] as string[] };
     });
+    if (this.opts.autosave && result.entry.status === "applied") {
+      result.warnings = await this.persist(docId);
+      result.logs.push(...result.warnings.map((w) => `注意：${w}`));
+    }
+    return result;
   }
 
   /** Accept every pending entry; with `expected` (what the user was shown), refused if they differ. */
@@ -110,6 +117,7 @@ export class WordDraftService {
       }
       for (const e of d.entries) e.status = "applied";
     });
+    if (this.opts.autosave) await this.persist(docId);
   }
 
   /**
@@ -264,18 +272,45 @@ export class WordDraftService {
     return { meta, warnings };
   }
 
-  /** Save accepted changes over the document itself (the old file is kept as a hidden backup). */
-  async save(docId: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+  /**
+   * Write the draft's accepted changes over the document itself (the old file is kept as a backup:
+   * one history entry) and clear the draft. Resolves to null when the draft changed during the write.
+   */
+  async save(docId: string): Promise<{ meta: DocMeta; warnings: string[] } | null> {
     const m = await this.load(docId);
     if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
-    if (!m.draft?.entries.length) throw new Error("没有需要保存的修改");
+    const entries = m.draft?.entries ?? [];
+    if (!entries.length) throw new Error("没有需要保存的修改");
     const lostRevisions = revisionsLost(m.initial.blocks, m.applied);
-    const out = await saveInPlace(this.docs, this.drafts, m, async (outPath) => {
-      await writeDocx({ base: m.path, initial: m.initial, final: m.applied, outPath });
-      return [];
-    });
-    if (lostRevisions) out.warnings.push("改写过的段落中原有的修订标记已按「接受修订」处理");
+    const out = await saveInPlace(
+      this.docs,
+      this.drafts,
+      m,
+      async (outPath) => {
+        await writeDocx({ base: m.path, initial: m.initial, final: m.applied, outPath });
+        return [];
+      },
+      { kind: "edit", summary: entries.map((e) => e.label).join("；").slice(0, 300), author: entries.at(-1)!.author },
+    );
+    if (out && lostRevisions) out.warnings.push("改写过的段落中原有的修订标记已按「接受修订」处理");
     return out;
+  }
+
+  /** Autosave: write whatever the draft holds now (retrying when a change arrives during the write). */
+  async persist(docId: string): Promise<string[]> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const m = await this.load(docId);
+      if (!m.draft?.entries.length || m.pending.length) return [];
+      const out = await this.save(docId);
+      if (out) return out.warnings;
+    }
+    return [];
+  }
+
+  /** 存为版本: the document as it is now (changes not yet written are saved first), kept as a new document under it. */
+  async saveVersion(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+    const warnings = await this.persist(docId);
+    return { meta: await this.docs.saveVersion(docId, name), warnings };
   }
 
   /** Everything the preview needs: the current content, highlights and the draft's state. */
@@ -293,6 +328,7 @@ export class WordDraftService {
       };
     }
     const entries = m.draft?.entries ?? [];
+    const history = this.opts.autosave ? await this.docs.history(docId) : null;
     return {
       blocks: previewBlocks(m.current),
       images: await previewImages(m.path, m.initial.blocks),
@@ -300,8 +336,9 @@ export class WordDraftService {
       draft: {
         mode,
         entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author, status: e.status })),
-        canUndo: mode !== "review" && canUndo(m.draft),
-        canRedo: mode !== "review" && canRedo(m.draft),
+        // With autosave, undo and redo walk the document's history instead of the draft.
+        canUndo: mode !== "review" && (history ? history.undo.length > 0 : canUndo(m.draft)),
+        canRedo: mode !== "review" && (history ? history.redo.length > 0 : canRedo(m.draft)),
       },
     };
   }

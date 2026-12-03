@@ -1,30 +1,28 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
-import { docIdSchema } from "../lib/schemas";
 import { wordDrafts } from "../lib/word-context";
+import { docIdSchema } from "../lib/schemas";
 
 export default defineTool({
   // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
   deferred: true,
-  label: { start: () => "保存为新版本" },
+  label: { start: () => "存为版本" },
   description:
-    "把 Word 文档草稿中已接受的修改保存为一个新版本 .docx（原文件不变，草稿随之清空）。只在用户明确要求保存时调用；" +
-    "如果还有待用户确认的修改会失败，此时请用户先在预览中接受或拒绝。",
+    "把文档当前的内容存为一个独立的版本（新文档，挂在原文档下面，之后可以分别修改、互相对比；原文档不变）。" +
+    "修改本来就会自动保存，只在用户明确要求「存为版本」「留一份」「另存一个版本」时调用。",
   inputSchema: z.object({
     docId: docIdSchema,
-    name: z.string().optional().describe("新文件名；默认「原名（编辑）.docx」"),
+    name: z.string().optional().describe("版本名，如「初稿」；默认「原名（版本 N）」"),
   }),
   async execute({ docId, name }) {
-    const service = wordDrafts();
-    const labels = ((await service.drafts.read(docId))?.entries ?? []).map((e) => e.label);
-    const { meta, warnings } = await service.commit(docId, name);
-    return { newDocId: meta.id, name: meta.name, parentId: docId, changes: labels, warnings };
+    const { meta, warnings } = await wordDrafts().saveVersion(docId, name);
+    return { newDocId: meta.id, name: meta.name, parentId: docId, warnings };
   },
   toModelOutput(out) {
     return {
       type: "text",
       value: [
-        `已保存为新版本「${out.name}」（docId ${out.newDocId}，来自 ${out.parentId}），包含 ${out.changes.length} 项修改。`,
+        `已存为版本「${out.name}」（docId ${out.newDocId}，来自 ${out.parentId}）。`,
         ...(out.warnings.length ? ["注意：", ...out.warnings.map((w) => `- ${w}`)] : []),
       ].join("\n"),
     };

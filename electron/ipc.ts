@@ -9,6 +9,7 @@ import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
+import { LinkConflictError, LinkedFiles } from "./linked-files";
 import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
 import { handle, printDocOf } from "./security";
@@ -51,24 +52,71 @@ export function registerIpc(opts: {
   const broadcast = (channel: string, payload: unknown) => {
     for (const w of BrowserWindow.getAllWindows()) w.webContents.send(channel, payload);
   };
-  // "Open in Word/Excel/WPS": a working copy whose saves come back as new versions.
+  // "Open in Word/Excel/WPS": a working copy whose saves come back into the document (one history entry each).
   const external = new ExternalEditor({
     store,
     render: (docId, dir, stem) => drafts.call("render", docId, dir, stem),
     draftVersion: (docId) => drafts.call("draftVersion", docId),
-    overwriteIfNoDraft: (docId, file) => drafts.call("overwriteIfNoDraft", docId, file),
+    overwriteIfNoDraft: (docId, file, change, ext) => drafts.call("overwriteIfNoDraft", docId, file, change, ext),
     validate: (file) => drafts.call("validate", file),
     openPath: (file) => shell.openPath(file),
     onImported: (e) => broadcast("docs:externalImported", e),
     onError: (message) => broadcast("docs:externalError", message),
   });
   void external.restore().catch((e) => console.error("[doc-studio] restoring client sessions:", e));
-  app.on("will-quit", () => external.close());
+  // Imported documents bound to their original file: renames followed, outside edits pulled in, saves written back.
+  const linked = new LinkedFiles({
+    store,
+    draftVersion: (docId) => drafts.call("draftVersion", docId),
+    overwriteIfNoDraft: (docId, file, change) => drafts.call("overwriteIfNoDraft", docId, file, change),
+    validate: (file) => drafts.call("validate", file),
+    // The preview of that document reloads.
+    onSynced: (docId) => broadcast("drafts:changed", docId),
+    onError: (message) => broadcast("docs:externalError", message),
+  });
+  void linked.start().catch((e) => console.error("[doc-studio] checking linked files:", e));
+  // Back from another app (Finder, Word…): look at the originals again.
+  app.on("browser-window-focus", () => void linked.checkAll().catch(() => {}));
+  app.on("will-quit", () => {
+    external.close();
+    linked.close();
+  });
+  const importLinked = async (p: string) => {
+    const meta = await store.importFile(p, { link: true });
+    if (meta.link) await linked.track(meta.id).catch(() => {});
+    return meta;
+  };
   handle("docs:createBlank", (_e, kind: string, name: string) => {
     if (kind !== "word" && kind !== "excel") throw new Error(`不支持新建 ${kind} 文档`);
     return createBlankDoc(store, kind, String(name ?? ""));
   });
-  handle("docs:openExternal", (_e, docId: string) => external.open(String(docId)));
+  handle("docs:openExternal", async (_e, docId: string) => {
+    const meta = await store.get(String(docId));
+    if (!meta.link) return external.open(meta.id);
+    // A bound document opens as itself: saves there come back through LinkedFiles.
+    if ((await drafts.call("draftVersion", meta.id)) !== null) throw new Error("有待确认的 AI 修改：请先在预览中接受或拒绝，再用客户端打开原文件");
+    if (meta.link.missing) throw new Error(`找不到「${meta.name}」的原文件，请先重新定位`);
+    const error = await shell.openPath(meta.link.path);
+    if (error) throw new Error(`没能打开「${meta.name}」：${error}。请确认本机装有可以打开 .${meta.ext} 文件的应用。`);
+  });
+  handle("docs:revealOriginal", async (_e, docId: string) => {
+    const meta = await store.get(String(docId));
+    if (!meta.link || meta.link.missing) throw new Error("找不到原文件");
+    shell.showItemInFolder(meta.link.path);
+  });
+  handle("docs:relocate", async (e, docId: string) => {
+    const meta = await store.get(String(docId));
+    if (!meta.link) throw new Error("这个文档没有关联电脑上的文件");
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const res = await dialog.showOpenDialog(win, {
+      title: `重新定位「${meta.name}」`,
+      defaultPath: path.dirname(meta.link.path),
+      properties: ["openFile"],
+      filters: [{ name: meta.name, extensions: [meta.ext] }],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    return linked.relocate(meta.id, res.filePaths[0]);
+  });
   handle("docs:clientApp", async (_e, docId: string) => {
     const meta = await store.get(String(docId));
     return clientAppFor(store.filePath(meta), meta.ext);
@@ -84,7 +132,7 @@ export function registerIpc(opts: {
       filters: IMPORT_FILTERS,
     });
     if (res.canceled) return [];
-    return Promise.all(res.filePaths.map((p) => store.importFile(p)));
+    return Promise.all(res.filePaths.map((p) => importLinked(p)));
   });
   // Files referenced in a chat message: copied in (the agent's tools read workspace documents) but
   // marked `external`, so they stay out of the document list.
@@ -120,7 +168,7 @@ export function registerIpc(opts: {
       }
       try {
         if (!(await stat(p)).isFile()) throw new Error("不是文件");
-        imported.push(await store.importFile(p));
+        imported.push(await importLinked(p));
       } catch (error) {
         errors.push(`${path.basename(p)}：${(error as Error).message}`);
       }
@@ -170,18 +218,35 @@ export function registerIpc(opts: {
   );
 
   // Drafts are written by the agent's tools (eve server); the preview only reviews, undoes and saves them.
-  handle("drafts:undo", (_e, docId: string) => drafts.call("undo", docId));
-  handle("drafts:redo", (_e, docId: string) => drafts.call("redo", docId));
   handle("drafts:accept", (_e, docId: string, expected?: string[]) =>
     drafts.call("accept", docId, Array.isArray(expected) ? expected.map(String) : undefined),
   );
   handle("drafts:reject", (_e, docId: string, entryId?: string, blockId?: string) =>
     drafts.call("reject", docId, entryId ?? undefined, blockId ? String(blockId) : undefined),
   );
-  handle("drafts:discard", (_e, docId: string) => drafts.call("discard", docId));
-  handle("drafts:commit", (_e, docId: string, name?: string) => drafts.call("commit", docId, name));
-  handle("drafts:save", (_e, docId: string) => drafts.call("save", docId));
-  handle("drafts:restoreBackup", (_e, docId: string, backupId: string) => drafts.call("restoreBackup", docId, String(backupId)));
+  // Each of these replaces the document's file: a bound original gets the new content too.
+  const thenPush = async <T>(docId: string, run: () => Promise<T>): Promise<T> => {
+    try {
+      await linked.assertInSync(docId);
+    } catch (e) {
+      // The original was just changed elsewhere: pull that in first (it becomes a history entry).
+      if (e instanceof LinkConflictError) void linked.check(docId).catch(() => {});
+      throw e;
+    }
+    const r = await run();
+    await linked.pushOut(docId);
+    return r;
+  };
+  handle("drafts:undo", (_e, docId: string) => thenPush(String(docId), () => drafts.call("undo", String(docId))));
+  handle("drafts:redo", (_e, docId: string) => thenPush(String(docId), () => drafts.call("redo", String(docId))));
+  handle("drafts:restoreBackup", (_e, docId: string, backupId: string) =>
+    thenPush(String(docId), () => drafts.call("restoreBackup", String(docId), String(backupId))),
+  );
+  // 存为版本: a new document copied from this one (accepting nothing: pending changes stay here).
+  handle("drafts:saveVersion", (_e, docId: string, name?: string) =>
+    drafts.call("saveVersion", String(docId), typeof name === "string" ? name : undefined),
+  );
+  handle("drafts:nextVersionName", (_e, docId: string) => drafts.call("nextVersionName", String(docId)));
   handle("drafts:summary", () => drafts.call("summary"));
 
 
@@ -271,14 +336,33 @@ export function registerIpc(opts: {
     const { balance, credits } = await owlpin.balance();
     return { balance, credits };
   });
+  return {
+    /** A document's file was replaced (e.g. the agent's autosave): a bound original gets the new content. */
+    onDocSaved: (docId: string) => void linked.check(docId).catch((e) => broadcast("docs:externalError", (e as Error).message)),
+  };
 }
 
 /** Notify renderers when documents are added/removed (imports or tool output from the eve server). */
-export async function watchDocs(store: DocumentStore): Promise<FSWatcher[]> {
+export async function watchDocs(store: DocumentStore, onDocSaved?: (docId: string) => void): Promise<FSWatcher[]> {
   await mkdir(store.docsDir, { recursive: true });
   let timer: NodeJS.Timeout | undefined;
+  const saved = new Map<string, NodeJS.Timeout>();
   const docsWatcher = watch(store.docsDir, { recursive: true }, (_event, filename) => {
-    if (filename && !String(filename).endsWith("meta.json") && String(filename).includes(path.sep)) return;
+    const f = String(filename ?? "");
+    // A document's meta.json is rewritten whenever its file is replaced.
+    const id = /^(d_[a-z0-9]+)[\\/]meta\.json$/.exec(f)?.[1];
+    if (id && onDocSaved) {
+      clearTimeout(saved.get(id));
+      saved.set(
+        id,
+        setTimeout(() => {
+          saved.delete(id);
+          onDocSaved(id);
+        }, 300),
+      );
+    }
+    // link.json: a bound original was renamed, went missing or came back.
+    if (filename && !f.endsWith("meta.json") && !f.endsWith("link.json") && f.includes(path.sep)) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       for (const w of BrowserWindow.getAllWindows()) w.webContents.send("docs:changed");

@@ -76,7 +76,7 @@ describe("tools", () => {
     expect(out.rowsAfter).toBe(4);
     expect(out.status).toBe("applied"); // agent edits apply directly (undo / 放弃 bring things back)
     expect(out.changes.removedRows).toBe(1);
-    expect(model.value).toMatch(/草稿/);
+    expect(model.value).toMatch(/已修改/);
     const after = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
     expect(after.equals(before)).toBe(true);
 
@@ -85,7 +85,7 @@ describe("tools", () => {
     expect(again.sheets[0].headerRow).toBe(2);
     expect(again.sheets[0].dataRows).toBe(4);
     expect(again.sheets[0].columns.find((c: any) => c.name === "销量").type).toBe("number");
-    expect(inspected.value).toMatch(/未保存的草稿/);
+    expect(inspected.value).toMatch(/还没写入文件/);
     await drafts().discard(docId);
   });
 

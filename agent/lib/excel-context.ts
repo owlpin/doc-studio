@@ -7,8 +7,13 @@ import { tableFromGrid, type Table } from "./formats/excel/table";
 export { store };
 
 let sharedDrafts: DraftService | undefined;
+/**
+ * Every change is written to the file as it is made (one history entry each). Tests of the draft engine
+ * turn it off (DOC_STUDIO_DRAFTS_ONLY=1, see vitest.config.ts) to look at changes before they are written.
+ */
+export const autosave = () => process.env.DOC_STUDIO_DRAFTS_ONLY !== "1";
 export function drafts(): DraftService {
-  return (sharedDrafts ??= new DraftService(store(), (p) => readWorkbook(p, { persist: true })));
+  return (sharedDrafts ??= new DraftService(store(), (p) => readWorkbook(p, { persist: true }), { autosave: autosave() }));
 }
 
 export type LoadedSheet = {

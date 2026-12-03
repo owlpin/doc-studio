@@ -31,7 +31,7 @@ export function describeChanges(c: ChangeSummary, logs: string[] = []): string {
 export function draftOutcome(out: { name: string; docId: string; status: "applied" | "pending"; changes: ChangeSummary; log?: string[] }): string {
   const what = describeChanges(out.changes, out.log);
   return out.status === "pending"
-    ? `已写入「${out.name}」（${out.docId}）的草稿：${what}。改动已在右侧预览中高亮，等待用户接受或拒绝；原文件不变。` +
-        "后续读取该文档会看到包含这些改动的内容。不要替用户保存，提醒用户确认后点「保存为新版本」。"
-    : `已直接应用到「${out.name}」（${out.docId}）的草稿：${what}。用户可撤销；保存前原文件不变。`;
+    ? `已写入「${out.name}」（${out.docId}）：${what}。改动已在右侧预览中高亮，等待用户接受或拒绝，接受后自动保存。` +
+        "后续读取该文档会看到包含这些改动的内容。"
+    : `已修改「${out.name}」（${out.docId}）：${what}。已自动保存并记入历史，用户可在「历史」中对比或撤销。`;
 }

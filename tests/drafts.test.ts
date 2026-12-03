@@ -1059,7 +1059,7 @@ describe("save in place", () => {
       service.addEntry(docId, { author: "user", label: `改 B3`, ops: [{ kind: "setCells", sheet: "销售", cells: [{ r: 2, c: 1, v }] }] });
 
     await edit("华东区");
-    const { meta } = await service.save(docId);
+    const { meta } = (await service.save(docId))!;
     expect(meta.id).toBe(docId);
     expect(meta.savedAt).toBeTruthy();
     expect(await service.drafts.read(docId)).toBeNull();
@@ -1070,13 +1070,9 @@ describe("save in place", () => {
     expect(backups).toHaveLength(1);
     expect(backups[0]!.rootId).toBe(docId);
     expect(await readFile(store.filePath(backups[0]!))).toEqual(before);
-
-    // Only the newest backups are kept.
-    for (let i = 0; i < 6; i++) {
-      await edit(`区${i}`);
-      await service.save(docId);
-    }
-    expect((await store.list()).filter((d) => d.backupOf === docId)).toHaveLength(5);
+    // The backup records the change that replaced it: one history entry.
+    expect(backups[0]!.change).toMatchObject({ kind: "edit", summary: "改 B3", author: "user" });
+    expect(await store.history(docId)).toEqual({ undo: [backups[0]!.id], redo: [] });
     await expect(service.save(docId)).rejects.toThrow(/没有需要保存的修改/);
   });
 });
@@ -1096,7 +1092,7 @@ describe("restore backup", () => {
     const [backup] = (await store.list()).filter((d) => d.backupOf === docId);
 
     await edit("华南区");
-    await expect(restoreBackup(store, service.drafts, docId, backup!.id)).rejects.toThrow(/未保存的修改/);
+    await expect(restoreBackup(store, service.drafts, docId, backup!.id)).rejects.toThrow(/没写入文件的修改/);
     await service.discard(docId);
 
     await restoreBackup(store, service.drafts, docId, backup!.id);
@@ -1105,8 +1101,9 @@ describe("restore backup", () => {
     // The saved content it replaced is now a backup too.
     const backups = (await store.list()).filter((d) => d.backupOf === docId);
     expect(backups).toHaveLength(2);
+    expect(backups.find((b) => b.id !== backup!.id)!.change).toMatchObject({ kind: "restore" });
 
     const other = await importSales("其他.xlsx");
-    await expect(restoreBackup(store, service.drafts, other, backup!.id)).rejects.toThrow(/不是该文档的备份/);
+    await expect(restoreBackup(store, service.drafts, other, backup!.id)).rejects.toThrow(/不是该文档的历史记录/);
   });
 });
