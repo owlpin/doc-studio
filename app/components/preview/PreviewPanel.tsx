@@ -33,6 +33,23 @@ function writeSplit(split: boolean) {
 }
 
 const HISTORY_KEY = "doc-studio.historyOpen";
+/** Documents whose first AI change the user was told about. */
+const AI_NOTICED_KEY = "doc-studio.aiEditNoticed";
+function readAiNoticed(): Set<string> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AI_NOTICED_KEY) ?? "[]");
+    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+function writeAiNoticed(ids: Set<string>) {
+  try {
+    localStorage.setItem(AI_NOTICED_KEY, JSON.stringify([...ids].slice(-500)));
+  } catch {
+    // shown again next time: harmless
+  }
+}
 function readHistoryOpen(): boolean {
   try {
     return localStorage.getItem(HISTORY_KEY) === "1";
@@ -168,6 +185,18 @@ function PreviewPanelImpl({
   const versus = versusId ? docs.find((d) => d.id === versusId) : undefined;
   // The history: every change is saved as it is made, keeping the content it replaced. Newest first.
   const history = doc ? docs.filter((d) => d.backupOf === doc.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
+  // The first time the AI changes a file the user brought in, say so: it went into the file itself.
+  const [aiNoticed, setAiNoticed] = useState(readAiNoticed);
+  const noticeAi = useCallback((id: string) => {
+    setAiNoticed((cur) => {
+      if (cur.has(id)) return cur;
+      const next = new Set(cur).add(id);
+      writeAiNoticed(next);
+      return next;
+    });
+  }, []);
+  const firstAiEdit =
+    doc && doc.source.kind === "import" && !aiNoticed.has(doc.id) && history.some((h) => h.change?.kind === "edit" && h.change.author !== "user");
   const [historyOpen, setHistoryOpenState] = useState(readHistoryOpen);
   const setHistoryOpen = useCallback((open: boolean) => {
     setHistoryOpenState(open);
@@ -436,6 +465,23 @@ function PreviewPanelImpl({
               onAccept={accept}
               onReject={rejectChange}
             />
+          )}
+
+          {firstAiEdit && (
+            <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5 text-xs">
+              <span className="min-w-0 flex-1">
+                AI 的修改已直接存进「<span className="font-medium">{doc.name}</span>」。原来的内容保留在历史里，随时可以撤销或恢复。
+              </span>
+              <Button variant="ghost" size="xs" disabled={busy || aiBusy || !drafted?.draft.canUndo} onClick={() => (noticeAi(doc.id), undo())}>
+                撤销
+              </Button>
+              <Button variant="ghost" size="xs" onClick={() => (noticeAi(doc.id), setHistoryOpen(true))}>
+                查看历史
+              </Button>
+              <Button variant="outline" size="xs" onClick={() => noticeAi(doc.id)}>
+                知道了
+              </Button>
+            </div>
           )}
 
           {picked && (
