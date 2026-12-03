@@ -280,13 +280,18 @@ export function registerIpc(opts: {
     } else if (wantCsv) {
       await writeFile(res.filePath, await drafts.call("sheetCsv", docId, sheet), "utf8");
     } else {
-      // A copy only: the document doesn't become bound to it (a file made in the app keeps just 另存为).
       await copyFile(src, res.filePath);
-      // A derived file saved to the computer is a file in its own right: it leaves its original's group
-      // (and conversation). An export to PDF / one sheet's CSV doesn't count.
-      if (meta.rootId !== meta.id && !meta.backupOf) {
-        await store.detach(meta.id);
-        return { path: res.filePath, detached: true };
+      // A file made in the app (not bound to one on the computer) becomes bound to where it was saved,
+      // as if imported from there: 保存 writes there from now on. A bound document's 另存为 is a copy only;
+      // so is a file another document is already bound to. An export to PDF / one sheet's CSV doesn't count.
+      if (!meta.link && !meta.backupOf && !meta.external && !(await store.findLinked(res.filePath))) {
+        await linked.bind(meta.id, res.filePath);
+        // A derived file saved to the computer is a file in its own right: it leaves its original's
+        // group (and conversation).
+        if (meta.rootId !== meta.id) {
+          await store.detach(meta.id);
+          return { path: res.filePath, detached: true };
+        }
       }
     }
     return { path: res.filePath, detached: false };

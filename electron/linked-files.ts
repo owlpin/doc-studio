@@ -72,6 +72,22 @@ export class LinkedFiles {
     this.rewatch((await this.deps.store.list()).flatMap((d) => (d.link ? [d.link] : [])));
   }
 
+  /**
+   * Bind a document not bound to any file to `file`, which was just written with its content (另存为):
+   * from now on it saves there, like an imported file.
+   */
+  bind(docId: string, file: string): Promise<DocMeta> {
+    return this.serial(docId, async () => {
+      const { store } = this.deps;
+      const meta = await store.get(docId);
+      if (meta.link) return meta;
+      const st = await stat(file, { bigint: true });
+      await store.writeLink(docId, { ...stampOf(file, st), sig: await fileSignature(file) });
+      this.rewatch((await store.list()).flatMap((d) => (d.link ? [d.link] : [])));
+      return store.get(docId);
+    });
+  }
+
   /** Check every bound document now (app start, window focus). */
   async checkAll(): Promise<void> {
     const linked = (await this.deps.store.list()).filter((d) => d.link);
