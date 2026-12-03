@@ -66,7 +66,8 @@ export default defineTool({
     const h = target.headerRow - 1;
     const width = target.table.columns.length;
     const rowsAt: number[] = [];
-    for (let r = h + 1; r < target.grid.rows.length; r++) {
+    // Stop above a 合计 / 备注 footer: those rows have nothing to look up.
+    for (let r = h + 1; r < target.view.dataEnd; r++) {
       if ((target.grid.rows[r] ?? []).slice(0, width).some((v) => v !== null && v !== "")) rowsAt.push(r);
     }
 

@@ -1,5 +1,5 @@
 import { compareText } from "../../array";
-import { colLetter } from "./a1";
+import { colIndex, colLetter } from "./a1";
 import { assertRegexInput, compileSafeRegex } from "../../safe-regex";
 import { compileExpr, toNumber } from "./expr";
 import type { Cell, SheetGrid } from "./read";
@@ -32,9 +32,40 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}(:\d{2})?)?$/;
 
 // ---------------------------------------------------------------- grid -> table
 
+const isBlankCell = (v: Cell | undefined) => v === null || v === undefined || v === "";
+
+type Merge = { r0: number; c0: number; r1: number; c1: number };
+const MERGE_RE = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/;
+function parseMerges(merges: string[] | undefined): Merge[] {
+  const out: Merge[] = [];
+  for (const m of merges ?? []) {
+    const x = MERGE_RE.exec(m.toUpperCase());
+    if (!x) continue;
+    const a = { r: Number(x[2]) - 1, c: colIndex(x[1]!) };
+    const b = x[3] ? { r: Number(x[4]) - 1, c: colIndex(x[3]) } : a;
+    out.push({ r0: Math.min(a.r, b.r), c0: Math.min(a.c, b.c), r1: Math.max(a.r, b.r), c1: Math.max(a.c, b.c) });
+  }
+  return out;
+}
+
+/**
+ * A group row of a two-row header: it has a horizontal merge (一季度 over 销量 / 金额), at least
+ * two names, and the row below holds the column names (all text, at least two of them).
+ */
+function isGroupHeaderRow(grid: SheetGrid, r: number, merges = parseMerges(grid.merges)): boolean {
+  if (!merges.some((m) => m.r0 === r && m.c1 > m.c0)) return false;
+  // A title row ("2026 年销售明细" merged across the table) has one cell; group names come in twos.
+  if ((grid.rows[r] ?? []).filter((v) => !isBlankCell(v)).length < 2) return false;
+  const below = grid.rows[r + 1];
+  if (!below) return false;
+  const filled = below.filter((v) => !isBlankCell(v));
+  return filled.length >= 2 && filled.every((v) => typeof v === "string");
+}
+
 /**
  * Pick the header row: the first of the top 20 rows whose non-empty count is at
  * least 60% of the widest such row (skips title rows like "2026 年销售报表").
+ * For a two-row header (merged group names above the column names) this is the lower row.
  */
 export function detectHeaderRow(grid: SheetGrid): number {
   const scan = grid.rows.slice(0, 20);
@@ -42,18 +73,93 @@ export function detectHeaderRow(grid: SheetGrid): number {
   const max = Math.max(0, ...counts);
   if (max === 0) return 0;
   const idx = counts.findIndex((c) => c >= Math.max(1, Math.ceil(max * 0.6)));
-  return idx < 0 ? 0 : idx;
+  if (idx < 0) return 0;
+  return isGroupHeaderRow(grid, idx) ? idx + 1 : idx;
 }
 
-export function tableFromGrid(grid: SheetGrid, headerRow = detectHeaderRow(grid)): Table & { headerRow: number } {
+/** "合计" / "总计" / "小计" / "Total" as a row label. */
+const TOTAL_LABEL = /^(合\s*计|总\s*计|小\s*计|总\s*和|共\s*计|累\s*计|总合计|全部合计|grand\s*total|sub\s*total|total|sum)\s*[:：]?$/i;
+/** A note under a table: 备注：…, 注：…, 制表人：…, 数据来源：… */
+const NOTE_LABEL = /^(备\s*注|注|说\s*明|制表|制表人|审核|审核人|填表|填表人|填报|数据来源|来源|单位|日期)\s*[:：]|^(注|说明)\s*\d*[.、]|^\*/;
+
+export type SummaryRow = { row: number; kind: "total" | "note"; label: string };
+
+function rowLabel(row: Cell[], width: number): { label?: string; filled: number } {
+  let filled = 0;
+  let label: string | undefined;
+  for (let c = 0; c < width; c++) {
+    const v = row[c];
+    if (isBlankCell(v)) continue;
+    filled++;
+    // The label sits in the first cells of the row (合计 | | 300), not in some data column further right.
+    if (label === undefined && filled <= 2 && typeof v === "string" && TOTAL_LABEL.test(v.trim())) label = v.trim();
+  }
+  return { label, filled };
+}
+
+/**
+ * Rows at the bottom of the table that are not data: a 合计 / 总计 row, or notes such as
+ * "备注：…" (one text cell). Returns the end of the data block (exclusive, 0-based) and the
+ * footer rows. Statistics must not count these rows, and sorting must leave them at the bottom.
+ */
+export function tableFooter(grid: Pick<SheetGrid, "rows">, headerRow: number, width: number): { dataEnd: number; footer: SummaryRow[] } {
+  let end = grid.rows.length;
+  while (end > headerRow + 1 && grid.rows[end - 1]!.slice(0, width).every(isBlankCell)) end--;
+  const footer: SummaryRow[] = [];
+  let r = end - 1;
+  let dataEnd = end;
+  // Look at most 8 rows up; stop at the first row that is data.
+  for (let seen = 0; r > headerRow && seen < 8; r--, seen++) {
+    const row = grid.rows[r]!;
+    if (row.slice(0, width).every(isBlankCell)) continue;
+    const { label, filled } = rowLabel(row, width);
+    const only = filled === 1 ? row.slice(0, width).find((v) => !isBlankCell(v)) : undefined;
+    if (label !== undefined) footer.unshift({ row: r, kind: "total", label });
+    else if (typeof only === "string" && width >= 2 && NOTE_LABEL.test(only.trim())) footer.unshift({ row: r, kind: "note", label: only.trim() });
+    else break;
+    dataEnd = r;
+  }
+  // A footer needs data above it: a lone "合计" right under the header is not one.
+  if (dataEnd <= headerRow + 1) return { dataEnd: end, footer: [] };
+  return { dataEnd, footer };
+}
+
+export type TableView = Table & {
+  headerRow: number;
+  /** Rows the header names were built from (0-based): [headerRow], or [group row, headerRow]. */
+  headerRows: number[];
+  /** End of the data block (exclusive, 0-based): the 合计 / 备注 rows below it are left out. */
+  dataEnd: number;
+  /** 合计 / 小计 / 备注 rows left out of `rows` (0-based sheet rows). */
+  summaryRows: SummaryRow[];
+  /** Vertical merges in the data whose value was copied into every row they span (read view only). */
+  filledMerges: string[];
+};
+
+/**
+ * `read: true` is the view statistics see: subtotal rows inside the table are left out too, and a
+ * vertically merged cell (部门 spanning its people) counts for every row it spans. Edits use the
+ * plain view, so they never write the copied values into the file.
+ */
+export function tableFromGrid(grid: SheetGrid, headerRow = detectHeaderRow(grid), opts: { read?: boolean } = {}): TableView {
   const header = grid.rows[headerRow] ?? [];
+  const merges = parseMerges(grid.merges);
+  const group = headerRow > 0 && isGroupHeaderRow(grid, headerRow - 1, merges) ? grid.rows[headerRow - 1]! : undefined;
   let width = grid.colCount;
   // Drop trailing columns that have no header and no data.
   while (width > 0 && header[width - 1] == null && grid.rows.every((r) => r[width - 1] == null)) width--;
 
-  const raw = Array.from({ length: width }, (_, c) =>
-    header[c] == null || String(header[c]).trim() === "" ? `列${colLetter(c)}` : String(header[c]).trim(),
-  );
+  const groupName = (c: number): Cell => {
+    if (!group) return null;
+    const m = merges.find((x) => x.r0 <= headerRow - 1 && x.r1 >= headerRow - 1 && x.c0 <= c && x.c1 >= c);
+    return m ? (grid.rows[m.r0]?.[m.c0] ?? null) : (group[c] ?? null);
+  };
+  const raw = Array.from({ length: width }, (_, c) => {
+    const leaf = isBlankCell(header[c]) ? "" : String(header[c]).trim();
+    const parent = isBlankCell(groupName(c)) ? "" : String(groupName(c)).trim();
+    const name = !parent || parent === leaf ? leaf : !leaf ? parent : `${parent}-${leaf}`;
+    return name === "" ? `列${colLetter(c)}` : name;
+  });
   // Repeated headers get _2, _3…, skipping names another column already has (A, A, A_2 -> A, A_3, A_2).
   const reserved = new Set(raw);
   const used = new Set<string>();
@@ -66,11 +172,44 @@ export function tableFromGrid(grid: SheetGrid, headerRow = detectHeaderRow(grid)
     used.add(out);
     return out;
   });
-  const rows = grid.rows
-    .slice(headerRow + 1)
-    .map((r) => r.slice(0, width))
-    .filter((r) => r.some((v) => v !== null && v !== ""));
-  return { columns, rows, headerRow };
+
+  const { dataEnd, footer } = tableFooter(grid, headerRow, width);
+  const summaryRows = [...footer];
+  // Vertical merges inside the data (one column): every row they span gets the merged value.
+  const fills = new Map<number, Map<number, Cell>>();
+  const filledMerges: string[] = [];
+  if (opts.read) {
+    for (const m of merges) {
+      if (m.r1 <= m.r0 || m.c0 !== m.c1 || m.r0 <= headerRow || m.c0 >= width) continue;
+      const v = grid.rows[m.r0]?.[m.c0] ?? null;
+      if (isBlankCell(v)) continue;
+      for (let r = m.r0 + 1; r <= m.r1; r++) {
+        if (!isBlankCell(grid.rows[r]?.[m.c0])) continue;
+        let row = fills.get(r);
+        if (!row) fills.set(r, (row = new Map()));
+        row.set(m.c0, v);
+      }
+      filledMerges.push(`${colLetter(m.c0)}${m.r0 + 1}:${colLetter(m.c1)}${m.r1 + 1}`);
+    }
+  }
+  const rows: Cell[][] = [];
+  for (let r = headerRow + 1; r < dataEnd; r++) {
+    const src = grid.rows[r]!;
+    let row = src.slice(0, width);
+    const fill = fills.get(r);
+    if (fill) for (const [c, v] of fill) row[c] = v;
+    if (!row.some((v) => v !== null && v !== "")) continue;
+    if (opts.read) {
+      const { label } = rowLabel(row, width);
+      if (label !== undefined) {
+        summaryRows.push({ row: r, kind: "total", label });
+        continue;
+      }
+    }
+    rows.push(row);
+  }
+  summaryRows.sort((a, b) => a.row - b.row);
+  return { columns, rows, headerRow, headerRows: group ? [headerRow - 1, headerRow] : [headerRow], dataEnd, summaryRows, filledMerges };
 }
 
 // ---------------------------------------------------------------- columns & types
@@ -115,7 +254,15 @@ export type ColumnProfile = {
   max?: number | string;
   sum?: number;
   topValues?: { value: Cell; count: number }[];
+  /** Text cells that hold a number ("1,200", "¥300", " 12 "): SUM in Excel skips them. */
+  textNumbers?: number;
+  /** Numbers of 16+ digits (ID card / bank card numbers stored as numbers): the last digits are lost. */
+  longNumbers?: number;
+  /** Text dates not in YYYY-MM-DD form ("2026/1/6", "2026年1月7日"): they sort and filter as text. */
+  textDates?: number;
 };
+
+const LOOSE_DATE = /^(\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?|\d{1,2}月\d{1,2}日)(\s+\d{1,2}:\d{2}(:\d{2})?)?$/;
 
 export function profileTable(table: Table): ColumnProfile[] {
   return table.columns.map((name, c) => {
@@ -125,12 +272,21 @@ export function profileTable(table: Table): ColumnProfile[] {
     let min: number | string | undefined;
     let max: number | string | undefined;
     let sum = 0;
+    let textNumbers = 0;
+    let longNumbers = 0;
+    let textDates = 0;
     for (const r of table.rows) {
       const v = r[c] ?? null;
       if (v === null || v === "") {
         nullCount++;
         continue;
       }
+      if (typeof v === "string") {
+        // Codes stay text: ID / phone / card numbers (11+ digits) and numbers with leading zeros (00123).
+        const code = /^\s*(0\d+|\d{11,}[\dXx]?)\s*$/.test(v);
+        if (!code && toNumber(v) !== null) textNumbers++;
+        else if (!DATE_RE.test(v) && LOOSE_DATE.test(v.trim())) textDates++;
+      } else if (typeof v === "number" && Number.isInteger(v) && Math.abs(v) >= 1e15) longNumbers++;
       const key = typeof v + ":" + String(v);
       const f = freq.get(key);
       if (f) f.count++;
@@ -146,7 +302,10 @@ export function profileTable(table: Table): ColumnProfile[] {
     }
     const profile: ColumnProfile = { name, letter: colLetter(c), type, nullCount, distinct: freq.size };
     if (min !== undefined) Object.assign(profile, { min, max });
-    if (type === "number") profile.sum = round(sum);
+    if (type === "number" && !longNumbers) profile.sum = round(sum);
+    if (textNumbers) profile.textNumbers = textNumbers;
+    if (longNumbers) profile.longNumbers = longNumbers;
+    if (textDates) profile.textDates = textDates;
     if ((type === "string" || type === "mixed") && freq.size <= 30) {
       profile.topValues = [...freq.values()].sort((a, b) => b.count - a.count).slice(0, 10);
     }
@@ -384,14 +543,23 @@ export function applyTransforms(input: Table, ops: TransformOp[]): TransformResu
       case "cast": {
         const c = resolveColumn(t, op.column);
         let failed = 0;
+        const failedSamples: string[] = [];
         for (const r of t.rows) {
           const v = r[c] ?? null;
           if (v === null) continue;
           const nv = castValue(v, op.to);
-          if (nv === null) failed++;
+          // A value that can't be converted (「1月9日」 has no year, 「待定」 is no number) stays as it was.
+          if (nv === null) {
+            failed++;
+            if (failedSamples.length < 3) failedSamples.push(String(v));
+            continue;
+          }
           r[c] = nv;
         }
-        log.push(`类型转换「${t.columns[c]}」→ ${op.to}${failed ? `：${failed} 个值无法转换，已置空` : ""}`);
+        log.push(
+          `类型转换「${t.columns[c]}」→ ${op.to}` +
+            (failed ? `：${failed} 个值无法转换，保留原样（如 ${failedSamples.map((x) => `「${x}」`).join("、")}）` : ""),
+        );
         break;
       }
       case "rename": {

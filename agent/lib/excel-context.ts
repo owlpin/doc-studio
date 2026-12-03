@@ -2,7 +2,7 @@ import { store } from "./context";
 import type { DocMeta } from "./document-store";
 import { DraftService, type Materialized } from "./drafts/service";
 import { findSheet, readWorkbook, type Cell, type SheetGrid, type WorkbookGrid } from "./formats/excel/read";
-import { tableFromGrid, type Table } from "./formats/excel/table";
+import { tableFromGrid, type Table, type TableView } from "./formats/excel/table";
 
 export { store };
 
@@ -24,6 +24,8 @@ export type LoadedSheet = {
   table: Table;
   /** 1-based Excel row number of the header. */
   headerRow: number;
+  /** The table as statistics see it: 合计 rows left out, merged cells filled (see tableFromGrid). */
+  view: TableView;
 };
 
 /**
@@ -47,7 +49,7 @@ function cachedTable(grid: SheetGrid, headerRow?: number) {
   if (!byHeader) tables.set(grid, (byHeader = new Map()));
   const hit = byHeader.get(headerRow);
   if (hit && hit.rows === grid.rows && hit.n === grid.rows.length && hit.cols === grid.colCount) return hit.t;
-  const t = tableFromGrid(grid, headerRow);
+  const t = tableFromGrid(grid, headerRow, { read: true });
   byHeader.set(headerRow, { rows: grid.rows, n: grid.rows.length, cols: grid.colCount, t });
   return t;
 }
@@ -57,7 +59,7 @@ export async function loadSheet(docId: string, sheet?: string, headerRow?: numbe
   const doc = await loadExcelDoc(docId);
   const grid = findSheet(doc.wb, sheet);
   const t = cachedTable(grid, headerRow !== undefined ? headerRow - 1 : undefined);
-  return { ...doc, grid, table: { columns: t.columns, rows: t.rows }, headerRow: t.headerRow + 1 };
+  return { ...doc, grid, table: { columns: t.columns, rows: t.rows }, headerRow: t.headerRow + 1, view: t };
 }
 
 /** Keep model-facing cells short. */

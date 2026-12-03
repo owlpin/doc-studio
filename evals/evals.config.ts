@@ -4,6 +4,7 @@ import path from "node:path";
 import { defineEvalConfig } from "eve/evals";
 import { DocumentStore } from "../agent/lib/document-store";
 import { makeSalesXlsx, makeSampleDocx } from "../tests/helpers";
+import * as fixtures from "./fixtures";
 
 async function makeBigXlsx(file: string) {
   const ExcelJS = (await import("exceljs")).default;
@@ -37,6 +38,54 @@ export default defineEvalConfig({
     const bigSrc = path.join(dir, "订单流水.xlsx");
     await makeBigXlsx(bigSrc);
     const big = await store.importFile(bigSrc);
-    return { workspace, salesDocId: sales.id, reportDocId: report.id, bigDocId: big.id, store };
+    const imported = async (name: string, build: (file: string) => Promise<void>) => {
+      const file = path.join(dir, name);
+      await build(file);
+      const meta = await store.importFile(file);
+      return { docId: meta.id, name: meta.name };
+    };
+    const builders = {
+      clean: ["销售明细（清洗）.xlsx", makeSalesXlsx],
+      payroll: ["工资表.xlsx", fixtures.payroll],
+      roster: ["员工名单.xlsx", fixtures.roster],
+      salaries: ["工资明细.xlsx", fixtures.salaries],
+      customers: ["客户名单.xlsx", fixtures.customers],
+      dates: ["订单.xlsx", fixtures.mixedDates],
+      reimbursements: ["报销单.xlsx", fixtures.reimbursements],
+      commission: ["业绩表.xlsx", fixtures.commission],
+      months: ["一季度销售.xlsx", fixtures.months],
+    } satisfies Record<string, [string, (file: string) => Promise<void>]>;
+    // Read-only fixtures are shared. An eval that edits a file imports its own copy with `fresh`, so
+    // repeated attempts (--repeat) and evals running side by side never see each other's edits.
+    let copies = 0;
+    const fresh = async (key: keyof typeof builders) => {
+      const [name, build] = builders[key];
+      const file = path.join(await mkdtemp(path.join(dir, `copy-${++copies}-`)), name);
+      await build(file);
+      const meta = await store.importFile(file);
+      return { docId: meta.id, name: meta.name };
+    };
+    const docs = {
+      payroll: await imported(...builders.payroll),
+      salaries: await imported(...builders.salaries),
+      reimbursements: await imported(...builders.reimbursements),
+    };
+    return { workspace, salesDocId: sales.id, reportDocId: report.id, bigDocId: big.id, store, docs, fresh };
   },
 });
+
+type Doc = { docId: string; name: string };
+/**
+ * What the app sends with a message while `doc` is open in the preview (see ChatPanel): the agent
+ * learns the file from this, not from a docId typed into the message.
+ */
+export function openDoc(doc: Doc, refs: Doc[] = []) {
+  return {
+    clientContext: {
+      activeDoc: { docId: doc.docId, name: doc.name, format: "excel" },
+      sessionDoc: { docId: doc.docId, name: doc.name },
+      selection: null,
+      ...(refs.length ? { refs: refs.map((r) => ({ docId: r.docId, name: r.name, format: "excel", token: `[${r.name}]` })) } : {}),
+    },
+  };
+}

@@ -2,7 +2,7 @@ import { compareTextNumeric, spliceAll } from "../array";
 import { colLetter } from "../formats/excel/a1";
 import { dateSerial, evaluateFormula, formulaRefs, OutOfBudget, Unsupported, type Workbook } from "../formats/excel/formula-eval";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
-import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFromGrid } from "../formats/excel/table";
+import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFooter, tableFromGrid } from "../formats/excel/table";
 import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "./ops";
 
 /**
@@ -491,8 +491,10 @@ function compareCells(a: Cell, b: Cell): number {
 
 function sortRowsOp(s: SheetState, col: number, desc: boolean): string {
   const h = detectHeaderRow(s);
-  // Data block: from below the header to the last non-empty row (trailing blank rows stay put).
-  let end = s.rows.length;
+  // Data block: from below the header to the last non-empty row (trailing blank rows stay put),
+  // and above a 合计 / 备注 footer, which stays at the bottom.
+  const { dataEnd, footer } = tableFooter(s, h, s.colCount);
+  let end = footer.length ? dataEnd : s.rows.length;
   while (end > h + 1 && s.rows[end - 1]!.every(isBlank) && !s.formulas[end - 1]) end--;
   const idx = Array.from({ length: end - (h + 1) }, (_, i) => h + 1 + i);
   if (idx.length < 2) return "没有可排序的行";
@@ -543,8 +545,10 @@ function remapKeys<T>(f: Record<number, T>, at: number, delta: number): Record<n
 function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof applyTransforms>[1]): string {
   const t0 = tableFromGrid(s, h);
   const width = t0.columns.length;
+  // 合计 / 备注 rows under the table are not data: they stay below it (see footer handling below).
+  const dataEnd = t0.summaryRows.length ? t0.dataEnd : s.rows.length;
   const tableRows: Cell[][] = [];
-  for (let r = h + 1; r < s.rows.length; r++) {
+  for (let r = h + 1; r < dataEnd; r++) {
     const row = s.rows[r]!.slice(0, width);
     if (!row.some((v) => v !== null && v !== "")) continue;
     rowSource.set(row, r);
@@ -574,11 +578,47 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
     return oc !== undefined && t0.columns[oc] === name ? (oldHeader[oc] ?? null) : name;
   });
 
-  const rows: Cell[][] = [...s.rows.slice(0, h).map(pad), pad(header), ...table.rows.map(pad)];
+  // Footer (合计 / 备注 and the blank rows around them): moved to just below the new data block.
+  // Its cells follow their columns; a SUM over the whole data block grows or shrinks with it.
+  const newEnd = h + 1 + table.rows.length;
+  const footerSrc: number[] = [];
+  for (let r = dataEnd; r < s.rows.length; r++) footerSrc.push(r);
+  while (footerSrc.length && s.rows[footerSrc.at(-1)!]!.every(isBlank) && !s.formulas[footerSrc.at(-1)!]) footerSrc.pop();
+  const sheetLower = s.name.toLowerCase();
+  const moveFooterFormula = (f: string, oc: number, c: number) =>
+    rewriteRefs(translateFormula(f, 0, c - oc), (ref, text) => {
+      if (ref.sheet !== undefined && ref.sheet.toLowerCase() !== sheetLower) return text;
+      const shift = (r: number, isEnd: boolean) =>
+        r >= dataEnd ? r + newEnd - dataEnd : isEnd && r === dataEnd - 1 && ref.b ? newEnd - 1 : r;
+      const a = { ...ref.a, r: shift(ref.a.r, false) };
+      const b = ref.b ? { ...ref.b, r: shift(ref.b.r, true) } : null;
+      if (b && b.r < a.r) return `${prefixOf(text) ? `${prefixOf(text)}!` : ""}#REF!`;
+      return formatRef(prefixOf(text), { ...ref, a, b });
+    });
+  const footerRows = footerSrc.map((r) => {
+    const src = s.rows[r]!;
+    const row: Cell[] = table.columns.map((_, c) => (origins[c] === undefined ? null : (src[origins[c]!] ?? null)));
+    // A note (one text cell) or a 合计 label whose column was dropped stays in the first column.
+    const label = src.find((v) => typeof v === "string" && v.trim() !== "");
+    if (label !== undefined && !row.includes(label) && isBlank(row[0] ?? null)) row[0] = label;
+    return row;
+  });
+  const footerFormulas = footerSrc.map((r) => {
+    const f = s.formulas[r];
+    let out: Record<number, string> | undefined;
+    if (f)
+      origins.forEach((oc, c) => {
+        if (oc !== undefined && f[oc]) (out ??= {})[c] = moveFooterFormula(f[oc]!, oc, c);
+      });
+    return out;
+  });
+
+  const rows: Cell[][] = [...s.rows.slice(0, h).map(pad), pad(header), ...table.rows.map(pad), ...footerRows.map(pad)];
   const rowOrigin = [
     ...s.rowOrigin.slice(0, h),
     s.rowOrigin[h] ?? null,
     ...table.rows.map((r) => s.rowOrigin[rowSource.get(r)!] ?? null),
+    ...footerSrc.map((r) => s.rowOrigin[r] ?? null),
   ];
   const colOrigin = Array.from({ length: width2 }, (_, c) => {
     if (c < newWidth) {
@@ -621,6 +661,7 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
     });
     formulas[newR] = f;
   });
+  footerFormulas.forEach((f, i) => (formulas[newEnd + i] = f));
 
   // Formatting follows its row and column (dropped columns lose theirs, new ones have none).
   const colMap = Array.from({ length: newWidth }, (_, c) => origins[c]);
@@ -628,6 +669,7 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
     ...s.styles.slice(0, h),
     remapRecord(s.styles[h], colMap),
     ...table.rows.map((row) => remapRecord(s.styles[rowSource.get(row)!], colMap)),
+    ...footerSrc.map((r) => remapRecord(s.styles[r], colMap)),
   ];
   s.rows = rows;
   s.rowOrigin = rowOrigin;

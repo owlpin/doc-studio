@@ -26,10 +26,10 @@ const OP_LABEL: Record<TransformOp["op"], string> = {
 export default defineTool({
   label: { start: ({ ops }) => `变换表格（${ops.length} 步）` },
   description:
-    "对一个工作表执行一组清洗/改写操作，结果写入该文档的草稿（原文件不变），用户在预览中看到高亮的改动并确认：" +
+    "对一个工作表执行一组清洗/改写操作，直接修改该文档并记入「变更记录」（用户可对比、撤销）：" +
     "trim 去空白、dedupe 去重、fillNull 填空、cast 类型转换、rename/dropColumns/reorderColumns 列操作、" +
     "splitColumn/mergeColumns 拆分合并、addColumn 计算列（写入 Excel 公式）、deleteRows/keepRows 按条件删/留行、sort 排序、replace 替换。" +
-    "同一次请求的多个步骤放在一次调用里。表头上方的标题行和原有格式会保留。",
+    "同一次请求的多个步骤放在一次调用里。表头上方的标题行、表格底部的合计行和备注行原样保留在表格末尾，原有格式会保留。",
   inputSchema: z.object({
     docId: docIdSchema,
     sheet: sheetSchema,
@@ -73,7 +73,7 @@ export default defineTool({
       log: logs.flatMap((l) => l.split("；")).filter(Boolean),
       changes: summarizeDiffs(diffs),
       warnings,
-      rowsBefore: loaded.table.rows.length,
+      rowsBefore: tableFromGrid(loaded.grid, h).rows.length,
       rowsAfter: table.rows.length,
       columns: table.columns,
       preview: clipRows(table.rows, 20, 80),
