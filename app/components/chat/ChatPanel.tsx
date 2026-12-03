@@ -263,12 +263,13 @@ export function ChatPanel({
   );
   // The `@` picker while typing a reference.
   /** `replace`: the picker was opened by clicking a file token, and the pick takes that token's place. */
-  const [mention, setMention] = useState<{ start: number; query: string; index: number; replace?: [number, number] } | null>(null);
+  /** `show`: the clicked token's document, whose group lists its derived files even when folded. */
+  const [mention, setMention] = useState<{ start: number; query: string; index: number; replace?: [number, number]; show?: string } | null>(null);
   const activeId = activeDoc?.id ?? null;
   const mentionDocs = useMemo(
-    () => (mention ? groupDocs(docs, mention.query, activeId).slice(0, 80) : []),
+    () => (mention ? groupDocs(docs, mention.query, activeId, mention.show).slice(0, 80) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [mention?.query, docs, activeId],
+    [mention?.query, mention?.show, docs, activeId],
   );
 
   function setCaret(at: number) {
@@ -936,9 +937,9 @@ export function ChatPanel({
                 const range = file && tokenRangeAt(el.value, el.selectionStart, inputTokens);
                 if (file && range) {
                   // A file token: the picker, to put another file in its place (the caret stays where clicked).
-                  const rows = groupDocs(docs, "", activeId);
+                  const rows = groupDocs(docs, "", activeId, file.doc.id);
                   const index = Math.max(0, rows.slice(0, 80).findIndex((r) => r.doc.id === file.doc.id));
-                  setMention({ start: range[0], query: "", index, replace: range });
+                  setMention({ start: range[0], query: "", index, replace: range, show: file.doc.id });
                   return;
                 }
                 const sel = token && pinned.find((p) => p.token === token);

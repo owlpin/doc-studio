@@ -12,6 +12,7 @@ import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { UpdateButton } from "@/components/update/UpdateButton";
 import { derivedTime, shortDerivedName, stripKindPrefix } from "@/lib/derived-label";
 import { docIcon } from "./docIcon";
+import { FileName } from "./FileName";
 import type { BlankKind } from "./NewDocDialog";
 
 
@@ -87,6 +88,8 @@ export function derivedKind(doc: DocMeta): string | undefined {
       return "副本";
     case "draft":
       return "编辑";
+    case "client":
+      return "客户端编辑";
     default:
       return undefined;
   }
@@ -333,7 +336,9 @@ function DocRowBody({
   const { Icon, color } = docIcon(doc.format);
   const fullSummary = doc.source.kind === "derived" ? doc.source.summary : undefined;
   const kind = child ? derivedKind(doc) : undefined;
-  const summary = fullSummary && stripKindPrefix(fullSummary, kind);
+  // Only derived files under their original say what made them; a file of its own reads like any other
+  // (what made it stays in the tooltip). A client edit's summary just repeats its tag.
+  const summary = child && fullSummary && doc.source.kind === "derived" && doc.source.tool !== "client" ? stripKindPrefix(fullSummary, kind) : undefined;
   const name = child && parentName ? shortDerivedName(doc.name, parentName) : doc.name;
   const made = child ? derivedTime(doc.createdAt) : "";
   const missing = Boolean(doc.link?.missing);
@@ -353,7 +358,7 @@ function DocRowBody({
         e.dataTransfer.effectAllowed = "copy";
       }}
       className={cn("group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/5", active && "bg-foreground/[0.07]")}
-      title={child ? [doc.name, fullSummary, made].filter(Boolean).join("\n") : fullSummary ?? (doc.link ? (missing ? `找不到原文件：${doc.link.path}` : doc.link.path) : doc.name)}
+      title={child ? [doc.name, fullSummary, made].filter(Boolean).join("\n") : fullSummary ? `${doc.name}\n${fullSummary}` : (doc.link ? (missing ? `找不到原文件：${doc.link.path}` : doc.link.path) : doc.name)}
     >
       {fold !== undefined && (
         <span className="-mr-1 -ml-1 flex size-5 shrink-0 items-center justify-center">
@@ -378,7 +383,7 @@ function DocRowBody({
       <Icon className={cn("mt-0.5 size-4 shrink-0", color, child && "size-3.5")} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
-          <span className={cn("truncate", child && "text-xs", missing && "text-muted-foreground line-through")}>{name}</span>
+          <FileName name={name} className={cn(child && "text-xs", missing && "text-muted-foreground line-through")} />
           {missing && (
             <span className="flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1 text-[10px] leading-4 text-amber-700 dark:text-amber-400">
               <FileQuestion className="size-3" />

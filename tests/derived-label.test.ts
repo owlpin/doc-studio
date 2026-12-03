@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { derivedTime, shortDerivedName, stripKindPrefix } from "../app/lib/derived-label";
+import { derivedTime, shortDerivedName, splitNameTail, stripKindPrefix } from "../app/lib/derived-label";
 
 describe("shortDerivedName", () => {
   it("keeps only what differs from the original", () => {
@@ -28,5 +28,14 @@ describe("derivedTime", () => {
     expect(derivedTime(new Date(2026, 10, 30, 14, 32).toISOString(), now)).toBe("11月30日 14:32");
     expect(derivedTime(new Date(2025, 0, 2).toISOString(), now)).toBe("2025年1月2日");
     expect(derivedTime(undefined, now)).toBe("");
+  });
+});
+
+describe("splitNameTail", () => {
+  it("keeps a bracketed suffix and the extension, or the last characters", () => {
+    expect(splitNameTail("WL4AnS7O0RpEJNI6PAI0i_lE5XkT（客户端编辑）.xlsx")).toEqual(["WL4AnS7O0RpEJNI6PAI0i_lE5XkT", "（客户端编辑）.xlsx"]);
+    expect(splitNameTail("owlpin-credits-catfk-10-20-20261007.csv")).toEqual(["owlpin-credits-catfk-10-20-2026", "1007.csv"]);
+    expect(splitNameTail("短名字.xlsx")).toEqual(["短名字.xlsx", ""]);
+    expect(splitNameTail("没有扩展名的一个很长很长很长的名字")).toEqual(["没有扩展名的一个很长很长很长的名字", ""]);
   });
 });

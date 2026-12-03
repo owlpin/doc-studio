@@ -36,3 +36,24 @@ export function derivedTime(iso: string | undefined, now = new Date()): string {
   const day = `${d.getMonth() + 1}月${d.getDate()}日`;
   return d.getFullYear() === now.getFullYear() ? `${day} ${hm}` : `${d.getFullYear()}年${day}`;
 }
+
+/**
+ * A name split so its end stays visible when the row is too narrow ("WL4AnS7O…（编辑）.xlsx"): the
+ * head truncates, the tail (a bracketed suffix and the extension, or the last few characters) doesn't.
+ */
+export function splitNameTail(name: string): [head: string, tail: string] {
+  if ([...name].length <= 16) return [name, ""];
+  const m = /^(.+?)((?:[（(【\[][^（(【\[]*[）)】\]])?\.[A-Za-z0-9]{1,5})$/u.exec(name);
+  if (!m) return [name, ""];
+  let [, head, tail] = m as unknown as [string, string, string];
+  if (!/^[（(【\[]/u.test(tail)) {
+    // No suffix: keep the stem's last characters with the extension.
+    const chars = [...head];
+    const keep = Math.min(4, chars.length - 1);
+    tail = chars.slice(chars.length - keep).join("") + tail;
+    head = chars.slice(0, chars.length - keep).join("");
+  }
+  // A tail that is most of the name gains nothing from the split.
+  if ([...tail].length > 14) return [name, ""];
+  return [head, tail];
+}

@@ -41,8 +41,11 @@ describe("mentions", () => {
       { id: "d_4", rootId: "d_1", name: "汇总.xlsx", format: "excel", createdAt: "2026-01-04" },
     ];
     const rows = (q: string, active?: string) => groupDocs(tree, q, active).map((r) => `${r.child ? "  " : ""}${r.doc.id}`);
-    expect(rows("")).toEqual(["d_3", "d_1", "  d_2", "  d_4"]);
+    // With no query, only the open document's group lists its derived files.
+    expect(rows("")).toEqual(["d_3", "d_1"]);
+    expect(groupDocs(tree, "").find((r) => r.doc.id === "d_1")?.folded).toBe(2);
     expect(rows("", "d_4")).toEqual(["d_1", "  d_2", "  d_4", "d_3"]);
+    expect(groupDocs(tree, "", null, "d_4").map((r) => r.doc.id)).toEqual(["d_3", "d_1", "d_2", "d_4"]);
     // A matching version brings its original along.
     expect(rows("汇总")).toEqual(["d_1", "  d_4"]);
     expect(rows("报告")).toEqual(["d_3"]);
