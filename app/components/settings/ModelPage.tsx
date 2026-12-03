@@ -28,6 +28,7 @@ import { CREDITS_SHOP_URL, OWLPIN_BILLING_URL } from "../../../electron/links";
  */
 export function ModelPage(props: { view: SettingsView; balance: OwlpinBalanceState; onChanged: (v?: SettingsView) => void }) {
   const { view, onChanged } = props;
+  const devMode = useDevMode();
   return (
     <div className="space-y-8">
       <div className="space-y-4">
@@ -35,9 +36,49 @@ export function ModelPage(props: { view: SettingsView; balance: OwlpinBalanceSta
         <OwlpinCard {...props} />
       </div>
       <ApiSection view={view} onChanged={onChanged} />
-      {view.subscriptions.length > 0 && <SubscriptionGroup view={view} onChanged={onChanged} />}
+      {devMode && (
+        <div className="space-y-3">
+          <div className="text-xs text-muted-foreground">开发模式</div>
+          {view.subscriptions.length > 0 && <SubscriptionGroup view={view} onChanged={onChanged} />}
+        </div>
+      )}
     </div>
   );
+}
+
+/**
+ * 开发模式: turned on and off with a hidden shortcut, ⌥⇧⌘U (Ctrl+Alt+Shift+U); remembered across restarts.
+ * It shows the 第三方订阅 (WorkBuddy / 千问办公), hidden otherwise.
+ */
+const DEV_MODE_KEY = "doc-studio.devMode";
+function useDevMode(): boolean {
+  const [show, setShow] = useState(() => {
+    try {
+      return localStorage.getItem(DEV_MODE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      // e.code: with ⌥ held, e.key is a special character on macOS.
+      if (e.code !== "KeyU" || !e.altKey || !e.shiftKey || !(e.metaKey || e.ctrlKey)) return;
+      e.preventDefault();
+      setShow((prev) => {
+        const next = !prev;
+        try {
+          if (next) localStorage.setItem(DEV_MODE_KEY, "1");
+          else localStorage.removeItem(DEV_MODE_KEY);
+        } catch {
+          // Storage unavailable: the toggle lasts until the settings close.
+        }
+        return next;
+      });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return show;
 }
 
 function sourceKind(view: SettingsView): string | null {
