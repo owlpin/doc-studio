@@ -206,10 +206,12 @@ function applyStyles(ws: Worksheet, fs: SheetState) {
         const font = { ...(st.clear ? {} : cell.font) } as NonNullable<Style["font"]>;
         if (st.bold !== undefined && st.bold !== null) font.bold = st.bold;
         if (st.italic !== undefined && st.italic !== null) font.italic = st.italic;
-        if (st.color) font.color = { argb: `FF${st.color.toUpperCase()}` };
+        if (st.color === "auto") delete font.color;
+        else if (st.color) font.color = { argb: `FF${st.color.toUpperCase()}` };
         cell.font = font;
       }
-      if (st.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${st.fill.toUpperCase()}` } };
+      if (st.fill === "none") cell.fill = { type: "pattern", pattern: "none" };
+      else if (st.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${st.fill.toUpperCase()}` } };
       if (st.align) cell.alignment = { ...(st.clear ? {} : cell.alignment), horizontal: st.align };
       if (st.numFmt) cell.numFmt = st.numFmt;
     }

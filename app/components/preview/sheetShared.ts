@@ -59,6 +59,9 @@ export function formatValue(v: Cell, numFmt?: string): string {
   return v;
 }
 
+/** A style color as hex, or undefined for none / automatic ("none", "auto" or unset). */
+export const hexOf = (c: string | null | undefined): string | undefined => (c && c !== "none" && c !== "auto" ? c : undefined);
+
 /** A typed cell: value, or formula (without "=") whose value the draft computes. */
 export type CellEdit = { r: number; c: number; v: Cell; f?: string };
 

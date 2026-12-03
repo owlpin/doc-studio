@@ -79,6 +79,8 @@ export function reorigin(state: DraftState): DraftState {
       colOrigin: Array.from({ length: s.colCount }, (_, i) => i),
       sheetOrigin: s.name,
       copiedFrom: undefined,
+      // Indexed by the old origins: dropped rather than shown on the wrong cells.
+      fileStyles: undefined,
     })),
   };
 }
@@ -98,10 +100,12 @@ export function composeOrigins(state: DraftState, base: DraftState): DraftState 
         sheetOrigin: s.sheetOrigin === null ? null : (base.sheets.find((x) => x.name === s.sheetOrigin)?.sheetOrigin ?? null),
         copiedFrom: s.copiedFrom ? (b?.copiedFrom ?? b?.sheetOrigin ?? null) : b?.copiedFrom,
       };
-      if (!b) return { ...s, ...mapped, rowOrigin: s.rowOrigin.map(() => null), colOrigin: s.colOrigin.map(() => null) };
+      if (!b) return { ...s, ...mapped, rowOrigin: s.rowOrigin.map(() => null), colOrigin: s.colOrigin.map(() => null), fileStyles: undefined };
       return {
         ...s,
         ...mapped,
+        // The file's styles are indexed like `b`'s origins, which the composed origins now point into.
+        fileStyles: b.fileStyles,
         rowOrigin: s.rowOrigin.map((o) => (o === null ? null : (b.rowOrigin[o] ?? null))),
         colOrigin: s.colOrigin.map((o) => (o === null ? null : (b.colOrigin[o] ?? null))),
       };
@@ -216,6 +220,10 @@ function growRows(s: SheetState, count: number) {
   }
 }
 
+/** How far a `grow` format may extend the sheet past its data. */
+const GROW_ROWS = 1000;
+const GROW_COLS = 100;
+
 /** Apply one op in place. Returns a human-readable log line. */
 export function applyOp(state: DraftState, op: DraftOp): string {
   switch (op.kind) {
@@ -306,8 +314,14 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       return `${insert ? "插入" : "删除"} ${op.count} 列（${colLetter(at)} 列${insert ? "前" : "起"}）`;
     }
     case "format": {
-      // Formatting never grows the sheet: a range past the data (A1:Z1000 on a small table, a
-      // whole column) only covers the cells that exist.
+      // Formatting doesn't grow the sheet (a range past the data, like A1:Z1000 on a small table
+      // or a whole column, only covers the cells that exist) unless `grow` asks for it: a range
+      // the user picked by hand. Even then by at most GROW_ROWS / GROW_COLS past the data.
+      if (op.grow) {
+        growCols(s, Math.min(op.c1 + 1, s.colCount + GROW_COLS));
+        growRows(s, Math.min(op.r1 + 1, s.rows.length + GROW_ROWS));
+        recount(s);
+      }
       const r1 = Math.min(op.r1, s.rows.length - 1);
       const c1 = Math.min(op.c1, s.colCount - 1);
       if (r1 < op.r0 || c1 < op.c0) return "范围内没有单元格，未设置格式";

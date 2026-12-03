@@ -17,8 +17,8 @@ export const cellStyleSchema = z.object({
   clear: z.literal(true).optional(),
   bold: z.boolean().nullable().optional(),
   italic: z.boolean().nullable().optional(),
-  color: hex.nullable().optional().describe("文字颜色"),
-  fill: hex.nullable().optional().describe("填充色"),
+  color: z.union([hex, z.literal("auto")]).nullable().optional().describe("文字颜色；auto 表示去掉文字颜色（自动）"),
+  fill: z.union([hex, z.literal("none")]).nullable().optional().describe("填充色；none 表示无填充"),
   align: z.enum(["left", "center", "right"]).nullable().optional(),
   numFmt: z.string().max(64).nullable().optional().describe("数字格式，如 #,##0.00、0.0%、yyyy-mm-dd"),
 });
@@ -90,6 +90,8 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     c0: z.number().int().min(0),
     c1: z.number().int().min(0),
     style: cellStyleSchema,
+    /** Also format empty cells past the data (the sheet grows to cover the range), as a manual selection does. */
+    grow: z.boolean().optional(),
   }),
   z.object({
     kind: z.literal("addConditional"),

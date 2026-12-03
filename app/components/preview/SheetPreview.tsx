@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
-import { CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
+import { hexOf, CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
 import { cn } from "@/lib/utils";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
@@ -214,8 +214,8 @@ export default function SheetPreview({
       const theme: Partial<Theme> = {};
       // Conditional formats win over the cell's own style (as in Excel); change highlights win over both.
       const cf = conditional?.length ? conditionalStyle(conditional, r, c, v) : undefined;
-      const fill = cf?.fill ?? style?.fill;
-      const color = cf?.color ?? style?.color;
+      const fill = cf?.fill ?? hexOf(style?.fill);
+      const color = cf?.color ?? hexOf(style?.color);
       const bold = cf?.bold ?? style?.bold;
       if (bg) theme.bgCell = bg;
       else if (fill) theme.bgCell = `#${fill}`;
@@ -466,7 +466,8 @@ export default function SheetPreview({
   const applyFormat = useCallback(
     (style: CellStyle, what: string) => {
       if (!selection || !editable || !onEdit) return;
-      onEdit([{ kind: "format", ...selection, style }], `${what} ${rangeLabel(selection)}`);
+      // A range picked by hand is formatted as is, empty cells past the data included.
+      onEdit([{ kind: "format", ...selection, style, grow: true }], `${what} ${rangeLabel(selection)}`);
     },
     [selection, editable, onEdit],
   );
@@ -789,7 +790,7 @@ function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: 
         className="col-span-4 rounded px-1 py-0.5 text-left text-xs hover:bg-accent"
         onClick={() => {
           setOpen(null);
-          onApply(kind === "color" ? { color: null } : { fill: null }, kind === "color" ? "清除文字颜色" : "清除填充色");
+          onApply(kind === "color" ? { color: "auto" } : { fill: "none" }, kind === "color" ? "清除文字颜色" : "清除填充色");
         }}
       >
         {kind === "color" ? "默认颜色" : "无填充"}
@@ -806,13 +807,13 @@ function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: 
       </button>
       <div className="relative">
         <button type="button" title="文字颜色" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "color" ? null : "color")}>
-          <Baseline style={style?.color ? { color: `#${style.color}` } : undefined} />
+          <Baseline style={hexOf(style?.color) ? { color: `#${style!.color}` } : undefined} />
         </button>
         {open === "color" && swatches("color")}
       </div>
       <div className="relative">
         <button type="button" title="填充色" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "fill" ? null : "fill")}>
-          <PaintBucket style={style?.fill ? { color: `#${style.fill}` } : undefined} />
+          <PaintBucket style={hexOf(style?.fill) ? { color: `#${style!.fill}` } : undefined} />
         </button>
         {open === "fill" && swatches("fill")}
       </div>

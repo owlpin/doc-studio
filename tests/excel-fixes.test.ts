@@ -219,3 +219,76 @@ describe("deleted rows leave no empty rows behind", () => {
     expect(sheet.rows).toEqual([["a", "d"], [1, 4]]);
   });
 });
+
+describe("the file's own fill and number format", () => {
+  const saved = async (docId: string) => {
+    if ((await drafts().drafts.read(docId))?.entries.length) await drafts().save(docId);
+  };
+  const styleAt = (p: { styles: [number, number, any][] }, r: number, c: number) => p.styles.find(([y, x]) => y === r && x === c)?.[2];
+  const solid = (hex: string) => ({ type: "pattern", pattern: "solid", fgColor: { argb: `FF${hex}` } }) as any;
+
+  it("is read from the file and shown in the preview, following moved rows and columns", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["名称", "金额"], ["a", 1200], ["b", 3400]]);
+      ws.getCell("A1").fill = solid("F2F2F2");
+      ws.getCell("B3").fill = solid("DDEBF7");
+      ws.getCell("B3").numFmt = "#,##0.00";
+    });
+    let p = await drafts().preview(docId, "S");
+    expect(styleAt(p, 0, 0)).toEqual({ fill: "F2F2F2" });
+    expect(styleAt(p, 2, 1)).toEqual({ fill: "DDEBF7", numFmt: "#,##0.00" });
+    // A row and a column inserted before it: the styles move with their cells.
+    await add(docId, [{ kind: "insertRows", sheet: "S", at: 1, count: 1 }, { kind: "insertCols", sheet: "S", at: 0, count: 1 }]);
+    await saved(docId);
+    p = await drafts().preview(docId, "S");
+    expect(styleAt(p, 0, 1)).toEqual({ fill: "F2F2F2" });
+    expect(styleAt(p, 3, 2)).toEqual({ fill: "DDEBF7", numFmt: "#,##0.00" });
+    expect(styleAt(p, 2, 1)).toBeUndefined();
+  });
+
+  it("shows the draft's formatting over the file's, and 清除格式 hides both", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["x", 1]]);
+      ws.getCell("A1").fill = solid("F2F2F2");
+      ws.getCell("B1").fill = solid("F2F2F2");
+    });
+    // Unsaved (no autosave): the draft's style is merged over the file's.
+    const svc = new (await import("../agent/lib/drafts/service")).DraftService(new DocumentStore(), (f) => import("../agent/lib/formats/excel/read").then((m) => m.readWorkbook(f)));
+    await svc.addEntry(docId, { author: "user", label: "x", ops: [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 0, style: { bold: true } }, { kind: "format", sheet: "S", r0: 0, r1: 0, c0: 1, c1: 1, style: { clear: true } }] });
+    const p = await svc.preview(docId, "S");
+    expect(styleAt(p, 0, 0)).toEqual({ fill: "F2F2F2", bold: true });
+    expect(styleAt(p, 0, 1)).toBeUndefined();
+    await svc.discard(docId);
+  });
+
+  it("无填充 / 默认颜色 remove a saved fill and font color", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["x"]]);
+      ws.getCell("A1").fill = solid("FFFF00");
+      ws.getCell("A1").font = { color: { argb: "FFC00000" }, bold: true };
+    });
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 0, style: { fill: "none", color: "auto" } }]);
+    await saved(docId);
+    const cell = (await openDoc(docId)).getWorksheet("S")!.getCell("A1");
+    expect((cell.fill as any)?.pattern ?? "none").toBe("none");
+    expect(cell.font?.color).toBeUndefined();
+    expect(cell.font?.bold).toBe(true);
+    expect(styleAt(await drafts().preview(docId, "S"), 0, 0)).toBeUndefined();
+  });
+
+  it("a range picked by hand (grow) formats empty cells past the data; otherwise only existing cells", async () => {
+    const docId = await importWorkbook((wb) => wb.addWorksheet("S").addRows([["a", "b"], [1, 2]]));
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 2, c1: 2, style: { fill: "FFF2CC" } }]);
+    await saved(docId);
+    expect((await drafts().preview(docId, "S")).colCount).toBe(2);
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 3, c0: 2, c1: 2, style: { fill: "FFF2CC" }, grow: true }]);
+    await saved(docId);
+    const p = await drafts().preview(docId, "S");
+    expect([p.rowCount, p.colCount]).toEqual([4, 3]);
+    expect(styleAt(p, 3, 2)).toEqual({ fill: "FFF2CC" });
+    expect(((await openDoc(docId)).getWorksheet("S")!.getCell("C4").fill as any).fgColor.argb).toBe("FFFFF2CC");
+  });
+});

@@ -66,6 +66,7 @@ function touchedRows(ops: DraftOp[]): number[] | null {
   for (const o of ops) {
     if (o.kind === "setCells") for (const c of o.cells) rows.push(c.r);
     else if (o.kind === "clearRange") for (let r = o.r0; r <= o.r1; r++) rows.push(r);
+    else if (o.kind === "format" && o.grow) return null; // may add rows and columns
     else if (o.kind === "format" || o.kind === "freeze" || o.kind === "addConditional" || o.kind === "clearConditional" || o.kind === "addValidation" || o.kind === "clearValidation") continue; // never changes values
     else return null;
   }
@@ -366,15 +367,36 @@ export class DraftService {
     return s;
   }
 
+  /**
+   * Rows [from, to) for the preview. A cell's style is the file's own (fill, number format: found
+   * through the cell's origin, so it follows moved rows and columns) with the draft's formatting on top.
+   */
   slice(s: DraftState["sheets"][number], from: number, to: number) {
     const rows = s.rows.slice(from, to) as Cell[][];
     const formulas: [number, number, string][] = [];
     const styles: [number, number, CellStyle][] = [];
+    // Column of the current sheet each origin column ended up in.
+    const colAt = s.fileStyles ? new Map(s.colOrigin.flatMap((o, c) => (o === null ? [] : [[o, c] as const]))) : undefined;
     for (let r = from; r < to; r++) {
       const f = s.formulas[r];
       if (f) for (const [c, text] of Object.entries(f)) formulas.push([r, Number(c), text]);
-      const st = s.styles[r];
-      if (st) for (const [c, style] of Object.entries(st)) styles.push([r, Number(c), style]);
+      const ro = s.rowOrigin[r];
+      const file = colAt && ro !== null && ro !== undefined ? s.fileStyles![ro] : undefined;
+      const own = s.styles[r];
+      if (!file && !own) continue;
+      const row = new Map<number, CellStyle>();
+      if (file)
+        for (const [co, style] of Object.entries(file)) {
+          const c = colAt!.get(Number(co));
+          if (c !== undefined) row.set(c, style);
+        }
+      if (own)
+        for (const [c, style] of Object.entries(own)) {
+          // 清除格式 hides the file's formatting too.
+          const { clear, ...rest } = style;
+          row.set(Number(c), clear ? rest : { ...row.get(Number(c)), ...rest });
+        }
+      for (const [c, style] of row) if (Object.keys(style).length) styles.push([r, c, style]);
     }
     return { rows, formulas, styles };
   }

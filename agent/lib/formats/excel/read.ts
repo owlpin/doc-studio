@@ -19,7 +19,15 @@ export type SheetGrid = {
   referencedSheets: string[];
   /** Formulas (without "="), row-aligned with `rows`: formulas[r]?.[c]. Sparse. */
   formulas?: (Record<number, string> | undefined)[];
+  /**
+   * The file's own formatting that the preview shows (fill and number format), row-aligned with
+   * `rows` like `formulas`. Sparse; undefined for CSV.
+   */
+  fileStyles?: (Record<number, FileStyle> | undefined)[];
 };
+
+/** Formatting read from the file: a solid fill (6-digit hex) and a number format other than General. */
+export type FileStyle = { fill?: string; numFmt?: string };
 
 export type WorkbookGrid = {
   sheets: SheetGrid[];
@@ -31,7 +39,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 3;
+const GRID_FORMAT = 4;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -100,7 +108,7 @@ async function persist(filePath: string, st: { size: number; mtimeMs: number }, 
 async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
   const XLSX = await import("xlsx");
   const buf = await readFile(filePath);
-  const opts = { cellFormula: true, cellNF: true, cellDates: false, dense: true, sheetStubs: true } as const;
+  const opts = { cellFormula: true, cellNF: true, cellStyles: true, cellDates: false, dense: true, sheetStubs: true } as const;
   const csv = filePath.toLowerCase().endsWith(".csv");
   const wb = csv
     ? XLSX.read(decodeText(buf), { ...opts, type: "string" })
@@ -133,6 +141,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
       const refs = new Set<string>();
       const rows: Cell[][] = [];
       const formulas: (Record<number, string> | undefined)[] = [];
+      const fileStyles: (Record<number, FileStyle> | undefined)[] = [];
       for (let r = 0; r < rowCount; r++) {
         const src = data[r];
         const row: Cell[] = new Array(colCount).fill(null);
@@ -146,6 +155,10 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
               for (const ref of sheetRefs(cell.f)) refs.add(ref);
             }
             row[c] = csv ? csvCellValue(cell, XLSX.SSF, date1904) : cellValue(cell, XLSX.SSF, date1904);
+            if (!csv) {
+              const style = fileStyle(cell);
+              if (style) (fileStyles[r] ??= {})[c] = style;
+            }
           }
         }
         rows.push(row);
@@ -163,6 +176,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         formulaCount,
         referencedSheets: [...refs].filter((r) => r.toLowerCase() !== name.toLowerCase()),
         formulas,
+        ...(csv ? {} : { fileStyles }),
       };
     }),
     definedNames: ((wb.Workbook?.Names ?? []) as { Name: string; Ref: string }[]).map((n) => ({ name: n.Name, ref: n.Ref })),
@@ -182,7 +196,24 @@ export function sheetRefs(formula: string): string[] {
   return out;
 }
 
-type XlsxCell = { t: string; v?: unknown; w?: string; z?: string | number; f?: string };
+type XlsxCell = {
+  t: string;
+  v?: unknown;
+  w?: string;
+  z?: string | number;
+  f?: string;
+  /** With cellStyles: the cell's fill (SheetJS reads fills, not fonts or alignment). */
+  s?: { patternType?: string; fgColor?: { rgb?: string } };
+};
+
+/** The fill and number format the preview shows for a cell, if it has either. */
+function fileStyle(cell: XlsxCell): FileStyle | undefined {
+  const rgb = cell.s?.patternType === "solid" ? cell.s.fgColor?.rgb : undefined;
+  const fill = rgb && /^([0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}$/.test(rgb) ? rgb.slice(-6).toUpperCase() : undefined;
+  const numFmt = typeof cell.z === "string" && cell.z !== "General" ? cell.z : undefined;
+  if (!fill && !numFmt) return undefined;
+  return { ...(fill ? { fill } : {}), ...(numFmt ? { numFmt } : {}) };
+}
 type Ssf = typeof import("xlsx").SSF;
 
 function cellValue(cell: XlsxCell, SSF: Ssf, date1904 = false): Cell {

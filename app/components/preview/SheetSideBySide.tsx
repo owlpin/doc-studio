@@ -6,7 +6,7 @@ import { useIsDark } from "@/lib/useIsDark";
 import { cn } from "@/lib/utils";
 import { CompareSheetTabs } from "./CompareSheetTabs";
 import { colLetter } from "./rangeLabel";
-import { CHUNK, darkTheme, formatValue, lightTheme, showOld, useRowStore } from "./sheetShared";
+import { hexOf, CHUNK, darkTheme, formatValue, lightTheme, showOld, useRowStore } from "./sheetShared";
 
 type Side = "left" | "right";
 const ROW_H = 34;
@@ -208,10 +208,10 @@ export default function SheetSideBySide({
       const { v, f, style } = info;
       const shown = v !== null ? formatValue(v, style?.numFmt ?? undefined) : f ? `=${f}` : "";
       const oneSided = otherRows[y]! < 0 || otherCols[x]! < 0;
-      const bg = changed.has(y * 65536 + x) ? strong : oneSided ? tint : style?.fill ? `#${style.fill}` : undefined;
+      const bg = changed.has(y * 65536 + x) ? strong : oneSided ? tint : hexOf(style?.fill) ? `#${style!.fill}` : undefined;
       const theme: Partial<Theme> = {};
       if (bg) theme.bgCell = bg;
-      if (style?.color) theme.textDark = `#${style.color}`;
+      if (hexOf(style?.color)) theme.textDark = `#${style!.color}`;
       else if (f && v === null) theme.textDark = pal.muted;
       if (style?.bold || style?.italic) theme.baseFontStyle = `${style.italic ? "italic " : ""}${style.bold ? "bold " : ""}13px`;
       return {

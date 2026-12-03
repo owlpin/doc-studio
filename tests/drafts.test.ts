@@ -497,7 +497,8 @@ describe("draft service + writer", () => {
     await add([{ kind: "format", sheet, r0: 1, r1: 1, c0: 5, c1: 5, style: { clear: true } }]);
     p = await service.preview(docId, sheet);
     expect(p.styles).toContainEqual([3, 1, { color: "FF0000" }]);
-    expect(p.styles).toContainEqual([1, 5, { clear: true }]);
+    // 清除格式 hides the file's formatting too: nothing left to show.
+    expect(p.styles.find(([r, c]) => r === 1 && c === 5)).toBeUndefined();
 
     const { meta } = await service.commit(docId);
     const ws = (await openSaved(meta.id)).getWorksheet(sheet)!;
@@ -601,7 +602,8 @@ describe("draft service + writer", () => {
     expect(read).toMatch(/条件格式/);
     expect(read).toMatch(/冻结窗格：前 2 行/);
     const p = await service.preview(docId, "销售");
-    expect(p.styles).toContainEqual([1, 0, { bold: true, fill: "DDEBF7" }]);
+    // Merged over the file's own number format of column A.
+    expect(p.styles).toContainEqual([1, 0, { numFmt: "yyyy-mm-dd", bold: true, fill: "DDEBF7" }]);
     expect(p.styles.filter(([, c]) => c === 4).length).toBe(p.rowCount);
     expect(p.freeze).toEqual({ rows: 2, cols: 0 });
     expect(p.conditional).toHaveLength(1);
