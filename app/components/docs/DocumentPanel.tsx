@@ -109,6 +109,8 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
   const [showAllRecent, setShowAllRecent] = useState(false);
   const shownRecent = showAllRecent ? recentDocs : recentDocs.slice(0, RECENT_SHOWN);
   const [folderList, setFolderList] = useState<{ folders: string[]; defaultFolder: string }>({ folders: [], defaultFolder: "" });
+  /** Set while the × of an entry of 最近的文件夹 is pressed. */
+  const removing = useRef(false);
   const loadFolders = () => void bridge?.recentFolders().then(setFolderList, () => setFolderList({ folders: [], defaultFolder: "" }));
   const active = docs.find((d) => d.id === activeId);
   const activePath = active?.link && !active.link.missing ? active.link.path : null;
@@ -294,7 +296,15 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                         <DropdownMenu.Item
                           key={f}
                           title={f}
-                          onSelect={() => f !== root && void bridge?.switchFolder(f).catch(fail)}
+                          onSelect={(e) => {
+                            // The × inside the item: remove, don't switch (the menu stays open).
+                            if (removing.current) {
+                              removing.current = false;
+                              e.preventDefault();
+                              return;
+                            }
+                            if (f !== root) void bridge?.switchFolder(f).catch(fail);
+                          }}
                           className="group/item flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent [&_svg]:size-4"
                         >
                           {f === root ? <Check /> : <span className="size-4 shrink-0" />}
@@ -305,10 +315,15 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                               type="button"
                               aria-label={`从最近的文件夹中移除「${basename(f)}」`}
                               title="从列表移除（不会删除文件夹）"
-                              onPointerDown={(e) => e.stopPropagation()}
+                              // The pointer down must reach the item: stopped, Radix "clicks" the item on pointer
+                              // up and switches. Flag it instead, so the item's onSelect skips the switch.
+                              onPointerDown={() => {
+                                removing.current = true;
+                              }}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 e.preventDefault();
+                                removing.current = false;
                                 void bridge?.forgetFolder(f).then(loadFolders, fail);
                               }}
                               className="invisible rounded p-0.5 text-muted-foreground group-hover/item:visible hover:bg-foreground/10 hover:text-foreground [&_svg]:size-3.5"
