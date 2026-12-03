@@ -15,7 +15,7 @@ export default defineTool({
   description:
     "基于工作表数据生成图表（柱状/折线/面积/饼图/散点），按横轴列分组聚合，图表直接显示给用户。" +
     "趋势用 line/area，对比用 bar，占比用 pie（分类不超过 8 个），相关性用 scatter。" +
-    "saveToWorkbook 为 true 时，另外生成该工作簿的新版本：末尾追加一张工作表，放图表数据和一个 Excel 原生图表（可在 Excel / WPS 中编辑）。",
+    "saveToWorkbook 为 true 时，另外生成一个由该工作簿衍生的新文件：末尾追加一张工作表，放图表数据和一个 Excel 原生图表（可在 Excel / WPS 中编辑）。",
   inputSchema: chartToolInputSchema.extend({
     saveToWorkbook: z.boolean().optional().describe("用户要把图表放进 Excel 文件时设为 true"),
   }),

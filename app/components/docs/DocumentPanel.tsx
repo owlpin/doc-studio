@@ -56,7 +56,7 @@ type Props = {
   activity?: Record<string, Activity>;
 };
 
-/** Imported originals with their derived versions nested underneath (lineage via rootId). */
+/** Imported originals with the files AI derived from them nested underneath (lineage via rootId). */
 function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, onCompare, activity }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
@@ -240,7 +240,7 @@ function DocRow({
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
   onCompare?: () => void;
-  /** Root rows only: null when it has no versions to fold, so the icon still lines up. */
+  /** Root rows only: null when it has no derived files to fold, so the icon still lines up. */
   fold?: { open: boolean; count: number; toggle: () => void } | null;
 }) {
   const { Icon, color } = docIcon(doc.format);
@@ -253,7 +253,7 @@ function DocRow({
       tabIndex={0}
       onClick={() => onSelect(doc.id)}
       onKeyDown={(e) => e.key === "Enter" && onSelect(doc.id)}
-      // A document with versions folds / unfolds them.
+      // A document with derived files folds / unfolds them.
       onDoubleClick={() => fold?.toggle()}
       draggable
       onDragStart={(e) => {
@@ -269,9 +269,9 @@ function DocRow({
           {fold && (
             <button
               type="button"
-              aria-label={fold.open ? "收起版本" : "展开版本"}
+              aria-label={fold.open ? "收起衍生文件" : "展开衍生文件"}
               aria-expanded={fold.open}
-              title={fold.open ? "收起版本" : `展开 ${fold.count} 个版本`}
+              title={fold.open ? "收起衍生文件" : `展开 ${fold.count} 个 AI 衍生文件`}
               onClick={(e) => {
                 e.stopPropagation();
                 fold.toggle();
@@ -295,8 +295,8 @@ function DocRow({
             </span>
           )}
           {fold && !fold.open && (
-            <span className="shrink-0 rounded bg-foreground/[0.06] px-1 text-[10px] leading-4 text-muted-foreground" title={`${fold.count} 个版本已收起`}>
-              {fold.count} 个版本
+            <span className="shrink-0 rounded bg-foreground/[0.06] px-1 text-[10px] leading-4 text-muted-foreground" title={`${fold.count} 个 AI 衍生文件已收起`}>
+              {fold.count} 个衍生
             </span>
           )}
           {draft && (
@@ -336,8 +336,8 @@ function DocRow({
       {onCompare && (
         <button
           type="button"
-          aria-label="与上一版本对比"
-          title="与上一版本对比"
+          aria-label="与来源文件对比"
+          title="与来源文件对比"
           onClick={(e) => {
             e.stopPropagation();
             onCompare();

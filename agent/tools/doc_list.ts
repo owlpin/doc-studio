@@ -6,9 +6,9 @@ import { docIdSchema } from "../lib/schemas";
 export default defineTool({
   // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
   deferred: true,
-  label: { start: () => "查看文档版本" },
+  label: { start: () => "查看衍生文件" },
   description:
-    "列出某个文档的所有版本（导入的原件和由它派生的新版本），包含 docId、文件名、格式和来源。只能查询用户已打开、选中或引用的文档；不会列出工作区里的其他文件。",
+    "列出某个文档及其衍生文件（导入的原件和由它生成的新文件），包含 docId、文件名、格式和来源。只能查询用户已打开、选中或引用的文档；不会列出工作区里的其他文件。",
   inputSchema: z.object({ docId: docIdSchema }),
   async execute({ docId }) {
     const meta = await store().get(docId);

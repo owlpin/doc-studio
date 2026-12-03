@@ -30,7 +30,7 @@ export default defineTool({
   description:
     "把分析结论整理成一份报告文档（可含图表与数据表），保存到工作区供用户预览和另存为。" +
     "默认生成 Word 文档（.docx），用户可以直接发送；format 为 md 时生成 Markdown。" +
-    "可选 appendToDocId：同时生成一个在原工作簿末尾追加「报告」工作表的新版本。",
+    "可选 appendToDocId：同时生成一个在原工作簿末尾追加「报告」工作表的衍生文件。",
   inputSchema: z.object({
     title: z.string(),
     summary: z.string().optional().describe("开头的要点摘要"),
