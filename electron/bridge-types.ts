@@ -190,7 +190,8 @@ export type DocStudioBridge = {
   importDialog(): Promise<DocMeta[]>;
   /** Pick files from the computer to reference in a chat message, without adding them to the workspace. */
   referenceDialog(): Promise<DocMeta[]>;
-  importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[] }>;
+  /** Dropped files are opened; dropped folders open in windows of their own (`folders`). */
+  importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[]; folders: string[] }>;
   /** Import the bundled sample files (first-launch guide); the spreadsheet comes first. */
   importSamples(): Promise<DocMeta[]>;
   preview(docId: string, sheet?: string): Promise<DocPreview>;
@@ -259,8 +260,10 @@ export type DocStudioBridge = {
   };
   /** Open the file folder in Finder / Explorer. */
   revealFolder(): Promise<void>;
-  /** Pick another file folder; null when cancelled. */
+  /** Show another folder in this window (or switch to the window showing it); null when cancelled. */
   chooseFolder(): Promise<string | null>;
+  /** Pick a folder and open it in a window of its own; null when cancelled. */
+  openFolder(): Promise<string | null>;
   onDocsChanged(cb: () => void): () => void;
   /** Fired by the app menu (⌘, / Ctrl+,; 检查更新… opens the "about" page). */
   onOpenSettings(cb: (page?: "about") => void): () => void;

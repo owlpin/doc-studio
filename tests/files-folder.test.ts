@@ -83,6 +83,39 @@ describe("file folder", () => {
     expect(await readFile(csv, "utf8")).toBe("a\n1\n");
   });
 
+  it("remembers every folder opened, and the windows open; new files go near a source in any of them", async () => {
+    const second = path.join(dir, "第二个");
+    await store.setFilesFolder(second);
+    expect(await store.filesFolder()).toBe(second);
+    expect(await store.knownFolders()).toEqual([second, path.resolve(folder)]);
+
+    // A source in the first folder: its report goes next to it, though the second is the current one.
+    const sub = path.join(folder, "子");
+    await mkdir(sub, { recursive: true });
+    await writeFile(path.join(sub, "源.csv"), "a\n");
+    const src = await store.openFile(path.join(sub, "源.csv"));
+    expect((await make("源报告.csv", [src.id])).link!.path).toBe(path.join(sub, "源报告.csv"));
+    // No source: the current folder.
+    expect((await make("无源.csv")).link!.path).toBe(path.join(second, "无源.csv"));
+
+    await store.setOpenFolders([folder, second, folder]);
+    expect(await store.openFolders()).toEqual([path.resolve(folder), second]);
+    await store.setFilesFolder(folder);
+    expect(await store.knownFolders()).toEqual([path.resolve(folder), second]);
+    expect(await store.openFolders()).toEqual([path.resolve(folder), second]);
+  });
+
+  it("window folders", async () => {
+    const { windowFolders } = await import("../electron/window-folders");
+    windowFolders.set(1, "/a/b/");
+    windowFolders.set(2, "/c");
+    windowFolders.set(3, "/a/b");
+    expect(windowFolders.all()).toEqual(["/a/b", "/c"]);
+    expect(windowFolders.find("/c/")).toBe(2);
+    windowFolders.delete(2);
+    expect(windowFolders.find("/c")).toBeUndefined();
+  });
+
   it("isInside", () => {
     expect(isInside("/a/b", "/a/b")).toBe(true);
     expect(isInside("/a/b", "/a/b/c")).toBe(true);

@@ -72,6 +72,7 @@ const bridge: DocStudioBridge = {
   },
   revealFolder: () => ipcRenderer.invoke("folder:reveal"),
   chooseFolder: () => ipcRenderer.invoke("folder:choose"),
+  openFolder: () => ipcRenderer.invoke("folder:open"),
   onDocsChanged: (cb) => {
     const listener = () => cb();
     ipcRenderer.on("docs:changed", listener);

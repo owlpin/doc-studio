@@ -1,12 +1,14 @@
 import "./packaged-env"; // first: drops dev overrides from the environment of packaged builds
 import { app, BrowserWindow, dialog, Menu, net, powerMonitor, protocol, shell } from "electron";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DocumentStore } from "../agent/lib/document-store";
 import { APP_NAME } from "../agent/lib/paths";
 import { startKeyBroker } from "./api-keys";
 import { startEve, type EveServer } from "./eve-process";
-import { registerIpc, watchDocs } from "./ipc";
+import { pickFolder, registerIpc, watchDocs } from "./ipc";
+import { windowFolders } from "./window-folders";
 import { migrateToFolder } from "./migrate-to-folder";
 import { installMenu } from "./menu";
 import { exportPdf } from "./pdf-export";
@@ -119,9 +121,52 @@ function withCsp(res: Response): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-function createWindow() {
+/** Set while quitting: windows closing then stay in the list reopened at the next launch. */
+let quitting = false;
+app.on("before-quit", () => {
+  quitting = true;
+});
+
+/** Remember which folders have a window open (reopened at the next launch). */
+function saveOpenFolders() {
+  if (!quitting) void store.setOpenFolders(windowFolders.all()).catch(() => {});
+}
+
+/** Show `dir` in a window: the one already showing it, `replace`'s window, or a new one. */
+function openFolder(dir: string, replace?: Electron.WebContents) {
+  const target = path.resolve(dir);
+  const shownIn = windowFolders.find(target);
+  const existing = shownIn !== undefined ? BrowserWindow.getAllWindows().find((w) => w.webContents.id === shownIn) : undefined;
+  if (existing) {
+    if (existing.isMinimized()) existing.restore();
+    existing.focus();
+    return;
+  }
+  const win = replace ? BrowserWindow.fromWebContents(replace) : null;
+  void store.setFilesFolder(target).then(
+    () => {
+      if (win && !win.isDestroyed()) showFolder(win, target);
+      else createWindow(target);
+    },
+    (e: Error) => dialog.showErrorBox("打不开文件夹", e.message),
+  );
+}
+
+/** Load the app for `dir` in `win`. */
+function showFolder(win: BrowserWindow, dir: string) {
+  windowFolders.set(win.webContents.id, dir);
+  win.setTitle(`${path.basename(dir)} — ${APP_NAME}`);
+  saveOpenFolders();
+  void win.loadURL(`${appUrl}?folder=${encodeURIComponent(dir)}${devEnv("DOC_STUDIO_HASH") ?? ""}`);
+}
+
+function createWindow(dir: string) {
+  // Cascade new windows a little so they don't sit exactly on top of each other.
+  const focused = BrowserWindow.getFocusedWindow();
+  const at = focused ? { x: focused.getBounds().x + 28, y: focused.getBounds().y + 28 } : {};
   const win = new BrowserWindow({
     show: !smoke && devEnv("DOC_STUDIO_HIDDEN") !== "1", // hidden: smoke test / demo recording
+    ...at,
     width: 1360,
     height: 860,
     minWidth: 900,
@@ -151,8 +196,29 @@ function createWindow() {
       openExternal(url);
     }
   });
-  win.loadURL(appUrl + (devEnv("DOC_STUDIO_HASH") ?? ""));
-  if (smoke) win.webContents.once("did-finish-load", () => void runSmoke(win));
+  // The title names the folder (the page's own <title> would replace it).
+  win.on("page-title-updated", (e) => e.preventDefault());
+  // The folder used last is where the AI puts new files that have no source folder.
+  win.on("focus", () => {
+    const d = windowFolders.get(win.webContents.id);
+    if (d) void store.setFilesFolder(d).catch(() => {});
+  });
+  const contentsId = win.webContents.id;
+  win.on("closed", () => {
+    windowFolders.delete(contentsId);
+    saveOpenFolders();
+  });
+  showFolder(win, dir);
+  if (smoke && BrowserWindow.getAllWindows().length === 1) win.webContents.once("did-finish-load", () => void runSmoke(win));
+  return win;
+}
+
+/** 打开文件夹…: pick a folder and show it in a window of its own. */
+async function openFolderDialog() {
+  const focused = BrowserWindow.getFocusedWindow();
+  const current = focused ? windowFolders.get(focused.webContents.id) : undefined;
+  const dir = await pickFolder(focused, "打开文件夹", current);
+  if (dir) openFolder(dir);
 }
 
 // From inside the renderer: health, create a session, read the stream until the
@@ -215,13 +281,14 @@ app.whenReady().then(async () => {
     .then((r) => r.failed.length && console.error("[doc-studio] migrating to the file folder:", r.failed.join("; ")))
     .catch((e) => console.error("[doc-studio] migrating to the file folder:", e));
   const ipc = registerIpc({
+    openFolder,
     store,
     isDev: Boolean(devUrl),
     appUrl,
     // First-launch samples: shipped as extraResources (electron-builder.yml), read from the repo in development.
     samplesDir: app.isPackaged ? path.join(process.resourcesPath, "samples") : path.join(projectRoot, "resources", "samples"),
   });
-  installMenu({ isDev: Boolean(devUrl) });
+  installMenu({ isDev: Boolean(devUrl), openFolder: () => void openFolderDialog() });
   // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
   initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(updateUrlOverride())) && !devEnv("DOC_STUDIO_EXPORT_PDF") });
   await watchDocs(store, ipc.onDocSaved);
@@ -246,8 +313,17 @@ app.whenReady().then(async () => {
     app.exit(code);
     return;
   }
-  createWindow();
-  app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());
+  // The windows open at the last quit (their folders still there), else the current folder.
+  const reopen = (await Promise.all((await store.openFolders()).map(async (d) => ((await stat(d).catch(() => null))?.isDirectory() ? d : null)))).filter(
+    (d): d is string => d !== null,
+  );
+  const current = (await store.filesFolder())!;
+  for (const d of reopen.length ? reopen : [current]) createWindow(d);
+  // The current folder's window ends up in front.
+  if (reopen.length > 1) openFolder(current);
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) void store.filesFolder().then((d) => d && createWindow(d));
+  });
   // Keep the Owlpin access token fresh (it lasts about an hour): off the startup path, every few minutes, and
   // right after the machine wakes up. Only this process refreshes (see owlpin-account.ts); the agent waits for it.
   if (!smoke) {

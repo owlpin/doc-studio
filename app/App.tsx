@@ -28,7 +28,10 @@ import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateGroupsPer
 /** The key background activity is filed under for a document (its conversation group). */
 const activityKey = (doc: DocMeta) => doc.id;
 
-const LAST_DOC_KEY = "doc-studio.lastDoc";
+/** The folder this window shows (each window shows one; main.ts puts it in the URL). */
+const WINDOW_FOLDER = new URLSearchParams(location.search).get("folder") ?? "";
+/** Per folder: windows of different folders each reopen their own last document. */
+const LAST_DOC_KEY = WINDOW_FOLDER ? `doc-studio.lastDoc:${WINDOW_FOLDER}` : "doc-studio.lastDoc";
 function readLastDoc(): string | null {
   try {
     return localStorage.getItem(LAST_DOC_KEY);
@@ -426,11 +429,12 @@ export function App() {
     e.preventDefault();
     setDragging(false);
     if (!bridge) return;
-    const { imported, errors } = await bridge.importFiles([
+    const { imported, errors, folders } = await bridge.importFiles([
       ...e.dataTransfer.files,
     ]);
     if (imported.length) setActiveId(imported[imported.length - 1]!.id);
-    const notes = [conversionNotes(imported), ...errors].filter(Boolean);
+    const opened = folders.length ? `已在新窗口打开文件夹：${folders.map((f) => f.split(/[\\/]/).pop()).join("、")}` : "";
+    const notes = [conversionNotes(imported), opened, ...errors].filter(Boolean);
     if (notes.length) flash(notes.join("；"));
   }
 
@@ -591,7 +595,7 @@ export function App() {
           <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
             <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-primary/50 px-16 py-12 text-sm">
               <FileUp className="size-8" />
-              松开以打开 Excel / CSV / Word
+              松开以打开 Excel / CSV / Word 或文件夹
             </div>
           </div>
         )}

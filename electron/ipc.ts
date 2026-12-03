@@ -10,6 +10,7 @@ import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
 import { FilesFolder } from "./files-folder";
+import { windowFolders } from "./window-folders";
 import { LinkConflictError, LinkedFiles } from "./linked-files";
 import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
@@ -46,6 +47,8 @@ export function registerIpc(opts: {
   appUrl: string;
   /** Sample files offered on first launch. */
   samplesDir: string;
+  /** Show `dir` in a window: the one already showing it, else a new one (or `replace`'s window). */
+  openFolder: (dir: string, replace?: Electron.WebContents) => void;
 }) {
   const { store } = opts;
   // Parsing, replaying and saving spreadsheets is CPU-heavy: it runs in a worker thread.
@@ -87,29 +90,60 @@ export function registerIpc(opts: {
     // Its backups go with it: nothing else shows them.
     for (const b of (await store.list()).filter((d) => d.backupOf === docId)) await store.remove(b.id);
   };
-  // The sidebar's folder: its tree, changes made in Finder / Explorer, and file operations.
-  const files = new FilesFolder({
-    store,
-    trash: (p) => shell.trashItem(p),
-    forget,
-    track: (docId) => linked.track(docId),
-    onChanged: () => broadcast("fs:changed", null),
+  // Each window's folder: its tree, changes made in Finder / Explorer, and file operations. One per
+  // folder, watched while some window shows it.
+  const folders = new Map<string, FilesFolder>();
+  const filesFor = (dir: string) => {
+    const root = path.resolve(dir);
+    let f = folders.get(root);
+    if (!f) {
+      f = new FilesFolder({
+        root,
+        store,
+        trash: (p) => shell.trashItem(p),
+        forget,
+        track: (docId) => linked.track(docId),
+        onChanged: () => broadcast("fs:changed", root),
+      });
+      folders.set(root, f);
+      void f.start().catch((e) => console.error("[doc-studio] watching the folder:", e));
+    }
+    return f;
+  };
+  /** The folder of the window that sent `e` (the current one for a window not yet known). */
+  const folderOf = async (e: Electron.IpcMainInvokeEvent) => {
+    const dir = windowFolders.get(e.sender.id) ?? (await store.filesFolder());
+    if (!dir) throw new Error("还没有设置文件夹");
+    return dir;
+  };
+  const filesOf = async (e: Electron.IpcMainInvokeEvent) => filesFor(await folderOf(e));
+  /** A window closed: stop watching folders no window shows any more. */
+  app.on("browser-window-created", (_e, win) => {
+    win.on("closed", () =>
+      setImmediate(() => {
+        const shown = new Set(windowFolders.all());
+        for (const [root, f] of folders)
+          if (!shown.has(root)) {
+            f.close();
+            folders.delete(root);
+          }
+      }),
+    );
   });
-  void files.start().catch((e) => console.error("[doc-studio] watching the file folder:", e));
   app.on("will-quit", () => {
     external.close();
     linked.close();
-    files.close();
+    for (const f of folders.values()) f.close();
   });
   const importLinked = async (p: string) => {
     const meta = await store.openFile(p);
     if (meta.link) await linked.track(meta.id).catch(() => {});
     return meta;
   };
-  handle("docs:createBlank", async (_e, kind: string, name: string, dir?: unknown) => {
+  handle("docs:createBlank", async (e, kind: string, name: string, dir?: unknown) => {
     if (kind !== "word" && kind !== "excel") throw new Error(`不支持新建 ${kind} 文档`);
-    const folder = await store.filesFolder();
-    const into = typeof dir === "string" && folder && path.isAbsolute(dir) && isInside(folder, dir) ? path.resolve(dir) : undefined;
+    const folder = await folderOf(e);
+    const into = typeof dir === "string" && path.isAbsolute(dir) && isInside(folder, dir) ? path.resolve(dir) : folder;
     return createBlankDoc(store, kind, String(name ?? ""), into);
   });
   handle("docs:openExternal", async (_e, docId: string) => {
@@ -174,13 +208,20 @@ export function registerIpc(opts: {
     );
   });
 
-  // Paths dropped on the window. The renderer could send any path: only regular files of an importable type.
+  // Paths dropped on the window. The renderer could send any path: folders open in a window of their
+  // own; otherwise only regular files of an importable type.
   handle("docs:importPaths", async (_e, paths: unknown) => {
     const imported = [];
     const errors: string[] = [];
+    const opened: string[] = [];
     for (const p of Array.isArray(paths) ? paths : []) {
       if (typeof p !== "string" || !p || !path.isAbsolute(p)) {
         errors.push(`${String(p)}：不是有效的文件路径`);
+        continue;
+      }
+      if ((await stat(p).catch(() => null))?.isDirectory()) {
+        opts.openFolder(p);
+        opened.push(p);
         continue;
       }
       const ext = path.extname(p).slice(1).toLowerCase();
@@ -195,18 +236,20 @@ export function registerIpc(opts: {
         errors.push(`${path.basename(p)}：${(error as Error).message}`);
       }
     }
-    return { imported, errors };
+    return { imported, errors, folders: opened };
   });
 
   // First launch: "用示例试试" imports the bundled samples (spreadsheet first).
-  handle("docs:importSamples", async () => {
+  handle("docs:importSamples", async (e) => {
+    const into = await folderOf(e).catch(() => undefined);
     const names = (await readdir(opts.samplesDir)).filter((n) => !n.startsWith(".")).sort((a, b) => Number(b.endsWith(".xlsx")) - Number(a.endsWith(".xlsx")));
     const imported: DocMeta[] = [];
     // Copied into the file folder (when set) like any new document, so they show in the tree.
     for (const n of names)
       imported.push(
-        (await store.filesFolder())
+        into
           ? await store.create({
+              dir: into,
               name: n,
               ext: path.extname(n).slice(1).toLowerCase(),
               parentIds: [],
@@ -312,44 +355,44 @@ export function registerIpc(opts: {
   // A document in the folder goes to the trash with its file; one elsewhere only leaves the app.
   handle("docs:remove", async (_e, docId: string) => {
     const meta = await store.get(String(docId));
-    const folder = await store.filesFolder();
-    if (folder && meta.link && !meta.link.missing && isInside(folder, meta.link.path)) return files.trash(meta.link.path);
+    const home = meta.link && !meta.link.missing ? (await store.knownFolders()).find((k) => isInside(k, meta.link!.path)) : undefined;
+    if (home) return filesFor(home).trash(meta.link!.path);
     await forget(meta.id);
   });
 
-  handle("fs:tree", () => files.tree());
-  handle("fs:open", (_e, file: unknown) => files.open(file as string));
-  handle("fs:rename", (_e, file: unknown, name: unknown) => files.rename(file as string, String(name ?? "")));
-  handle("fs:move", (_e, file: unknown, dest: unknown) => files.move(file as string, dest as string));
-  handle("fs:mkdir", (_e, parent: unknown, name: unknown) => files.mkdir(parent as string, typeof name === "string" ? name : undefined));
-  handle("fs:trash", (_e, file: unknown) => files.trash(file as string));
-  handle("fs:reveal", async (_e, file: unknown) => {
-    const folder = await store.filesFolder();
-    if (typeof file !== "string" || !folder || !isInside(folder, path.resolve(file))) throw new Error("只能显示文件夹里的文件");
+  handle("fs:tree", async (e) => ({ ...(await (await filesOf(e)).tree()), known: await store.knownFolders() }));
+  handle("fs:open", async (e, file: unknown) => (await filesOf(e)).open(file as string));
+  handle("fs:rename", async (e, file: unknown, name: unknown) => (await filesOf(e)).rename(file as string, String(name ?? "")));
+  handle("fs:move", async (e, file: unknown, dest: unknown) => (await filesOf(e)).move(file as string, dest as string));
+  handle("fs:mkdir", async (e, parent: unknown, name: unknown) => (await filesOf(e)).mkdir(parent as string, typeof name === "string" ? name : undefined));
+  handle("fs:trash", async (e, file: unknown) => (await filesOf(e)).trash(file as string));
+  handle("fs:reveal", async (e, file: unknown) => {
+    const folder = await folderOf(e);
+    if (typeof file !== "string" || !isInside(folder, path.resolve(file))) throw new Error("只能显示文件夹里的文件");
     shell.showItemInFolder(path.resolve(file));
   });
   handle("workspace:reveal", async () => {
     await mkdir(store.docsDir, { recursive: true });
     await shell.openPath(store.root);
   });
-  handle("folder:reveal", async () => {
-    const dir = await store.filesFolder();
-    if (!dir) throw new Error("还没有设置文件夹");
+  handle("folder:reveal", async (e) => {
+    const dir = await folderOf(e);
     await mkdir(dir, { recursive: true });
     const error = await shell.openPath(dir);
     if (error) throw new Error(error);
   });
+  // 更换文件夹: this window shows another folder (or switches to the window already showing it).
   handle("folder:choose", async (e) => {
-    const win = BrowserWindow.fromWebContents(e.sender)!;
-    const res = await dialog.showOpenDialog(win, {
-      title: "选择文件夹",
-      defaultPath: (await store.filesFolder()) ?? undefined,
-      properties: ["openDirectory", "createDirectory"],
-    });
-    if (res.canceled || !res.filePaths[0]) return null;
-    await store.setFilesFolder(res.filePaths[0]);
-    await files.start();
-    return store.filesFolder();
+    const dir = await pickFolder(BrowserWindow.fromWebContents(e.sender), "更换文件夹", await folderOf(e).catch(() => undefined));
+    if (!dir) return null;
+    opts.openFolder(dir, e.sender);
+    return dir;
+  });
+  // 打开文件夹: in a window of its own.
+  handle("folder:open", async (e) => {
+    const dir = await pickFolder(BrowserWindow.fromWebContents(e.sender), "打开文件夹", await folderOf(e).catch(() => undefined));
+    if (dir) opts.openFolder(dir);
+    return dir;
   });
 
   const view = async () =>
@@ -448,4 +491,11 @@ export async function watchDocs(store: DocumentStore, onDocSaved?: (docId: strin
     );
   });
   return [docsWatcher, draftsWatcher];
+}
+
+/** Ask for a folder (null when cancelled). */
+export async function pickFolder(win: BrowserWindow | null, title: string, defaultPath?: string): Promise<string | null> {
+  const options: Electron.OpenDialogOptions = { title, defaultPath, buttonLabel: "打开", properties: ["openDirectory", "createDirectory"] };
+  const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
+  return res.canceled || !res.filePaths[0] ? null : res.filePaths[0];
 }

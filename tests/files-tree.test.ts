@@ -18,6 +18,7 @@ await store.setFilesFolder(root);
 const forgotten: string[] = [];
 let changes = 0;
 const files = new FilesFolder({
+  root,
   store,
   trash: (p) => rm(p, { recursive: true }),
   forget: async (id) => {

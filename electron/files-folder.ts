@@ -1,5 +1,5 @@
-// The file folder shown in the sidebar (see DocumentStore.filesFolder): its tree, a watch that says when
-// it changed, and the file operations the sidebar offers (rename, move, new folder, move to trash). Every
+// A folder shown in a window's sidebar (each window shows one): its tree, a watch that says when it
+// changed, and the file operations the sidebar offers (rename, move, new folder, move to trash). Every
 // path from the renderer is checked to be inside the folder. Documents bound to a file that is renamed or
 // moved here follow it. No Electron imports, so the logic can be tested in Node.
 import { watch, type FSWatcher } from "node:fs";
@@ -15,9 +15,17 @@ const MAX_ENTRIES = 5000;
 const MAX_DEPTH = 8;
 
 export type FileNode = { name: string; path: string; dir?: true; children?: FileNode[] };
-export type FileTree = { root: string | null; nodes: FileNode[]; truncated: boolean };
+export type FileTree = {
+  root: string | null;
+  nodes: FileNode[];
+  truncated: boolean;
+  /** Every folder opened in some window: documents in none of them are listed under 其他位置. */
+  known?: string[];
+};
 
 export type FilesFolderDeps = {
+  /** The folder (absolute). */
+  root: string;
   store: DocumentStore;
   /** Move a file or folder to the system trash. */
   trash: (file: string) => Promise<void>;
@@ -32,27 +40,24 @@ export type FilesFolderDeps = {
 
 export class FilesFolder {
   private watcher: FSWatcher | null = null;
-  private watched: string | null = null;
   private timer: NodeJS.Timeout | undefined;
   private closed = false;
+  readonly root: string;
 
-  constructor(private readonly deps: FilesFolderDeps) {}
+  constructor(private readonly deps: FilesFolderDeps) {
+    this.root = path.resolve(deps.root);
+  }
 
-  /** Watch the current folder (call again after it changed). */
+  /** Watch the folder. */
   async start(): Promise<void> {
-    const root = await this.deps.store.filesFolder();
-    if (this.closed || root === this.watched) return;
-    this.watcher?.close();
-    this.watcher = null;
-    this.watched = root;
-    if (!root) return;
+    if (this.closed || this.watcher) return;
+    const root = this.root;
     await mkdir(root, { recursive: true }).catch(() => {});
     try {
       const w = watch(root, { recursive: true }, () => this.changed());
       w.on("error", () => {
         w.close();
         if (this.watcher === w) this.watcher = null;
-        this.watched = null;
         this.changed();
       });
       this.watcher = w;
@@ -77,8 +82,7 @@ export class FilesFolder {
 
   /** The folder's listable files and its folders, folders first, by name. */
   async tree(): Promise<FileTree> {
-    const root = await this.deps.store.filesFolder();
-    if (!root) return { root: null, nodes: [], truncated: false };
+    const root = this.root;
     let count = 0;
     let truncated = false;
     const walk = async (dir: string, depth: number): Promise<FileNode[]> => {
@@ -174,8 +178,7 @@ export class FilesFolder {
 
   /** `file` resolved, after checking it is inside the folder (and not the folder itself, with notRoot). */
   private async inside(file: unknown, opts: { notRoot?: boolean } = {}): Promise<string> {
-    const root = await this.deps.store.filesFolder();
-    if (!root) throw new Error("还没有设置文件夹");
+    const root = this.root;
     if (typeof file !== "string" || !path.isAbsolute(file)) throw new Error("无效的路径");
     const p = path.resolve(file);
     if (!isInside(root, p) || (opts.notRoot && p === path.resolve(root))) throw new Error("只能操作文件夹里的文件");

@@ -91,10 +91,11 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
   const root = tree?.root ?? null;
 
   const byPath = useMemo(() => new Map(docs.flatMap((d) => (d.link && !d.link.missing ? [[d.link.path, d] as const] : []))), [docs]);
-  const others = useMemo(
-    () => docs.filter((d) => !root || !d.link || d.link.missing || !within(root, d.link.path)).reverse(),
-    [docs, root],
-  );
+  // Documents in no opened folder (each folder's documents show in its own window's tree).
+  const others = useMemo(() => {
+    const folders = tree?.known?.length ? tree.known : root ? [root] : [];
+    return docs.filter((d) => !d.link || d.link.missing || !folders.some((f) => within(f, d.link!.path))).reverse();
+  }, [docs, root, tree?.known]);
   const active = docs.find((d) => d.id === activeId);
   const activePath = active?.link && !active.link.missing ? active.link.path : null;
 
@@ -211,6 +212,8 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                 <MenuItem icon={<FileType2 className="text-blue-600" />} label="新建 Word 文档" onSelect={() => onNew("word", targetDir)} />
                 <MenuItem icon={<FileSpreadsheet className="text-green-600" />} label="新建 Excel 表格" onSelect={() => onNew("excel", targetDir)} />
                 {targetDir && <MenuItem icon={<FolderPlus />} label="新建文件夹" onSelect={() => void newFolder(targetDir)} />}
+                <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                <MenuItem icon={<FolderOpen />} label="打开文件夹…" onSelect={() => void bridge?.openFolder().catch(fail)} />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
@@ -245,7 +248,9 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                 <CtxItem label="新建文件夹" onSelect={() => void newFolder(root)} />
                 <ContextMenu.Separator className="my-1 h-px bg-border" />
                 <CtxItem label="在文件夹中显示" onSelect={() => void bridge?.revealFolder().catch(fail)} />
-                <CtxItem label="更换文件夹…" onSelect={() => void bridge?.chooseFolder().then(() => load(), fail)} />
+                <ContextMenu.Separator className="my-1 h-px bg-border" />
+                <CtxItem label="在新窗口中打开文件夹…" onSelect={() => void bridge?.openFolder().catch(fail)} />
+                <CtxItem label="在这个窗口中换成其他文件夹…" onSelect={() => void bridge?.chooseFolder().catch(fail)} />
               </ContextMenu.Content>
             </ContextMenu.Portal>
           </ContextMenu.Root>
@@ -258,6 +263,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                 [<FileType2 key="w" className="size-4 text-blue-600" />, "新建 Word 文档", () => onNew("word", targetDir)],
                 [<FileSpreadsheet key="x" className="size-4 text-green-600" />, "新建 Excel 表格", () => onNew("excel", targetDir)],
                 [<FileInput key="i" className="size-4" />, "打开 Excel / CSV / Word", onImport],
+                [<FolderOpen key="f" className="size-4" />, "打开文件夹", () => void bridge?.openFolder().catch(fail)],
               ] as const
             ).map(([icon, label, run]) => (
               <button

@@ -28,7 +28,7 @@ function sendCommand(cmd: MenuCommand) {
 }
 
 /** Native menu: Settings on ⌘, (Ctrl+, elsewhere) plus the standard Edit/View/Window roles. */
-export function installMenu({ isDev }: { isDev: boolean }) {
+export function installMenu({ isDev, openFolder }: { isDev: boolean; openFolder: () => void }) {
   const isMac = process.platform === "darwin";
   const settingsItem: MenuItemConstructorOptions = { id: "settings", label: "设置…", accelerator: "CmdOrCtrl+,", click: () => openSettings() };
   const updateItem: MenuItemConstructorOptions = { id: "checkUpdates", label: "检查更新…", click: checkForUpdates };
@@ -36,6 +36,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
   const fileItems: MenuItemConstructorOptions[] = [
     { label: "新建文档…", click: () => sendCommand("newDoc") },
     { label: "打开文件…", accelerator: "CmdOrCtrl+O", click: () => sendCommand("import") },
+    { label: "打开文件夹…", accelerator: "Alt+CmdOrCtrl+O", click: openFolder },
     { type: "separator" },
     { label: "另存为…", accelerator: "Shift+CmdOrCtrl+S", click: () => sendCommand("saveAs") },
     { type: "separator" },

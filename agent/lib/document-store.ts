@@ -171,21 +171,57 @@ export class DocumentStore {
     return null;
   }
 
-  /** The user's file folder (`folder.json`): where new documents are written as real files. Null until set. */
+  /**
+   * The current file folder (`folder.json`: the folder of the window used last): where a new document
+   * with no source in a known folder is written as a real file. Null until set.
+   */
   async filesFolder(): Promise<string | null> {
+    return (await this.readFolders()).path ?? null;
+  }
+
+  /** Every folder opened so far (each window shows one), the current one first. */
+  async knownFolders(): Promise<string[]> {
+    const f = await this.readFolders();
+    return [...new Set([...(f.path ? [f.path] : []), ...f.folders])];
+  }
+
+  /** The folders whose windows were open when the app last quit (reopened at launch). */
+  async openFolders(): Promise<string[]> {
+    return (await this.readFolders()).open;
+  }
+
+  /** Make `dir` the current folder (and a known one). */
+  async setFilesFolder(dir: string): Promise<void> {
+    if (!path.isAbsolute(dir)) throw new Error("文件夹路径必须是绝对路径");
+    const p = path.resolve(dir);
+    await mkdir(p, { recursive: true });
+    const f = await this.readFolders();
+    if (f.path === p && f.folders.includes(p)) return;
+    await this.writeFolders({ ...f, path: p, folders: [p, ...f.folders.filter((x) => x !== p)] });
+  }
+
+  async setOpenFolders(dirs: string[]): Promise<void> {
+    const f = await this.readFolders();
+    await this.writeFolders({ ...f, open: [...new Set(dirs.map((d) => path.resolve(d)))] });
+  }
+
+  private async readFolders(): Promise<{ path?: string; folders: string[]; open: string[] }> {
+    const abs = (x: unknown): x is string => typeof x === "string" && path.isAbsolute(x);
     try {
-      const { path: dir } = JSON.parse(await readFile(path.join(this.root, "folder.json"), "utf8")) as { path?: unknown };
-      return typeof dir === "string" && path.isAbsolute(dir) ? dir : null;
+      const raw = JSON.parse(await readFile(path.join(this.root, "folder.json"), "utf8")) as { path?: unknown; folders?: unknown; open?: unknown };
+      return {
+        ...(abs(raw.path) ? { path: raw.path } : {}),
+        folders: Array.isArray(raw.folders) ? raw.folders.filter(abs) : [],
+        open: Array.isArray(raw.open) ? raw.open.filter(abs) : [],
+      };
     } catch {
-      return null;
+      return { folders: [], open: [] };
     }
   }
 
-  async setFilesFolder(dir: string): Promise<void> {
-    if (!path.isAbsolute(dir)) throw new Error("文件夹路径必须是绝对路径");
-    await mkdir(dir, { recursive: true });
+  private async writeFolders(f: { path?: string; folders: string[]; open: string[] }) {
     await mkdir(this.root, { recursive: true });
-    await writeJsonAtomic(path.join(this.root, "folder.json"), { path: path.resolve(dir) });
+    await writeJsonAtomic(path.join(this.root, "folder.json"), f);
   }
 
   /**
@@ -356,7 +392,7 @@ export class DocumentStore {
     const folder = await this.filesFolder();
     if (!folder) return null;
     const near = parent?.link && !parent.link.missing ? path.dirname(parent.link.path) : null;
-    return near && isInside(folder, near) ? near : folder;
+    return near && (await this.knownFolders()).some((k) => isInside(k, near)) ? near : folder;
   }
 
   /**
