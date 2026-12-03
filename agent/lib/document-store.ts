@@ -336,8 +336,8 @@ export class DocumentStore {
   /**
    * Save `sourcePath` over document `id` in place, keeping the old file as a hidden backup (same
    * lineage, `backupOf: id`) that records `change`: the backups are the document's history. Only the
-   * newest KEEP_BACKUPS are kept. `ext` changes the file type (an .xls saved as .xlsx); a document
-   * bound to an original of the old type is unbound. `stack` says how the undo/redo stacks move
+   * newest KEEP_BACKUPS are kept. `ext` changes the file type (an .xls saved as .xlsx); a bound
+   * document is rebound to a new file of that type next to its old one, which stays. `stack` says how the undo/redo stacks move
    * (default: a new change, which can be undone and clears redo).
    */
   async overwrite(
@@ -381,30 +381,6 @@ export class DocumentStore {
     return next;
   }
 
-  /**
-   * 存为版本: copy the document as it is now into a new document derived from it (shown under it,
-   * with a history of its own). `name` defaults to "原名（版本 N）".
-   */
-  async saveVersion(id: string, name?: string): Promise<DocMeta> {
-    const meta = await this.get(id);
-    const stem = name?.trim() || (await this.nextVersionName(id));
-    return this.create({
-      name: stem.toLowerCase().endsWith(`.${meta.ext}`) ? stem : `${stem}.${meta.ext}`,
-      ext: meta.ext,
-      parentIds: [id],
-      tool: "version",
-      summary: "存为版本",
-      write: (target) => copyFile(this.filePath(meta), target),
-    });
-  }
-
-  /** Default name of the next version of `id` (what saveVersion uses without a name). */
-  async nextVersionName(id: string): Promise<string> {
-    const meta = await this.get(id);
-    const n = (await this.list()).filter((d) => d.rootId === meta.rootId && !d.backupOf && d.source.kind === "derived" && d.source.tool === "version").length + 1;
-    return derivedName(meta.name, `版本 ${n}`, meta.ext).replace(/\.[^.]+$/, "");
-  }
-
   /** The document's undo/redo stacks (backup ids, newest last). */
   async history(id: string): Promise<DocHistory> {
     try {
@@ -435,10 +411,19 @@ export class DocumentStore {
     }
     const current = await this.get(id);
     const name = safeDocName(`${current.name.replace(/\.[^.]+$/, "")}.${ext}`);
+    // A bound document gets a file of the new type next to its old one (which is left as it was).
+    let link: DocLink | null = null;
+    if (current.link && !current.link.missing) {
+      const file = await writeUnique(path.dirname(current.link.path), name, target).catch(() => null);
+      const st = file ? await stat(file, { bigint: true }) : null;
+      if (file && st)
+        link = { path: file, dev: String(st.dev), ino: String(st.ino), size: Number(st.size), mtimeMs: Number(st.mtimeMs), sig: await fileSignature(target) };
+    }
     const next: DocMeta = { ...meta, name, format, ext, savedAt, size: (await stat(target)).size };
     await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), next);
     await rm(this.filePath(meta), { force: true });
-    await rm(path.join(this.dirOf(id), "link.json"), { force: true });
+    if (link) await this.writeLink(id, link);
+    else await rm(path.join(this.dirOf(id), "link.json"), { force: true });
     return this.get(id);
   }
 

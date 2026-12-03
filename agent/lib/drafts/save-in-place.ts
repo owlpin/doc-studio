@@ -32,6 +32,28 @@ export async function saveInPlace<Op>(
   }
 }
 
+/**
+ * Replace the document's file with `sourcePath` (the old file kept as a backup, recording `change`) only
+ * if it has no draft — checked and done under the draft's lock, so a draft added meanwhile is never made
+ * against a file that changed under it. null when there is a draft.
+ */
+export async function overwriteIfNoDraft<Op>(
+  docs: DocumentStore,
+  drafts: DraftStore<Op>,
+  docId: string,
+  sourcePath: string,
+  change: Omit<DocChange, "at">,
+  ext?: string,
+): Promise<DocMeta | null> {
+  const draft = await drafts.read(docId);
+  if (draft?.entries.length) return null;
+  let meta: DocMeta | null = null;
+  await drafts.removeIfUnchanged(docId, draft?.version, async () => {
+    meta = await docs.overwrite(docId, sourcePath, change, { ext });
+  });
+  return meta;
+}
+
 const unsaved = () => new Error("还有没写入文件的修改，请稍后再试");
 
 /**

@@ -94,6 +94,13 @@ AI 工具、草稿服务、历史、对比全都按 `docId` 工作，这一层�
 - `doc_list` 改为列出“这段对话涉及的文件”，不再按版本列。
 - 文案：`agent/instructions.md`（删掉存为版本、版本相关描述，说明生成的文件会出现在文件夹里）、`ToolCard.tsx`、`Tour.tsx`。
 
+**已完成。** 和原计划的差别：
+
+- `report_generate`、`excel_write`、`word_create` 不用改：第 1 步的 `create()` 已经把新文件写到来源文件旁边。
+- `overwriteIfNoDraft` 从 Electron worker 移到 `agent/lib/drafts/save-in-place.ts`，AI 工具和 worker 共用。
+- 文件类型变化（.csv / .xls 加了工作表后存成 .xlsx）不再解除绑定：在原文件旁边写一份新类型的文件并绑定过去，原文件保持不变。
+- `doc_list` 改为“相关文件”：本文档、它的来源，以及由它生成的文件。
+
 ### 第 5 步：对话归属改为按文件
 
 - 分组键从 `rootId` 改为 `docId`（`App.tsx`、`saved-session.ts`、`background-sessions.ts`、`ChatPanel.tsx`）。

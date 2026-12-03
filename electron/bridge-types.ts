@@ -232,10 +232,6 @@ export type DocStudioBridge = {
     accept(docId: string, expected?: string[]): Promise<void>;
     /** Reject a pending entry (or all); for Word, `blockId` rejects only the changes to that block. */
     reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }>;
-    /** 存为版本: the document as it is now, kept as a new document under it (`name` without extension). */
-    saveVersion(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }>;
-    /** The name 存为版本 suggests ("原名（版本 N）", no extension). */
-    nextVersionName(docId: string): Promise<string>;
     /** Put a history entry's content back as the document's content (a new history entry itself). */
     restoreBackup(docId: string, backupId: string): Promise<DocMeta>;
     summary(): Promise<Record<string, { changes: number; pending: number }>>;
@@ -301,7 +297,6 @@ export type DocStudioBridge = {
 };
 
 export type MenuCommand =
-  | "saveVersion"
   | "saveAs"
   | "import"
   | "newDoc"

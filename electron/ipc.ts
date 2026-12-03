@@ -277,11 +277,6 @@ export function registerIpc(opts: {
   handle("drafts:restoreBackup", (_e, docId: string, backupId: string) =>
     thenPush(String(docId), () => drafts.call("restoreBackup", String(docId), String(backupId))),
   );
-  // 存为版本: a new document copied from this one (accepting nothing: pending changes stay here).
-  handle("drafts:saveVersion", (_e, docId: string, name?: string) =>
-    drafts.call("saveVersion", String(docId), typeof name === "string" ? name : undefined),
-  );
-  handle("drafts:nextVersionName", (_e, docId: string) => drafts.call("nextVersionName", String(docId)));
   handle("drafts:summary", () => drafts.call("summary"));
 
 

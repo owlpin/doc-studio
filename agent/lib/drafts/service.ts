@@ -426,12 +426,6 @@ export class DraftService {
     return [];
   }
 
-  /** 存为版本: the document as it is now (changes not yet written are saved first), kept as a new document under it. */
-  async saveVersion(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
-    const warnings = await this.persist(docId);
-    return { meta: await this.docs.saveVersion(docId, name), warnings };
-  }
-
   /** Identifies the content a preview/rows response came from (changes on every draft or file change). */
   private rev(m: Materialized, base: WorkbookGrid | undefined) {
     let id = base ? baseIds.get(base) : undefined;

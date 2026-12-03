@@ -70,6 +70,19 @@ describe("file folder", () => {
     await expect(readFile(path.join(folder, "坏.csv"))).rejects.toThrow();
   });
 
+  it("a bound document that changes type gets a file of the new type next to the old one", async () => {
+    const csv = path.join(folder, "转换.csv");
+    await writeFile(csv, "a\n1\n");
+    const doc = await store.openFile(csv);
+    const src = path.join(dir, "new.xlsx");
+    await writeFile(src, "PK-not-really");
+    const next = await store.overwrite(doc.id, src, { kind: "edit", summary: "加工作表" }, { ext: "xlsx" });
+    expect(next.link?.path).toBe(path.join(folder, "转换.xlsx"));
+    expect(next.name).toBe("转换.xlsx");
+    expect(await readFile(next.link!.path, "utf8")).toBe("PK-not-really");
+    expect(await readFile(csv, "utf8")).toBe("a\n1\n");
+  });
+
   it("isInside", () => {
     expect(isInside("/a/b", "/a/b")).toBe(true);
     expect(isInside("/a/b", "/a/b/c")).toBe(true);

@@ -3,13 +3,12 @@
 // drafts-client.ts as { id, method, args } and are answered with { id, ok, value | message }.
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
-import { DocumentStore, type DocChange, type DocMeta } from "../agent/lib/document-store";
-import type { DraftStore } from "../agent/lib/drafts/store";
+import { DocumentStore, type DocChange } from "../agent/lib/document-store";
 import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 import { WordDraftService } from "../agent/lib/drafts/word-service";
-import { redoHistory, restoreBackup, undoHistory } from "../agent/lib/drafts/save-in-place";
+import { overwriteIfNoDraft, redoHistory, restoreBackup, undoHistory } from "../agent/lib/drafts/save-in-place";
 import { CompareService, type CompareSide, type CompareSpec } from "../agent/lib/compare/service";
 import { readDocx } from "../agent/lib/formats/word/read";
 
@@ -21,21 +20,6 @@ const compare = new CompareService(drafts, word);
 /** The draft service for a document's format. */
 async function serviceFor(docId: string) {
   return (await store.get(docId)).format === "word" ? word : drafts;
-}
-
-/**
- * Replace the document's file with `sourcePath` (the old file kept as a backup) only if it has no draft —
- * checked and done under the draft's lock, so a draft the agent adds meanwhile is never made against a
- * file that changed under it. null when there is a draft.
- */
-async function overwriteIfNoDraft<Op>(ds: DraftStore<Op>, docId: string, sourcePath: string, change: Omit<DocChange, "at">, ext?: string): Promise<DocMeta | null> {
-  const draft = await ds.read(docId);
-  if (draft?.entries.length) return null;
-  let meta: DocMeta | null = null;
-  await ds.removeIfUnchanged(docId, draft?.version, async () => {
-    meta = await store.overwrite(docId, sourcePath, change, { ext });
-  });
-  return meta;
 }
 
 const api = {
@@ -62,9 +46,6 @@ const api = {
   },
   /** Delete the draft with its history (the document is being removed). */
   drop: async (docId: string) => (await serviceFor(docId)).drop(docId),
-  /** 存为版本: the document as it is now, kept as a new document under it. */
-  saveVersion: async (docId: string, name?: string) => (await serviceFor(docId)).saveVersion(docId, name),
-  nextVersionName: (docId: string) => store.nextVersionName(docId),
   restoreBackup: async (docId: string, backupId: string) => {
     const s = await serviceFor(docId);
     return s === word ? restoreBackup(store, word.drafts, docId, backupId) : restoreBackup(store, drafts.drafts, docId, backupId);
@@ -88,7 +69,7 @@ const api = {
   /** Overwrite the document with an external edit unless it has a draft (see overwriteIfNoDraft); null if it has one. */
   overwriteIfNoDraft: async (docId: string, sourcePath: string, change: Omit<DocChange, "at">, ext?: string) => {
     const s = await serviceFor(docId);
-    return s === word ? overwriteIfNoDraft(word.drafts, docId, sourcePath, change, ext) : overwriteIfNoDraft(drafts.drafts, docId, sourcePath, change, ext);
+    return s === word ? overwriteIfNoDraft(store, word.drafts, docId, sourcePath, change, ext) : overwriteIfNoDraft(store, drafts.drafts, docId, sourcePath, change, ext);
   },
   /** Throws if the file at `filePath` isn't a readable document of its type (e.g. still being written). */
   validate: async (filePath: string) => {

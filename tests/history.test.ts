@@ -172,19 +172,3 @@ describe("undo / redo / restore", () => {
     expect(await readFile(s.filePath(await s.get(docId)), "utf8")).toBe(`a\n${KEEP_BACKUPS + 3}\n`);
   });
 });
-
-describe("存为版本", () => {
-  it("copies the document as it is now into a new document under it", async () => {
-    const docId = await importSales("版本.xlsx");
-    await setB3(docId, "定稿");
-    const { meta } = await excel.saveVersion(docId);
-    expect(meta.name).toBe("版本（版本 1）.xlsx");
-    expect(meta.source).toMatchObject({ kind: "derived", parentIds: [docId], tool: "version" });
-    expect(meta.rootId).toBe(docId);
-    expect(await b3(meta.id)).toBe("定稿");
-    // Its own history starts empty; the next default name counts on.
-    expect(await entries(meta.id)).toHaveLength(0);
-    expect(await store.nextVersionName(docId)).toBe("版本（版本 2）");
-    expect((await excel.saveVersion(docId, "初稿")).meta.name).toBe("初稿.xlsx");
-  });
-});
