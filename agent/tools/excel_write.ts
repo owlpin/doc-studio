@@ -1,6 +1,7 @@
 import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { loadSheet, store } from "../lib/excel-context";
+import { sessionOwner } from "../lib/session-doc";
 import type { Cell } from "../lib/formats/excel/read";
 import { docIdSchema, querySchema, sheetSchema } from "../lib/formats/excel/schemas";
 import { queryTable, resolveColumn, valueKey, type Table } from "../lib/formats/excel/table";
@@ -47,7 +48,9 @@ export default defineTool({
         .optional(),
     })
     .refine((v) => Boolean(v.sheets?.length) !== Boolean(v.split), { message: "sheets 与 split 必须且只能提供一个" }),
-  async execute({ name, sheets, split }) {
+  async execute({ name, sheets, split }, ctx) {
+    // New files hang under the file whose conversation made them.
+    const owner = await sessionOwner(ctx);
     const outSheets: { name: string; table: Table }[] = [];
     const parents = new Set<string>();
     const notes: string[] = [];
@@ -98,6 +101,7 @@ export default defineTool({
             ext: "xlsx",
             parentIds: [split.docId],
             tool: "excel_write",
+            owner,
             summary: `按「${split.column}」拆分：${g.label}（${g.rows.length} 行）`,
             write: (out) => writeNewWorkbook(out, [{ name: safeSheetName(g.label), table: { columns: table.columns, rows: g.rows } }]),
           });
@@ -123,6 +127,7 @@ export default defineTool({
       ext: "xlsx",
       parentIds: [...parents],
       tool: "excel_write",
+      owner,
       summary: notes.join("；").slice(0, 300),
       write: (out) => writeNewWorkbook(out, outSheets),
     });

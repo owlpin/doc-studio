@@ -513,7 +513,9 @@ export function ChatPanel({
         if (history) continue;
         const out = p.output as Record<string, unknown> | undefined;
         // New documents, and documents whose draft the agent just edited (so the user sees the review).
-        const produced = (out?.newDocId ?? (EDITING_TOOLS.has(p.name) ? out?.docId : undefined)) as string | undefined;
+        // excel_chart edits the workbook only when it put the chart in it.
+        const edited = EDITING_TOOLS.has(p.name) || (p.name === "excel_chart" && Boolean(out?.chartSheet));
+        const produced = (out?.newDocId ?? (edited ? out?.docId : undefined)) as string | undefined;
         if (produced) onOpenDoc(produced, sessionIdRef.current);
       }
     // eslint-disable-next-line react-hooks/exhaustive-deps

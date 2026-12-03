@@ -3,6 +3,7 @@ import { z } from "zod";
 import { store } from "../lib/context";
 import { createDocx } from "../lib/formats/word/create";
 import { countWords } from "../lib/formats/word/text";
+import { sessionOwner } from "../lib/session-doc";
 
 export default defineTool({
   // Low-frequency: kept out of the tool list sent on every call; found via eve__search, called via eve__tool.
@@ -18,7 +19,7 @@ export default defineTool({
     markdown: z.string().min(1).describe("正文内容"),
     sourceDocIds: z.array(z.string()).optional().describe("参考的文档 docId（记录来源）"),
   }),
-  async execute({ name, title, markdown, sourceDocIds }) {
+  async execute({ name, title, markdown, sourceDocIds }, ctx) {
     const s = store();
     for (const id of sourceDocIds ?? []) await s.get(id);
     let blocks: Awaited<ReturnType<typeof createDocx>>["blocks"] = [];
@@ -27,6 +28,8 @@ export default defineTool({
       ext: "docx",
       parentIds: sourceDocIds ?? [],
       tool: "word_create",
+      // Under the file whose conversation made it (in a conversation of no file: under its first source, if any).
+      owner: await sessionOwner(ctx),
       summary: title ?? name,
       write: async (outPath) => {
         ({ blocks } = await createDocx({ title, markdown, outPath }));

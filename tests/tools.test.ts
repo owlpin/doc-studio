@@ -21,10 +21,10 @@ const wordInspect = (await import("../agent/tools/word_inspect")).default;
 
 type AnyTool = { execute: (input: any, ctx: any) => any; toModelOutput?: (out: any, ctx?: any) => any; inputSchema: any };
 const ctx = { abortSignal: new AbortController().signal } as any;
-async function run(tool: unknown, input: unknown) {
+async function run(tool: unknown, input: unknown, callCtx: unknown = ctx) {
   const t = tool as AnyTool;
   const parsed = t.inputSchema.parse(input); // apply zod defaults like eve does
-  const out = await t.execute(parsed, ctx);
+  const out = await t.execute(parsed, callCtx);
   const model = t.toModelOutput ? await t.toModelOutput(out, { callId: "c1", toolName: "t", getSandbox: async () => undefined, defaultModelOutput: () => out }) : out;
   JSON.stringify(out); // must be JSON-serializable
   return { out, model };
@@ -116,8 +116,10 @@ describe("tools", () => {
     expect(line.chart.categories).toEqual(["2026-01-05", "2026-01-06", "2026-02-01", "2026-02-03"]);
   });
 
-  it("excel_chart saveToWorkbook adds a native chart in a new version", async () => {
-    const before = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
+  it("excel_chart saveToWorkbook adds a native chart to the workbook itself, as one history entry", async () => {
+    const s = new DocumentStore();
+    const before = await readFile(s.filePath(await s.get(docId)));
+    const docsBefore = (await s.list()).filter((d) => !d.backupOf).length;
     const { out, model } = await run(chart, {
       docId,
       type: "bar",
@@ -127,17 +129,21 @@ describe("tools", () => {
       saveToWorkbook: true,
     });
     expect(out.chartSheet).toBe("图表-各区域销量");
-    expect(model.value).toContain(out.newDocId);
-    const after = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
-    expect(after.equals(before)).toBe(true); // the original is untouched
+    expect(model.value).toContain(docId);
+    expect(out.newDocId).toBeUndefined();
+    // No copy: the workbook itself changed, and the change is in its history.
+    expect((await s.list()).filter((d) => !d.backupOf)).toHaveLength(docsBefore);
+    const backups = (await s.list()).filter((d) => d.backupOf === docId);
+    expect(backups.at(-1)?.change).toMatchObject({ kind: "edit", author: "agent", summary: "插入图表：各区域销量" });
+    expect((await readFile(s.filePath(backups.at(-1)!))).equals(before)).toBe(true);
 
-    const { out: wb } = await run(inspect, { docId: out.newDocId });
+    const { out: wb } = await run(inspect, { docId });
     expect(wb.sheetNames).toEqual(["销售", "说明", "图表-各区域销量"]);
-    const { out: data } = await run(readRange, { docId: out.newDocId, sheet: "图表-各区域销量", range: "A1:B4" });
+    const { out: data } = await run(readRange, { docId, sheet: "图表-各区域销量", range: "A1:B4" });
     expect(data.rows).toEqual([["区域", "销量（合计）"], ["华北", 1200], ["华东", 10], ["华南", 10]]);
 
     const JSZip = (await import("jszip")).default;
-    const meta = await new DocumentStore().get(out.newDocId);
+    const meta = await new DocumentStore().get(docId);
     const zip = await JSZip.loadAsync(await readFile(new DocumentStore().filePath(meta)));
     const xml = await zip.file("xl/charts/chart1.xml")!.async("string");
     expect(xml).toContain("<c:barChart>");
@@ -160,6 +166,11 @@ describe("tools", () => {
   });
 
   it("report_generate", async () => {
+    // The conversation belongs to another file: the report hangs under that one, not its source.
+    const other = (await new DocumentStore().importFile(path.join(dir, "销售明细.xlsx"))).id;
+    expect(other).not.toBe(docId);
+    const clientContext = JSON.stringify({ activeDoc: null, sessionDoc: { docId: other, name: "销售明细.xlsx" } });
+    const sessionCtx = { ...ctx, messages: [{ role: "user", content: [{ type: "text", text: clientContext }] }] };
     const { out } = await run(report, {
       title: "一月销售报告",
       summary: "华北贡献最大",
@@ -167,13 +178,17 @@ describe("tools", () => {
         { heading: "区域", markdown: "华北最高。", chart: { docId, type: "pie", title: "区域占比", x: "区域", y: [{ column: "销量" }] } },
       ],
       appendToDocId: docId,
-    });
+    }, sessionCtx);
     expect(out.format).toBe("docx");
     expect(out.charts).toHaveLength(1);
-    const { out: wb } = await run(inspect, { docId: out.workbookDocId });
-    expect(wb.sheetNames).toEqual(["销售", "说明", "报告"]);
+    // The sheet goes into the workbook itself (one history entry), not a copy.
+    expect(out.workbookDocId).toBe(docId);
+    const { out: wb } = await run(inspect, { docId });
+    expect(wb.sheetNames).toEqual(["销售", "说明", "图表-各区域销量", "报告"]);
     const docs = await new DocumentStore().list();
+    expect(docs.filter((d) => d.backupOf === docId).at(-1)?.change?.summary).toBe("追加报告工作表：一月销售报告");
     const meta = docs.find((d) => d.id === out.docId)!;
+    expect(meta.rootId).toBe(other);
     expect(meta.format).toBe("word");
     expect(meta.name).toBe("一月销售报告.docx");
 

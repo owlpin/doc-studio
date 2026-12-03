@@ -3,18 +3,15 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 
-/** 存为版本: asks for the version's name (prefilled); `onSave` rejects with a message to show. */
-export function SaveVersionDialog({
+/** 标记此刻: asks for the mark's name (prefilled); `onSave` rejects with a message to show. */
+export function MarkDialog({
   open,
-  ext,
   defaultName,
   onClose,
   onSave,
 }: {
   open: boolean;
-  ext: string;
-  /** "原名（版本 N）", null while it loads. */
-  defaultName: string | null;
+  defaultName: string;
   onClose: () => void;
   onSave: (name: string) => Promise<void>;
 }) {
@@ -29,10 +26,12 @@ export function SaveVersionDialog({
     setBusy(false);
   }, [open]);
   useEffect(() => {
-    if (!open || defaultName === null) return;
+    if (!open) return;
     setName(defaultName);
     requestAnimationFrame(() => input.current?.select());
-  }, [open, defaultName]);
+    // Only when it opens: the suggested name carries the time, which mustn't overwrite what is typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   async function submit() {
     if (!name.trim() || busy) return;
@@ -50,16 +49,15 @@ export function SaveVersionDialog({
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>存为版本</DialogTitle>
-          <DialogDescription>把当前内容另存为一个独立的版本，挂在这个文档下面，之后可以对比或单独修改。</DialogDescription>
+          <DialogTitle>标记此刻</DialogTitle>
+          <DialogDescription>给当前内容起个名字，记进历史。标记会一直保留，之后可以随时与当前对比或恢复。</DialogDescription>
         </DialogHeader>
         <div className="flex items-center gap-2">
           <Input
             ref={input}
             value={name}
-            maxLength={120}
-            aria-label="版本名"
-            disabled={defaultName === null}
+            maxLength={60}
+            aria-label="标记名"
             onChange={(e) => setName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.nativeEvent.isComposing) {
@@ -68,7 +66,6 @@ export function SaveVersionDialog({
               }
             }}
           />
-          <span className="shrink-0 text-sm text-muted-foreground">.{ext}</span>
         </div>
         {error && <p className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
@@ -76,7 +73,7 @@ export function SaveVersionDialog({
             取消
           </Button>
           <Button onClick={() => void submit()} disabled={!name.trim() || busy}>
-            存为版本
+            标记
           </Button>
         </DialogFooter>
       </DialogContent>

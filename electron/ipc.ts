@@ -242,11 +242,14 @@ export function registerIpc(opts: {
   handle("drafts:restoreBackup", (_e, docId: string, backupId: string) =>
     thenPush(String(docId), () => drafts.call("restoreBackup", String(docId), String(backupId))),
   );
-  // 存为版本: a new document copied from this one (accepting nothing: pending changes stay here).
-  handle("drafts:saveVersion", (_e, docId: string, name?: string) =>
-    drafts.call("saveVersion", String(docId), typeof name === "string" ? name : undefined),
+  // 创建副本: a new file of its own copied from this one (accepting nothing: pending changes stay here).
+  handle("drafts:duplicate", (_e, docId: string, name?: string) =>
+    drafts.call("duplicate", String(docId), typeof name === "string" ? name : undefined),
   );
-  handle("drafts:nextVersionName", (_e, docId: string) => drafts.call("nextVersionName", String(docId)));
+  // 标记此刻: the content as it is now, kept in the history under a name.
+  handle("drafts:mark", (_e, docId: string, label: string) => drafts.call("mark", String(docId), String(label ?? "")));
+  // 独立为文件: a derived file becomes a file of its own, with its own conversation.
+  handle("docs:detach", (_e, docId: string) => store.detach(String(docId)));
   handle("drafts:summary", () => drafts.call("summary"));
 
 

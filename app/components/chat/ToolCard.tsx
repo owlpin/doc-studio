@@ -151,6 +151,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
           <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
         </div>
       );
+    // Tools no longer offered (存为版本), still shown in older conversations.
     case "excel_save_version":
     case "word_save_version":
       return (
@@ -187,14 +188,15 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
       return (
         <div className="space-y-2">
           <LazyChart chart={out.chart as ChartData} />
-          {out.newDocId && <DocResult docId={out.newDocId} name={out.name} extra={`图表在「${out.chartSheet}」`} />}
+          {/* Older conversations put the chart in a new workbook (newDocId); now it goes into this one. */}
+          {out.chartSheet && <DocResult docId={out.newDocId ?? out.docId} name={out.name} extra={`图表在「${out.chartSheet}」`} />}
         </div>
       );
     case "report_generate":
       return (
         <div className="space-y-2">
           <DocResult docId={out.docId} name={out.name} extra={`${(out.charts as unknown[]).length} 张图表`} />
-          {out.workbookDocId && <DocResult docId={out.workbookDocId} name="含「报告」工作表的工作簿" />}
+          {out.workbookDocId && <DocResult docId={out.workbookDocId} name={out.workbookName ?? "含「报告」工作表的工作簿"} extra={out.workbookName ? "已追加「报告」工作表" : undefined} />}
           {/* Interactive versions of the charts in the Word report. */}
           {out.format === "docx" && (out.charts as ChartData[]).map((c, i) => <LazyChart key={i} chart={c} />)}
         </div>

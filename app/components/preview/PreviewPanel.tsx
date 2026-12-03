@@ -10,8 +10,8 @@ import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientAp
 import { BLANK_PROMPTS } from "@/lib/blank";
 import { BACKSPACE_KEY, ENTER_KEY, isMac, MOD, modOnly, openLayer, typingText } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
-import { changeSummary, changeTime, HistoryPanel, type HistorySelection } from "./HistoryPanel";
-import { SaveVersionDialog } from "./SaveVersionDialog";
+import { changeSummary, changeTime, HistoryPanel, isMark, type HistorySelection } from "./HistoryPanel";
+import { MarkDialog } from "./MarkDialog";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -60,11 +60,10 @@ export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelecti
 
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
-const SAVE_VERSION_KEY = isMac ? "⌥⌘S" : "Ctrl+Alt+S";
 const AI_BUSY = "有 AI 对话正在修改文档，完成后再试";
 
-/** An operation running on a document: an edit (accept/reject/undo/restore…), or 存为版本. */
-type Op = "edit" | "version";
+/** An operation running on a document: an edit (accept/reject/undo/restore…), 创建副本 or 标记此刻. */
+type Op = "edit" | "copy" | "mark";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -183,6 +182,7 @@ function PreviewPanelImpl({
   const picked = selIndex >= 0 ? history[selIndex]! : null;
   /** A change's "after": the next entry, or the document itself for the latest change. */
   const after = picked && historySel?.mode === "change" && selIndex > 0 ? history[selIndex - 1]! : null;
+  const pickedMark = picked ? isMark(picked) : false;
 
   const docId = doc?.id;
   const load = useCallback(async () => {
@@ -292,27 +292,39 @@ function PreviewPanelImpl({
     onSave(doc.id, excel?.sheet);
   }
 
-  /** 存为版本: asks for a name (prefilled with "原名（版本 N）"), then copies the document as it is now. */
-  const [versionAsk, setVersionAsk] = useState<{ docId: string; ext: string; name: string | null } | null>(null);
-  function askVersion() {
+  /** 创建副本: the document as it is now, as a new file of its own (own conversation), opened right away. */
+  async function duplicate() {
     if (!doc || !bridge) return;
-    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再存为版本");
-    const { id, ext } = doc;
-    const fallback = doc.name.replace(/\.[^.]+$/, "");
-    setVersionAsk({ docId: id, ext, name: null });
-    void bridge.drafts
-      .nextVersionName(id)
-      .catch(() => fallback)
-      .then((name) => setVersionAsk((cur) => (cur?.docId === id ? { ...cur, name } : cur)));
-  }
-  async function saveVersion(name: string) {
-    if (!versionAsk || !bridge) return;
-    const id = versionAsk.docId;
-    beginOp(id, "version");
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再创建副本");
+    const id = doc.id;
+    beginOp(id, "copy");
     try {
-      const { meta, warnings } = await bridge.drafts.saveVersion(id, name);
-      setVersionAsk(null);
-      flash(`已存为版本「${meta.name}」，在左侧列表的这个文档下面${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+      const { meta, warnings } = await bridge.drafts.duplicate(id);
+      flash(`已创建副本「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+      onOpenDoc(meta.id);
+    } catch (e) {
+      flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    } finally {
+      endOp(id);
+    }
+  }
+
+  /** 标记此刻: asks for a name, then keeps the content as it is now in the history. */
+  const [markAsk, setMarkAsk] = useState<string | null>(null);
+  function askMark() {
+    if (!doc || !bridge) return;
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再标记");
+    setMarkAsk(doc.id);
+  }
+  async function mark(label: string) {
+    if (!markAsk || !bridge) return;
+    const id = markAsk;
+    beginOp(id, "mark");
+    try {
+      const { warnings } = await bridge.drafts.mark(id, label);
+      setMarkAsk(null);
+      if (shownId.current === id) setHistoryOpen(true);
+      flash(`已标记「${label}」，在历史记录里${warnings.length ? `（${warnings.join("；")}）` : ""}`);
     } finally {
       endOp(id);
     }
@@ -351,8 +363,8 @@ function PreviewPanelImpl({
   shortcuts.current = {
     menu: (cmd) => {
       if (!doc) return;
-      if (cmd === "saveVersion") {
-        if (!busy) askVersion();
+      if (cmd === "duplicate") {
+        if (!busy) void duplicate();
       } else if (cmd === "saveAs") {
         exportDoc();
       } else if (cmd === "openExternal") {
@@ -451,7 +463,7 @@ function PreviewPanelImpl({
             </TooltipTrigger>
             <TooltipContent>{mode === "review" ? "先接受或拒绝 AI 提议的修改，再另存为" : `把文件存到电脑上…（${SAVE_AS_KEY}）`}</TooltipContent>
           </Tooltip>
-          {(doc.format === "word" || doc.format === "excel") && <MoreMenu disabled={busy || mode === "review"} onSaveVersion={askVersion} />}
+          <MoreMenu disabled={busy || mode === "review"} onMark={doc.format === "word" || doc.format === "excel" ? askMark : undefined} onDuplicate={() => void duplicate()} />
         </div>
       </div>
 
@@ -475,19 +487,31 @@ function PreviewPanelImpl({
               <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={changeSummary(picked)}>
                 {changeTime(picked)} · <span className="font-medium text-foreground">{changeSummary(picked)}</span>
               </span>
-              <Button variant="ghost" size="xs" onClick={() => onSave(picked.id)} title="把这次修改之前的内容存到电脑上">
+              <Button variant="ghost" size="xs" onClick={() => onSave(picked.id)} title={pickedMark ? "把标记时的内容存到电脑上" : "把这次修改之前的内容存到电脑上"}>
                 另存为…
               </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={busy || aiBusy}
-                onClick={() => restore(picked.id, `${changeTime(picked)}「${changeSummary(picked)}」之前`)}
-                title={aiBusy ? AI_BUSY : "用这次修改之前的内容替换当前内容（这次恢复也会记入历史）"}
-              >
-                恢复到修改前
-              </Button>
-              {after && (
+              {pickedMark ? (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={busy || aiBusy}
+                  onClick={() => restore(picked.id, `标记「${changeSummary(picked)}」时`)}
+                  title={aiBusy ? AI_BUSY : "用标记时的内容替换当前内容（这次恢复也会记入历史）"}
+                >
+                  恢复到这个标记
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="xs"
+                  disabled={busy || aiBusy}
+                  onClick={() => restore(picked.id, `${changeTime(picked)}「${changeSummary(picked)}」之前`)}
+                  title={aiBusy ? AI_BUSY : "用这次修改之前的内容替换当前内容（这次恢复也会记入历史）"}
+                >
+                  恢复到修改前
+                </Button>
+              )}
+              {after && !pickedMark && (
                 <Button
                   size="xs"
                   disabled={busy || aiBusy}
@@ -505,7 +529,13 @@ function PreviewPanelImpl({
               <CompareView
                 key={`${picked.id}:${historySel.mode}`}
                 spec={{ kind: "versions", leftId: picked.id, rightId: after?.id ?? doc.id }}
-                labels={historySel.mode === "current" ? [`${changeTime(picked)} 修改前`, "当前内容"] : ["修改前", after ? "修改后" : "修改后（当前内容）"]}
+                labels={
+                  pickedMark
+                    ? [`标记「${changeSummary(picked)}」`, "当前内容"]
+                    : historySel.mode === "current"
+                      ? [`${changeTime(picked)} 修改前`, "当前内容"]
+                      : ["修改前", after ? "修改后" : "修改后（当前内容）"]
+                }
                 onClose={() => setHistorySel(null)}
               />
             </Suspense>
@@ -585,22 +615,29 @@ function PreviewPanelImpl({
           ) : null}
         </div>
         {historyOpen && (doc.format === "word" || doc.format === "excel") && (
-          <HistoryPanel entries={history} selected={picked ? historySel : null} onSelect={setHistorySel} onClose={() => setHistoryOpen(false)} />
+          <HistoryPanel
+            entries={history}
+            selected={picked ? historySel : null}
+            onSelect={setHistorySel}
+            onMark={busy || mode === "review" ? undefined : askMark}
+            onClose={() => setHistoryOpen(false)}
+          />
         )}
       </div>
-      <SaveVersionDialog
-        open={versionAsk !== null && versionAsk.docId === doc.id}
-        ext={versionAsk?.ext ?? doc.ext}
-        defaultName={versionAsk?.name ?? null}
-        onClose={() => setVersionAsk(null)}
-        onSave={saveVersion}
-      />
+      <MarkDialog open={markAsk === doc.id} defaultName={defaultMarkName()} onClose={() => setMarkAsk(null)} onSave={mark} />
     </div>
   );
 }
 
-/** Header "⋯" menu: the less frequent actions (存为版本). */
-function MoreMenu({ disabled, onSaveVersion }: { disabled: boolean; onSaveVersion: () => void }) {
+/** "标记 12/3 14:20": the name 标记此刻 suggests. */
+function defaultMarkName(): string {
+  return `标记 ${new Date().toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
+}
+
+const menuItem = "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-disabled:opacity-50 data-highlighted:bg-accent";
+
+/** Header "⋯" menu: the less frequent actions (标记此刻, 创建副本). */
+function MoreMenu({ disabled, onMark, onDuplicate }: { disabled: boolean; onMark?: () => void; onDuplicate: () => void }) {
   return (
     <DropdownMenu.Root>
       <Tooltip>
@@ -615,13 +652,15 @@ function MoreMenu({ disabled, onSaveVersion }: { disabled: boolean; onSaveVersio
       </Tooltip>
       <DropdownMenu.Portal>
         <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-48 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
-          <DropdownMenu.Item
-            disabled={disabled}
-            onSelect={onSaveVersion}
-            className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-disabled:opacity-50 data-highlighted:bg-accent"
-          >
-            <span className="flex-1">存为版本…</span>
-            <span className="text-xs text-muted-foreground">{SAVE_VERSION_KEY}</span>
+          {onMark && (
+            <DropdownMenu.Item disabled={disabled} onSelect={onMark} className={menuItem}>
+              <span className="flex-1">标记此刻…</span>
+              <span className="text-xs text-muted-foreground">记进历史，一直保留</span>
+            </DropdownMenu.Item>
+          )}
+          <DropdownMenu.Item disabled={disabled} onSelect={onDuplicate} className={menuItem}>
+            <span className="flex-1">创建副本</span>
+            <span className="text-xs text-muted-foreground">独立的文件和对话</span>
           </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

@@ -2,17 +2,17 @@ import { defineTool } from "eve/tools";
 import { writeFile } from "node:fs/promises";
 import { z } from "zod";
 import type { ChartData } from "../lib/chart-spec";
-import { derivedName } from "../lib/document-store";
-import { drafts, loadSheet, store, toMarkdownTable } from "../lib/excel-context";
+import { drafts, loadExcelDoc, loadSheet, store, toMarkdownTable } from "../lib/excel-context";
 import { buildChart, chartSpecSchema, chartToTable } from "../lib/formats/excel/chart";
-import type { Cell } from "../lib/formats/excel/read";
+import type { Cell, SheetGrid } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
-import { writeAppendingSheets } from "../lib/formats/excel/write";
+import { uniqueSheetName, writeAppendingSheets } from "../lib/formats/excel/write";
 import { CHART_IMAGE, renderChartPng } from "../lib/chart-image";
 import { createDocx } from "../lib/formats/word/create";
 import { imageMarker, type DocImage } from "../lib/formats/word/images";
 import { toRestrictedMarkdown } from "../lib/formats/word/markdown";
 import { stripMarkdownMarker } from "../lib/markdown-text";
+import { sessionOwner } from "../lib/session-doc";
 
 const sectionSchema = z.object({
   heading: z.string(),
@@ -30,7 +30,7 @@ export default defineTool({
   description:
     "把分析结论整理成一份报告文档（可含图表与数据表），保存到工作区供用户预览和另存为。" +
     "默认生成 Word 文档（.docx），用户可以直接发送；format 为 md 时生成 Markdown。" +
-    "可选 appendToDocId：同时生成一个在原工作簿末尾追加「报告」工作表的衍生文件。",
+    "可选 appendToDocId：同时在这个工作簿末尾追加一张「报告」工作表（直接修改原文件，记入历史，可以撤销）。",
   inputSchema: z.object({
     title: z.string(),
     summary: z.string().optional().describe("开头的要点摘要"),
@@ -38,7 +38,7 @@ export default defineTool({
     appendToDocId: docIdSchema.optional(),
     format: z.enum(["docx", "md"]).optional().describe("报告格式：docx（默认，Word 文档）或 md（Markdown）"),
   }),
-  async execute({ title, summary, sections, appendToDocId, format = "docx" }) {
+  async execute({ title, summary, sections, appendToDocId, format = "docx" }, ctx) {
     const s = store();
     const charts: (ChartData | null)[] = [];
     const parents = new Set<string>();
@@ -77,7 +77,7 @@ export default defineTool({
       appendBase = await s.get(appendToDocId);
       if (appendBase.format !== "excel" || !["xlsx", "xlsm"].includes(appendBase.ext))
         throw new Error(`appendToDocId 需要是 .xlsx 工作簿（「${appendBase.name}」是 .${appendBase.ext}）`);
-      // The copy is made from the saved file: unsaved draft changes would silently be missing.
+      // The sheet is appended to the saved file: unsaved draft changes would silently be missing.
       const unsaved = (await drafts().drafts.read(appendBase.id))?.entries ?? [];
       if (unsaved.length)
         throw new Error(
@@ -110,6 +110,8 @@ export default defineTool({
       parentIds: [...parents],
       tool: "report_generate",
       summary: `报告：${title}`,
+      // Under the file whose conversation asked for it (not just its first source).
+      owner: await sessionOwner(ctx),
       write: async (out) => {
         if (format === "md") await writeFile(out, markdown, "utf8");
         else {
@@ -125,49 +127,53 @@ export default defineTool({
       },
     });
 
-    let workbookDocId: string | undefined;
+    let workbook: { id: string; name: string } | undefined;
     if (appendBase) {
       const base = appendBase;
-      const wb = await s
-        .create({
-        name: derivedName(base.name, "含报告"),
-        ext: "xlsx",
-        parentIds: [base.id],
-        tool: "report_generate",
-        summary: `追加报告工作表：${title}`,
-        write: (out) =>
-          writeAppendingSheets(s.filePath(base), out, [
-            {
-              name: "报告",
-              grid: {
-                name: "报告",
-                hidden: false,
-                rows: sheetRows,
-                rowCount: sheetRows.length,
-                colCount: Math.max(1, ...sheetRows.map((r) => r.length)),
-                merges: [],
-                formulaCount: 0,
-                referencedSheets: [],
-              },
-            },
-          ]),
-        })
+      const sheetName = uniqueSheetName("报告", (await loadExcelDoc(base.id)).wb.sheets.map((x) => x.name));
+      const grid: SheetGrid = {
+        name: sheetName,
+        hidden: false,
+        rows: sheetRows,
+        rowCount: sheetRows.length,
+        colCount: Math.max(1, ...sheetRows.map((r) => r.length)),
+        merges: [],
+        formulaCount: 0,
+        referencedSheets: [],
+      };
+      // Into the workbook itself: one change in its history, which undo takes back.
+      const meta = await drafts()
+        .replaceWith(
+          base.id,
+          (out) => writeAppendingSheets(s.filePath(base), out, [{ name: sheetName, grid }]),
+          { kind: "edit", author: "agent", summary: `追加报告工作表：${title}` },
+          { what: "把报告追加进工作簿" },
+        )
         .catch(async (error: unknown) => {
           // Don't leave the report behind: a retry would create a second one.
           await s.remove(report.id).catch(() => {});
           throw error;
         });
-      workbookDocId = wb.id;
+      workbook = { id: meta.id, name: meta.name };
     }
 
-    return { docId: report.id, name: report.name, format, chartImages, markdown, charts: charts.filter((c): c is ChartData => c !== null), workbookDocId };
+    return {
+      docId: report.id,
+      name: report.name,
+      format,
+      chartImages,
+      markdown,
+      charts: charts.filter((c): c is ChartData => c !== null),
+      workbookDocId: workbook?.id,
+      workbookName: workbook?.name,
+    };
   },
   toModelOutput(out) {
     return {
       type: "text",
       value:
         `报告「${out.name}」已保存（docId ${out.docId}），已在界面中展示，含 ${out.charts.length} 张图表。` +
-        (out.workbookDocId ? `另生成含「报告」工作表的工作簿（docId ${out.workbookDocId}）。` : ""),
+        (out.workbookDocId ? `已在「${out.workbookName}」（docId ${out.workbookDocId}）末尾追加「报告」工作表，已记入历史，用户可以撤销。` : ""),
     };
   },
 });

@@ -173,18 +173,61 @@ describe("undo / redo / restore", () => {
   });
 });
 
-describe("存为版本", () => {
-  it("copies the document as it is now into a new document under it", async () => {
-    const docId = await importSales("版本.xlsx");
+describe("创建副本", () => {
+  it("copies the document as it is now into a new file of its own", async () => {
+    const docId = await importSales("副本.xlsx");
     await setB3(docId, "定稿");
-    const { meta } = await excel.saveVersion(docId);
-    expect(meta.name).toBe("版本（版本 1）.xlsx");
-    expect(meta.source).toMatchObject({ kind: "derived", parentIds: [docId], tool: "version" });
-    expect(meta.rootId).toBe(docId);
+    const { meta } = await excel.duplicate(docId);
+    expect(meta.name).toBe("副本（副本）.xlsx");
+    expect(meta.source).toMatchObject({ kind: "derived", parentIds: [docId], tool: "copy" });
+    // Top level: its own conversation and history.
+    expect(meta.rootId).toBe(meta.id);
     expect(await b3(meta.id)).toBe("定稿");
-    // Its own history starts empty; the next default name counts on.
     expect(await entries(meta.id)).toHaveLength(0);
-    expect(await store.nextVersionName(docId)).toBe("版本（版本 2）");
-    expect((await excel.saveVersion(docId, "初稿")).meta.name).toBe("初稿.xlsx");
+    expect((await excel.duplicate(docId, "初稿")).meta.name).toBe("初稿.xlsx");
+  });
+});
+
+describe("标记此刻", () => {
+  it("keeps the content in the history under a name: not undone, never pruned, restorable", async () => {
+    const s = new DocumentStore(path.join(dir, "ws-mark"));
+    const e = new DraftService(s, (p) => readWorkbook(p), { autosave: true });
+    const src = path.join(dir, "标记.xlsx");
+    await makeSalesXlsx(src);
+    const docId = (await s.importFile(src)).id;
+    const set = (v: string) => e.addEntry(docId, { author: "agent", label: `B3 改为${v}`, ops: [{ kind: "setCells", sheet: "销售", cells: [{ r: 2, c: 1, v }] }] });
+    const cell = async () => (await readWorkbook(s.filePath(await s.get(docId)))).sheets.find((x) => x.name === "销售")!.rows[2]![1];
+    await set("初稿");
+    const { meta: mark } = await e.mark(docId, "发给领导");
+    expect(mark).toMatchObject({ backupOf: docId, change: { kind: "mark", summary: "发给领导" } });
+    expect((await s.history(docId)).undo).not.toContain(mark.id);
+    for (let i = 0; i < KEEP_BACKUPS + 2; i++) await set(`v${i}`);
+    const kept = (await s.list()).filter((d) => d.backupOf === docId);
+    expect(kept.some((d) => d.id === mark.id)).toBe(true);
+    expect(kept.filter((d) => d.change?.kind !== "mark")).toHaveLength(KEEP_BACKUPS);
+    // Undo never lands on the mark; restoring it brings its content back as a new change.
+    await undoHistory(s, e.drafts, docId);
+    expect(await cell()).toBe(`v${KEEP_BACKUPS}`);
+    await restoreBackup(s, e.drafts, docId, mark.id);
+    expect(await cell()).toBe("初稿");
+    expect((await s.list()).find((d) => d.backupOf === docId && d.change?.kind === "restore")?.change?.summary).toBe("恢复到标记「发给领导」");
+  });
+});
+
+describe("独立为文件", () => {
+  it("a derived file becomes a file of its own", async () => {
+    const docId = await importSales("独立.xlsx");
+    const child = await store.create({ name: "衍生.xlsx", ext: "xlsx", parentIds: [docId], tool: "excel_write", summary: "", write: (out) => makeSalesXlsx(out) });
+    expect(child.rootId).toBe(docId);
+    expect((await store.detach(child.id)).rootId).toBe(child.id);
+  });
+
+  it("a derived file goes under the file whose conversation made it, not its first source", async () => {
+    const a = await importSales("来源A.xlsx");
+    const b = await importSales("来源B.xlsx");
+    const merged = await store.create({ name: "合并.xlsx", ext: "xlsx", parentIds: [a, b], owner: b, tool: "excel_write", summary: "", write: (out) => makeSalesXlsx(out) });
+    expect(merged.rootId).toBe(b);
+    const grand = await store.create({ name: "再衍生.xlsx", ext: "xlsx", parentIds: [merged.id], owner: merged.id, tool: "excel_write", summary: "", write: (out) => makeSalesXlsx(out) });
+    expect(grand.rootId).toBe(b);
   });
 });

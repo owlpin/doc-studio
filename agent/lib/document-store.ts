@@ -41,9 +41,11 @@ export type DocLink = {
 /**
  * One recorded change of a document (see DocumentStore.overwrite): kept on the backup of the content
  * it replaced, so a backup and the next one (or the document itself) are that change's before and after.
+ * A "mark" is no change: a named snapshot of the content at that moment (标记此刻, see markHistory),
+ * kept however many changes follow.
  */
 export type DocChange = {
-  kind: "edit" | "client" | "original" | "restore" | "undo" | "redo";
+  kind: "edit" | "client" | "original" | "restore" | "undo" | "redo" | "mark";
   summary: string;
   /** For edits: made by the AI or by the user. */
   author?: "agent" | "user";
@@ -60,7 +62,10 @@ export type DocMeta = {
   ext: string;
   size: number;
   createdAt: string;
-  /** Id of the imported document this version descends from (itself for imports). */
+  /**
+   * The file this one belongs to (itself for a file of its own): a derived file hangs under the file
+   * whose conversation produced it, and shares that conversation.
+   */
   rootId: string;
   source: DocSource;
   /** Set on the automatic backup kept when the document with this id was saved over. Hidden from lists. */
@@ -225,17 +230,23 @@ export class DocumentStore {
     return linkable ? this.get(id) : meta;
   }
 
-  /** Create a derived document. `write` receives the target file path to fill. */
+  /**
+   * Create a derived document. `write` receives the target file path to fill. `owner`: the file whose
+   * conversation produced it (it hangs under that file's root); null makes it a file of its own;
+   * omitted, it goes under its first parent.
+   */
   async create(opts: {
     name: string;
     ext: string;
     parentIds: string[];
     tool: string;
     summary: string;
+    owner?: string | null;
     write: (filePath: string) => Promise<void>;
   }): Promise<DocMeta> {
     const { format } = formatForPath(`x.${opts.ext}`);
     const parents = await Promise.all(opts.parentIds.map((p) => this.get(p)));
+    const owner = opts.owner ? await this.get(opts.owner).catch(() => undefined) : undefined;
     const id = newId();
     const dir = this.dirOf(id);
     await mkdir(dir, { recursive: true });
@@ -249,7 +260,7 @@ export class DocumentStore {
         ext: opts.ext,
         size: (await stat(target)).size,
         createdAt: new Date().toISOString(),
-        rootId: parents[0]?.rootId ?? id,
+        rootId: opts.owner === null ? id : (owner?.rootId ?? parents[0]?.rootId ?? id),
         source: { kind: "derived", parentIds: opts.parentIds, tool: opts.tool, summary: opts.summary },
       };
       // meta.json is written last, so list() never sees a half-written document.
@@ -302,7 +313,8 @@ export class DocumentStore {
     const next = ext ? await this.replaceWithType(id, sourcePath, ext, at) : await this.replaceFile(id, sourcePath, { savedAt: at });
     const history = await this.history(id);
     const stacked = (opts.stack ?? pushChange)(history, backupId);
-    const backups = (await this.list()).filter((d) => d.backupOf === id);
+    // Marks are kept: only the backups of changes count.
+    const backups = (await this.list()).filter((d) => d.backupOf === id && d.change?.kind !== "mark");
     const dropped = new Set(backups.slice(0, Math.max(0, backups.length - KEEP_BACKUPS)).map((b) => b.id));
     for (const old of dropped) await this.remove(old);
     await this.writeHistory(id, { undo: stacked.undo.filter((b) => !dropped.has(b)), redo: stacked.redo.filter((b) => !dropped.has(b)) });
@@ -310,27 +322,60 @@ export class DocumentStore {
   }
 
   /**
-   * 存为版本: copy the document as it is now into a new document derived from it (shown under it,
-   * with a history of its own). `name` defaults to "原名（版本 N）".
+   * 创建副本: copy the document as it is now into a new file of its own (top level, its own
+   * conversation and history). `name` defaults to "原名（副本）".
    */
-  async saveVersion(id: string, name?: string): Promise<DocMeta> {
+  async duplicate(id: string, name?: string): Promise<DocMeta> {
     const meta = await this.get(id);
-    const stem = name?.trim() || (await this.nextVersionName(id));
+    const stem = name?.trim() || derivedName(meta.name, "副本", meta.ext).replace(/\.[^.]+$/, "");
     return this.create({
       name: stem.toLowerCase().endsWith(`.${meta.ext}`) ? stem : `${stem}.${meta.ext}`,
       ext: meta.ext,
       parentIds: [id],
-      tool: "version",
-      summary: "存为版本",
+      owner: null,
+      tool: "copy",
+      summary: `「${meta.name}」的副本`,
       write: (target) => copyFile(this.filePath(meta), target),
     });
   }
 
-  /** Default name of the next version of `id` (what saveVersion uses without a name). */
-  async nextVersionName(id: string): Promise<string> {
-    const meta = await this.get(id);
-    const n = (await this.list()).filter((d) => d.rootId === meta.rootId && !d.backupOf && d.source.kind === "derived" && d.source.tool === "version").length + 1;
-    return derivedName(meta.name, `版本 ${n}`, meta.ext).replace(/\.[^.]+$/, "");
+  /**
+   * 标记此刻: keep the content as it is now in the history under `label` (a "mark" entry: not a
+   * change, so undo skips it, and never pruned). Restoring it brings this content back.
+   */
+  async markHistory(id: string, label: string): Promise<DocMeta> {
+    const meta = { ...(await this.rawMeta(id)), name: (await this.get(id)).name };
+    const markId = newId();
+    const dir = this.dirOf(markId);
+    await mkdir(dir, { recursive: true });
+    const at = new Date().toISOString();
+    try {
+      await copyFile(this.filePath(meta), path.join(dir, `file.${meta.ext}`));
+      const mark: DocMeta = {
+        ...meta,
+        id: markId,
+        name: derivedName(meta.name, label, meta.ext),
+        createdAt: at,
+        backupOf: id,
+        change: { kind: "mark", summary: label, at },
+        source: meta.source.kind === "derived" ? meta.source : { kind: "derived", parentIds: [], tool: "backup", summary: "标记" },
+      };
+      delete mark.savedAt;
+      await writeJsonAtomic(path.join(dir, "meta.json"), mark);
+      return mark;
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  /** 独立为文件: a derived file leaves the file it hangs under and becomes a file of its own (its own conversation). */
+  async detach(id: string): Promise<DocMeta> {
+    const meta = await this.rawMeta(id);
+    if (meta.backupOf) throw new Error("历史记录不能独立为文件");
+    if (meta.rootId === id) return this.get(id);
+    await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), { ...meta, rootId: id });
+    return this.get(id);
   }
 
   /** The document's undo/redo stacks (backup ids, newest last). */

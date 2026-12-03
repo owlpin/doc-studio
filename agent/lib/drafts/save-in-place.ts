@@ -68,7 +68,8 @@ export function historyTime(iso: string): string {
 /** 恢复此版本: the content of a history entry becomes the document's content again (a new change). */
 export async function restoreBackup<Op>(docs: DocumentStore, drafts: DraftStore<Op>, docId: string, backupId: string): Promise<DocMeta> {
   const backup = await docs.get(backupId);
-  return putBack(docs, drafts, docId, backupId, { kind: "restore", summary: `恢复为 ${historyTime(backup.createdAt)} 之前的内容` });
+  const summary = backup.change?.kind === "mark" ? `恢复到标记「${backup.change.summary}」` : `恢复为 ${historyTime(backup.createdAt)} 之前的内容`;
+  return putBack(docs, drafts, docId, backupId, { kind: "restore", summary });
 }
 
 /**

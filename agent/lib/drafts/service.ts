@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { derivedName, type DocMeta, type DocumentStore } from "../document-store";
+import { derivedName, type DocChange, type DocMeta, type DocumentStore } from "../document-store";
 import type { Cell, WorkbookGrid } from "../formats/excel/read";
 import { writeDraft } from "./commit";
 import {
@@ -426,10 +426,40 @@ export class DraftService {
     return [];
   }
 
-  /** 存为版本: the document as it is now (changes not yet written are saved first), kept as a new document under it. */
-  async saveVersion(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+  /**
+   * Replace the file with what `write` produces (a workbook with sheets appended, which the draft
+   * engine can't express), as one change in the document's history: undo takes it back, and a bound
+   * original gets it too. `what` names the action in the refusal while changes are not yet written.
+   */
+  async replaceWith(
+    docId: string,
+    write: (outPath: string) => Promise<void>,
+    change: Omit<DocChange, "at">,
+    opts: { ext?: string; what: string },
+  ): Promise<DocMeta> {
+    const m = await this.load(docId);
+    if (m.draft?.entries.length)
+      throw new Error(
+        m.pending.length
+          ? `「${m.meta.name}」有待用户确认的修改，请先让用户在预览中接受或拒绝，再${opts.what}。`
+          : `「${m.meta.name}」有未保存的修改，请稍后再${opts.what}。`,
+      );
+    const out = await saveInPlace(this.docs, this.drafts, m, async (p) => (await write(p), []), change, opts.ext ?? m.meta.ext);
+    if (!out) throw new Error(`「${m.meta.name}」刚有新的修改，请稍后再${opts.what}。`);
+    return out.meta;
+  }
+
+  /** 创建副本: the document as it is now (changes not yet written are saved first), as a new file of its own. */
+  async duplicate(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
     const warnings = await this.persist(docId);
-    return { meta: await this.docs.saveVersion(docId, name), warnings };
+    return { meta: await this.docs.duplicate(docId, name), warnings };
+  }
+
+  /** 标记此刻: the content as it is now (changes not yet written are saved first), kept in the history under `label`. */
+  async mark(docId: string, label: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+    const warnings = await this.persist(docId);
+    if ((await this.drafts.read(docId))?.entries.length) throw new Error("还有待确认或没写入文件的修改，请稍后再标记");
+    return { meta: await this.docs.markHistory(docId, label.trim() || "标记"), warnings };
   }
 
   /** Identifies the content a preview/rows response came from (changes on every draft or file change). */
