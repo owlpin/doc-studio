@@ -50,7 +50,7 @@ export function MarkDialog({
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
           <DialogTitle>标记此刻</DialogTitle>
-          <DialogDescription>给当前内容起个名字，记进历史。标记会一直保留，之后可以随时与当前对比或恢复。</DialogDescription>
+          <DialogDescription>给当前内容起个名字，记进变更记录。标记会一直保留，之后可以随时与当前对比或恢复。</DialogDescription>
         </DialogHeader>
         <div className="flex items-center gap-2">
           <Input

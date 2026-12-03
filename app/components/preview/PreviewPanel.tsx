@@ -324,7 +324,7 @@ function PreviewPanelImpl({
       const { warnings } = await bridge.drafts.mark(id, label);
       setMarkAsk(null);
       if (shownId.current === id) setHistoryOpen(true);
-      flash(`已标记「${label}」，在历史记录里${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+      flash(`已标记「${label}」，在变更记录里${warnings.length ? `（${warnings.join("；")}）` : ""}`);
     } finally {
       endOp(id);
     }
@@ -343,7 +343,7 @@ function PreviewPanelImpl({
     if (!doc || !bridge) return;
     if (aiBusy) return flash(AI_BUSY);
     if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再恢复");
-    if (!window.confirm(`把「${doc.name}」恢复为${what}的内容？\n\n这次恢复也会记入历史，之后仍可撤销。`)) return;
+    if (!window.confirm(`把「${doc.name}」恢复为${what}的内容？\n\n这次恢复也会记入变更记录，之后仍可撤销。`)) return;
     const id = doc.id;
     void mutate(async () => {
       await bridge!.drafts.restoreBackup(id, entryId);
@@ -439,7 +439,7 @@ function PreviewPanelImpl({
             </IconButton>
           )}
           {(doc.format === "word" || doc.format === "excel") && (
-            <IconButton label={historyOpen ? "关闭历史记录" : "历史记录：每次修改都会自动保存，可以逐条对比、撤销或恢复"} onClick={() => setHistoryOpen(!historyOpen)}>
+            <IconButton label={historyOpen ? "关闭变更记录" : "变更记录：每次修改都会自动保存，可以逐条对比、撤销或恢复"} onClick={() => setHistoryOpen(!historyOpen)}>
               <History className={cn(historyOpen && "text-primary")} />
             </IconButton>
           )}
@@ -447,7 +447,7 @@ function PreviewPanelImpl({
             label={
               doc.link
                 ? `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 打开电脑上的原文件，在其中保存后自动同步${pendingCount ? "（请先接受或拒绝 AI 提议的修改）" : ""}`
-                : `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）${pendingCount ? "，含待确认的 AI 修改" : ""} · 在其中保存后自动导入，记入历史`
+                : `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）${pendingCount ? "，含待确认的 AI 修改" : ""} · 在其中保存后自动导入，记入变更记录`
             }
             onClick={() => onOpenExternal(doc.id)}
           >
@@ -496,7 +496,7 @@ function PreviewPanelImpl({
                   size="xs"
                   disabled={busy || aiBusy}
                   onClick={() => restore(picked.id, `标记「${changeSummary(picked)}」时`)}
-                  title={aiBusy ? AI_BUSY : "用标记时的内容替换当前内容（这次恢复也会记入历史）"}
+                  title={aiBusy ? AI_BUSY : "用标记时的内容替换当前内容（这次恢复也会记入变更记录）"}
                 >
                   恢复到这个标记
                 </Button>
@@ -506,7 +506,7 @@ function PreviewPanelImpl({
                   size="xs"
                   disabled={busy || aiBusy}
                   onClick={() => restore(picked.id, `${changeTime(picked)}「${changeSummary(picked)}」之前`)}
-                  title={aiBusy ? AI_BUSY : "用这次修改之前的内容替换当前内容（这次恢复也会记入历史）"}
+                  title={aiBusy ? AI_BUSY : "用这次修改之前的内容替换当前内容（这次恢复也会记入变更记录）"}
                 >
                   恢复到修改前
                 </Button>
@@ -516,7 +516,7 @@ function PreviewPanelImpl({
                   size="xs"
                   disabled={busy || aiBusy}
                   onClick={() => restore(after.id, `${changeTime(picked)}「${changeSummary(picked)}」之后`)}
-                  title={aiBusy ? AI_BUSY : "用这次修改之后的内容替换当前内容（这次恢复也会记入历史）"}
+                  title={aiBusy ? AI_BUSY : "用这次修改之后的内容替换当前内容（这次恢复也会记入变更记录）"}
                 >
                   恢复到修改后
                 </Button>
@@ -655,7 +655,7 @@ function MoreMenu({ disabled, onMark, onDuplicate }: { disabled: boolean; onMark
           {onMark && (
             <DropdownMenu.Item disabled={disabled} onSelect={onMark} className={menuItem}>
               <span className="flex-1">标记此刻…</span>
-              <span className="text-xs text-muted-foreground">记进历史，一直保留</span>
+              <span className="text-xs text-muted-foreground">记进变更记录，一直保留</span>
             </DropdownMenu.Item>
           )}
           <DropdownMenu.Item disabled={disabled} onSelect={onDuplicate} className={menuItem}>

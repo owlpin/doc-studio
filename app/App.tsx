@@ -352,7 +352,7 @@ export function App() {
   useEffect(() => {
     if (!bridge) return;
     const offImported = bridge.onExternalImported((e) => {
-      flash(`已导入客户端中的修改：${e.name}（可在「历史」中对比或撤销）`);
+      flash(`已导入客户端中的修改：${e.name}（可在「变更记录」中对比或撤销）`);
     });
     const offError = bridge.onExternalError(flash);
     return () => {

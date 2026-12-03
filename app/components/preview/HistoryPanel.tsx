@@ -67,11 +67,11 @@ export function HistoryPanel({
     <aside className="flex w-64 shrink-0 flex-col border-l bg-muted/30">
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b pr-1 pl-3 text-xs font-medium">
         <History className="size-3.5 text-muted-foreground" />
-        <span className="flex-1">历史记录</span>
+        <span className="flex-1">变更记录</span>
         <Button variant="ghost" size="icon-xs" aria-label="标记此刻" title="标记此刻：给当前内容起个名字，一直保留" disabled={!onMark} onClick={onMark}>
           <BookmarkPlus />
         </Button>
-        <Button variant="ghost" size="icon-xs" aria-label="关闭历史记录" onClick={onClose}>
+        <Button variant="ghost" size="icon-xs" aria-label="关闭变更记录" onClick={onClose}>
           <X />
         </Button>
       </div>

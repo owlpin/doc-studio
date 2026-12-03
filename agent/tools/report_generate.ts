@@ -30,7 +30,7 @@ export default defineTool({
   description:
     "把分析结论整理成一份报告文档（可含图表与数据表），保存到工作区供用户预览和另存为。" +
     "默认生成 Word 文档（.docx），用户可以直接发送；format 为 md 时生成 Markdown。" +
-    "可选 appendToDocId：同时在这个工作簿末尾追加一张「报告」工作表（直接修改原文件，记入历史，可以撤销）。",
+    "可选 appendToDocId：同时在这个工作簿末尾追加一张「报告」工作表（直接修改原文件，记入变更记录，可以撤销）。",
   inputSchema: z.object({
     title: z.string(),
     summary: z.string().optional().describe("开头的要点摘要"),
@@ -173,7 +173,7 @@ export default defineTool({
       type: "text",
       value:
         `报告「${out.name}」已保存（docId ${out.docId}），已在界面中展示，含 ${out.charts.length} 张图表。` +
-        (out.workbookDocId ? `已在「${out.workbookName}」（docId ${out.workbookDocId}）末尾追加「报告」工作表，已记入历史，用户可以撤销。` : ""),
+        (out.workbookDocId ? `已在「${out.workbookName}」（docId ${out.workbookDocId}）末尾追加「报告」工作表，已记入变更记录，用户可以撤销。` : ""),
     };
   },
 });

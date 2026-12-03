@@ -1104,6 +1104,6 @@ describe("restore backup", () => {
     expect(backups.find((b) => b.id !== backup!.id)!.change).toMatchObject({ kind: "restore" });
 
     const other = await importSales("其他.xlsx");
-    await expect(restoreBackup(store, service.drafts, other, backup!.id)).rejects.toThrow(/不是该文档的历史记录/);
+    await expect(restoreBackup(store, service.drafts, other, backup!.id)).rejects.toThrow(/不是该文档的变更记录/);
   });
 });

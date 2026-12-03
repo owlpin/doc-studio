@@ -48,7 +48,7 @@ async function putBack<Op>(
   stack?: (h: DocHistory, newBackup: string) => DocHistory,
 ): Promise<DocMeta> {
   const backup = await docs.get(backupId);
-  if (backup.backupOf !== docId) throw new Error("这不是该文档的历史记录");
+  if (backup.backupOf !== docId) throw new Error("这不是该文档的变更记录");
   const draft = await drafts.read(docId);
   if (draft?.entries.length) throw unsaved();
   let meta: DocMeta | undefined;

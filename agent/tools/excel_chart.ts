@@ -14,7 +14,7 @@ export default defineTool({
   description:
     "基于工作表数据生成图表（柱状/折线/面积/饼图/散点），按横轴列分组聚合，图表直接显示给用户。" +
     "趋势用 line/area，对比用 bar，占比用 pie（分类不超过 8 个），相关性用 scatter。" +
-    "saveToWorkbook 为 true 时，直接在这个工作簿末尾追加一张工作表，放图表数据和一个 Excel 原生图表（可在 Excel / WPS 中编辑）；这是对原文件的一次修改，记入历史，可以撤销。",
+    "saveToWorkbook 为 true 时，直接在这个工作簿末尾追加一张工作表，放图表数据和一个 Excel 原生图表（可在 Excel / WPS 中编辑）；这是对原文件的一次修改，记入变更记录，可以撤销。",
   inputSchema: chartToolInputSchema.extend({
     saveToWorkbook: z.boolean().optional().describe("用户要把图表放进 Excel 文件时设为 true"),
   }),
@@ -54,7 +54,7 @@ export default defineTool({
     const t = chartToTable(out.chart);
     const saved =
       "chartSheet" in out && out.chartSheet
-        ? `\n已把图表放进「${out.name}」（docId ${out.docId}）的新工作表「${out.chartSheet}」，已记入历史，用户可以撤销。${out.converted ? "原文件不能存图表，已转为 .xlsx。" : ""}`
+        ? `\n已把图表放进「${out.name}」（docId ${out.docId}）的新工作表「${out.chartSheet}」，已记入变更记录，用户可以撤销。${out.converted ? "原文件不能存图表，已转为 .xlsx。" : ""}`
         : "";
     return {
       type: "text",
