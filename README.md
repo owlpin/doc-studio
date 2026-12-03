@@ -48,7 +48,6 @@ Electron 主进程 ── IPC ──▶ 渲染层 (React + shadcn/ui + Tailwind 
   - **模型** 发 `auto`：网关后台勾选的默认模型（管理员随时可换，客户端不用发版），界面只显示「Auto」，按 128K 上下文压缩。
   - **刷新只在主进程**（`electron/owlpin-account.ts` 的 `refreshIfNeeded`，同一时间只跑一个）：网关每次刷新都换新的 refresh token，旧的再用会被当成重放、吊销整个会话。启动时、每 5 分钟、睡眠唤醒时检查，剩不到 15 分钟就刷新；网关拒绝（`invalid_grant`）就退出登录，断网则保留。eve 进程不刷新：收到 401 时等主进程把新 token 写进 `subscriptions.json` 再重试一次（`agent/lib/owlpin.ts` 的 `owlpinFetch`）。退出登录时调 `/oauth/revoke`。
   - **积分**：卡片上显示剩余积分（`GET /v1/account`）；充值、用量明细在网关控制台（`/billing`、`/usage`），兑换码在 catfk 店铺买。积分不足时网关回 402 `insufficient_quota`，聊天框里给出「去充值」「购买兑换码」。网关的报错是英文，常见的在 `ChatPanel.tsx` 的 `GATEWAY_MESSAGES` 里换成中文。
-  - 旧版本存的 payload JWT 登录记录会被当成未登录，升级后需要重新登录一次。
   - 代码：`agent/lib/owlpin.ts`（模型 / 401 重试）、`electron/owlpin-account.ts`（登录 / 刷新 / 退出 / 余额）、`app/components/settings/ModelPage.tsx`（`OwlpinCard`）。
 - **模型也可来自订阅**：在设置中用浏览器登录 **WorkBuddy**（copilot.tencent.com）或 **千问办公**（QwenWork，qwenwork.cn）账号，选择模型即可，不内置任何模型或 Key。登录、token 续期、请求签名和协议转换由 magpie 社区的 MIT 插件完成（`@magpie-community/opencode-workbuddy-auth`、`@magpie-community/opencode-qoder-auth`，宿主见 `agent/lib/subscriptions/`）。登录信息写入 `~/Library/Application Support/Doc Studio/subscriptions.json`（0600），agent 通过 `defineDynamic` 在每次模型调用前读取，即时生效、无需重启。这属于非官方客户端接入，账号存在被厂商限制的风险。
 - **Word 局部写回**：docx 解析为段落/表格「块」（id 如 `b12`），保留原始段落与 run 属性；改写按字符对齐映射回原 run，未改动的文字保留格式。图片、脚注、域等以 `⟦图1⟧` 之类的占位符交给模型，必须原样保留。保存时未改动的块原样搬回，页眉页脚、图片、批注等其他部件逐字节保留。

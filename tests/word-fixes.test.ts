@@ -44,10 +44,6 @@ async function imported(bodyXml: string) {
   const docId = (await new DocumentStore().importFile(file)).id;
   return docId;
 }
-const markPending = (docId: string) =>
-  wordDrafts().drafts.update(docId, (d) => {
-    for (const e of d.entries) e.status = "pending";
-  });
 const currentTexts = async (docId: string) => (await wordDrafts().load(docId)).current.map((b) => (b.type === "p" ? paraText(b) : b.type));
 
 describe("word fixes", () => {
@@ -121,54 +117,6 @@ describe("word fixes", () => {
     const docId = await imported(body);
     await wordDrafts().addEntry(docId, { author: "agent", label: "改单元格", ops: [{ kind: "cell", id: "b0", r: 0, c: 1, text: "y" }] });
     expect((await wordDrafts().commit(docId)).warnings).toEqual([]);
-  });
-
-  it("bug 4: rejecting a block reported as moved undoes the move that jumped over it", async () => {
-    const docId = await imported(["零", "一", "二", "三", "四"].map((t) => P(t)).join(""));
-    await wordDrafts().addEntry(docId, {
-      author: "agent",
-      label: "调整",
-      ops: [
-        { kind: "move", ids: ["b0", "b1", "b2"], after: "b3" },
-        { kind: "rewrite", id: "b4", text: "四改" },
-      ],
-    });
-    await markPending(docId);
-    const m = await wordDrafts().load(docId);
-    expect(diffBlocks(m.applied, m.current).moved).toEqual(["b3"]);
-    await wordDrafts().reject(docId, undefined, "b3");
-    expect(await currentTexts(docId)).toEqual(["零", "一", "二", "三", "四改"]);
-    expect((await wordDrafts().load(docId)).pending[0]!.ops.map((o) => o.kind)).toEqual(["rewrite"]);
-  });
-
-  it("bug 5: rejecting one paragraph of a multi-paragraph insert removes only that paragraph", async () => {
-    const docId = await imported(P("开头"));
-    await wordDrafts().addEntry(docId, { author: "agent", label: "插入", ops: [{ kind: "insert", after: "b0", markdown: "甲\n乙\n丙", prefix: "nq_" }] });
-    await markPending(docId);
-    await wordDrafts().reject(docId, undefined, "nq_1");
-    expect(await currentTexts(docId)).toEqual(["开头", "甲", "丙"]);
-    const ids = (await wordDrafts().load(docId)).current.map((b) => b.id);
-    expect(ids).toEqual(["b0", "nq_0", "nq_2"]);
-    await expect(wordDrafts().reject(docId, undefined, "nq_1")).rejects.toThrow(/没有待确认/);
-    await wordDrafts().reject(docId, undefined, "nq_0");
-    await wordDrafts().reject(docId, undefined, "nq_2");
-    expect(await wordDrafts().drafts.read(docId).then((d) => d?.entries.length ?? 0)).toBe(0);
-  });
-
-  it("bug 6: a narrowed op left with nothing to change is dropped alone, not the whole entry", async () => {
-    const docId = await imported([P("甲方 X"), P("乙方"), P("删我")].join(""));
-    const ops: WordOp[] = [
-      { kind: "replace", ids: ["b0", "b1"], find: "X", replace: "Y" },
-      { kind: "delete", ids: ["b2"] },
-    ];
-    await wordDrafts().addEntry(docId, { author: "agent", label: "批量", ops });
-    await markPending(docId);
-    const { dropped } = await wordDrafts().reject(docId, undefined, "b0");
-    expect(dropped).toEqual([]);
-    const m = await wordDrafts().load(docId);
-    expect(m.pending).toHaveLength(1);
-    expect(m.pending[0]!.ops).toEqual([{ kind: "delete", ids: ["b2"] }]);
-    expect(await currentTexts(docId)).toEqual(["甲方 X", "乙方"]);
   });
 
   it("bug 7: new paragraphs don't inherit paragraph-mark revisions of their neighbour", async () => {

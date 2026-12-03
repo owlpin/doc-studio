@@ -108,7 +108,7 @@ export class LinkedFiles {
 
   /**
    * 更新副本: replace the working copy with the original's current content (the copy's unsaved
-   * changes stay in its history). Refused while the AI has changes waiting to be accepted.
+   * changes stay in its history). Refused while AI changes are still being written.
    */
   pullOriginal(docId: string): Promise<DocMeta> {
     return this.serial(docId, async () => {
@@ -125,7 +125,7 @@ export class LinkedFiles {
       });
       const st = await stat(link.path, { bigint: true });
       const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "更新为电脑上的原文件" });
-      if (!synced) throw new Error("有待确认的 AI 修改：请先在预览中接受或拒绝，再更新副本");
+      if (!synced) throw new Error("AI 的修改正在写入，请稍后再更新副本");
       await store.writeLink(docId, { ...stampOf(link.path, st), sig: await fileSignature(store.filePath(synced)) });
       this.deps.onSynced(docId);
       return store.get(docId);
@@ -269,7 +269,7 @@ export class LinkedFiles {
     // Only while the copy is still as synced: an AI edit saved meanwhile must not be replaced.
     const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "电脑上的原文件被修改" }, link.sig);
     if (!synced) {
-      // AI changes made against the old content (waiting to be accepted, or saved just now): keep both.
+      // AI changes made against the old content (being written, or saved just now): keep both.
       await store.writeLink(docId, { ...seen, outsideChanged: true });
       return;
     }

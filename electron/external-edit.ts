@@ -253,7 +253,7 @@ export class ExternalEditor {
       : (await this.deps.draftVersion(s.sourceId)) === null
         ? await store.overwrite(s.sourceId, s.copyPath, change, { ext })
         : null;
-    if (!meta) throw new Error(`「${source.name}」有待确认的 AI 修改，请先在预览中接受或拒绝，再在客户端里保存一次`);
+    if (!meta) throw new Error(`「${source.name}」有 AI 的修改正在写入，请稍后在客户端里再保存一次`);
     s.sig = sig;
     s.stamp = stamp;
     s.draftVersion = null;

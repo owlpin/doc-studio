@@ -25,7 +25,7 @@ const inspectTool = defineTool({
       docId,
       name: meta.name,
       draft: entries.length
-        ? { changes: entries.length, pending: draft.pending.length, labels: entries.slice(-5).map((e) => e.label) }
+        ? { changes: entries.length, labels: entries.slice(-5).map((e) => e.label) }
         : null,
       sheetNames: wb.sheets.map((s) => s.name),
       omittedSheets: sheet ? 0 : Math.max(0, wb.sheets.length - MAX_SHEETS),
@@ -58,7 +58,7 @@ const inspectTool = defineTool({
     ];
     if (out.draft)
       parts.push(
-        `该文档有 ${out.draft.pending ? `${out.draft.pending} 项修改待用户确认` : `${out.draft.changes} 项修改还没写入文件`}（最近：${out.draft.labels.join("、")}）。以下内容已包含这些修改。`,
+        `该文档有 ${out.draft.changes} 项修改还没写入文件（最近：${out.draft.labels.join("、")}）。以下内容已包含这些修改。`,
       );
     for (const s of out.sheets) {
       parts.push(

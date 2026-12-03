@@ -65,23 +65,6 @@ describe("autosave", () => {
     expect((await entries(docId)).map((e) => e.change?.summary)).toEqual(["改第一段"]);
   });
 
-  it("changes still awaiting review are saved once accepted", async () => {
-    const docId = await importSales("待确认.xlsx");
-    // A draft from before autosave can still hold pending changes: new edits queue behind them.
-    const plain = new DraftService(store, (p) => readWorkbook(p));
-    await plain.addEntry(docId, { author: "agent", label: "旧提议", ops: [{ kind: "setCells", sheet: "销售", cells: [{ r: 2, c: 1, v: "旧" }] }] });
-    await plain.drafts.update(docId, (d) => {
-      for (const e of d.entries) e.status = "pending";
-    });
-    await setB3(docId, "新");
-    expect((await excel.drafts.read(docId))!.entries.map((e) => e.status)).toEqual(["pending", "pending"]);
-    expect(await entries(docId)).toHaveLength(0);
-    await excel.accept(docId);
-    expect(await excel.drafts.read(docId)).toBeNull();
-    expect(await b3(docId)).toBe("新");
-    expect(await entries(docId)).toHaveLength(1);
-  });
-
   it("an .xls becomes an .xlsx in place, with a warning", async () => {
     const XLSX = await import("xlsx");
     const wb = XLSX.utils.book_new();

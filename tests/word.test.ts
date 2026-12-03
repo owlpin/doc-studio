@@ -358,19 +358,12 @@ describe("word drafts and edit tools", async () => {
     { action: "insert", after: "b2", markdown: "收入结构持续优化。" },
     { action: "replace", find: "华东", replace: "东部" },
   ];
-  /** Mark every entry as awaiting review, the state drafts made before direct apply can still be in. */
-  const markPending = (docId: string) =>
-    wordDrafts().drafts.update(docId, (d) => {
-      for (const e of d.entries) e.status = "pending";
-    });
-
   it("agent edits apply directly; undo takes them back; saving writes a new docx", async () => {
     const s = new DocumentStore();
     const docId = (await s.importFile(sample)).id;
     const original = await fs.readFile(s.filePath(await s.get(docId)));
 
     const { out, text } = await run(editTool, { docId, label: "润色概述", edits });
-    expect(out.status).toBe("applied");
     expect(out.changes).toMatchObject({ rewritten: 3, inserted: 1 });
     expect(text).toContain("已修改");
     expect(out.newIds).toHaveLength(1);
@@ -379,7 +372,6 @@ describe("word drafts and edit tools", async () => {
     const preview = await wordDrafts().preview(docId);
     expect(preview.draft.mode).toBe("draft");
     expect(preview.draft.canUndo).toBe(true);
-    expect(preview.diff).toBeNull(); // applied changes show as the result, unmarked
     expect(JSON.stringify(preview.blocks)).toContain("收入结构持续优化");
     expect(JSON.stringify(preview.blocks)).not.toContain("<w:");
 
@@ -389,7 +381,7 @@ describe("word drafts and edit tools", async () => {
     expect((await run(readTool, { docId, from: "b2", to: "b2" })).text).toContain("大幅增长");
 
     const fmt = await run(formatTool, { docId, role: "h1", paragraph: { role: "h2" } });
-    expect(fmt.out.status).toBe("applied");
+    expect(fmt.text).toContain("已修改");
 
     // Changes not yet written are saved to the document itself.
     await wordDrafts().persist(docId);
@@ -405,43 +397,6 @@ describe("word drafts and edit tools", async () => {
     expect(table.rows[1]!.cells[0]!.paras.map((x) => paraText(x))).toEqual(["东部"]);
   });
 
-  it("changes still awaiting review can be rejected one by one; new edits queue behind them", async () => {
-    const docId = (await new DocumentStore().importFile(sample)).id;
-    const { out } = await run(editTool, { docId, label: "润色概述", edits });
-    await markPending(docId);
-    const review = await wordDrafts().preview(docId);
-    expect(review.draft.mode).toBe("review");
-    expect(review.diff!.inserted).toEqual(out.newIds);
-
-    // Applied entries replay before pending ones, so a new edit can't apply ahead of them.
-    const next = await run(editTool, { docId, edits: [{ action: "rewrite", id: "b6", text: "华南小幅增长" }] });
-    expect(next.out.status).toBe("pending");
-    expect(next.text).toContain("等待用户接受或拒绝");
-    await wordDrafts().reject(docId, next.out.entryId);
-
-    // Reject only the table change: the rest stays pending.
-    await wordDrafts().reject(docId, undefined, "b7");
-    let m = await wordDrafts().load(docId);
-    expect(m.pending[0]!.ops.find((o) => o.kind === "replace")).toMatchObject({ ids: ["b5"] });
-    await wordDrafts().reject(docId, undefined, out.newIds[0]);
-    m = await wordDrafts().load(docId);
-    expect(m.pending[0]!.ops.map((o) => o.kind)).toEqual(["rewrite", "replace"]);
-    await expect(wordDrafts().commit(docId)).rejects.toThrow(/待确认/);
-    await wordDrafts().accept(docId);
-    m = await wordDrafts().load(docId);
-    expect(m.pending).toHaveLength(0);
-    expect(m.applied.some((b) => b.type === "p" && paraText(b).includes("大幅增长"))).toBe(true);
-  });
-
-  it("rejecting a whole entry drops later entries that depended on it", async () => {
-    const docId = (await new DocumentStore().importFile(sample)).id;
-    const first = await run(editTool, { docId, edits: [{ action: "insert", after: "b2", markdown: "新段落" }] });
-    await run(editTool, { docId, edits: [{ action: "rewrite", id: first.out.newIds[0], text: "改过的新段落" }] });
-    await markPending(docId);
-    const { dropped } = await wordDrafts().reject(docId, first.out.entryId);
-    expect(dropped).toHaveLength(1);
-    expect(await wordDrafts().drafts.read(docId)).toBeNull();
-  });
 });
 
 describe("word_create", async () => {

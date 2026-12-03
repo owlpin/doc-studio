@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Columns2, Download, Ellipsis, FileSpreadsheet, History, Loader2, Redo2, Save, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Columns2, Download, Ellipsis, FileSpreadsheet, History, Loader2, Redo2, Save, Undo2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
@@ -7,14 +7,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { bridge, type DocMeta, type DocPreview, type MenuCommand } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
-import { BACKSPACE_KEY, ENTER_KEY, isMac, MOD, modOnly, openLayer, typingText } from "@/lib/keys";
+import { isMac, MOD } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
 import { changeSummary, changeTime, HistoryPanel, isMark, type HistorySelection } from "./HistoryPanel";
 import { SaveConflictDialog } from "./SaveConflictDialog";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
-const WordReview = lazy(() => import("./WordReview"));
+const DocxPreview = lazy(() => import("./DocxPreview"));
 const CompareView = lazy(() => import("./CompareView"));
 
 const LAYOUT_KEY = "doc-studio.diffLayout";
@@ -49,11 +49,8 @@ function writeHistoryOpen(open: boolean) {
   }
 }
 
-/** Ask the panel to compare `docId` with `leftId` (from the document list); `n` makes repeats distinct. */
-export type CompareRequest = { docId: string; leftId: string; n: number };
 
 type ExcelPreview = Extract<DocPreview, { kind: "excel" }>;
-type WordPreview = Extract<DocPreview, { kind: "word" }>;
 export type WordSelection = { from: string; to: string; text: string };
 export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection } | { docId: string; word: WordSelection };
 
@@ -62,7 +59,7 @@ const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
 const AI_BUSY = "有 AI 对话正在修改文档，完成后再试";
 
-/** An operation running on a document: an edit (accept/reject/undo/restore…). */
+/** An operation running on a document: an edit (undo/restore/save…). */
 type Op = "edit";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
@@ -75,7 +72,6 @@ function PreviewPanelImpl({
   onSelectionChange,
   flash,
   docs = [],
-  compareRequest = null,
   aiBusy = false,
   hasSelection = false,
   onPinSelection,
@@ -89,9 +85,8 @@ function PreviewPanelImpl({
   onOpenDoc: (docId: string) => void;
   onSelectionChange: (sel: PreviewSelection | null) => void;
   flash: (msg: string) => void;
-  /** All documents (to offer versions to compare with). */
+  /** All documents (the history entries of this one are among them). */
   docs?: DocMeta[];
-  compareRequest?: CompareRequest | null;
   /** An AI conversation is still working (it may write to this document): saving waits for it. */
   aiBusy?: boolean;
   /** The app still holds a selection of this document (cleared by the chat chip's ×). */
@@ -106,7 +101,7 @@ function PreviewPanelImpl({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   /**
-   * Accept/reject/undo/save running, per document: each one's buttons are busy only while it is
+   * Undo/restore/save running, per document: each one's buttons are busy only while it is
    * shown, and finishing one document's operation leaves another's alone.
    */
   const [ops, setOps] = useState<Readonly<Record<string, Op>>>({});
@@ -152,16 +147,8 @@ function PreviewPanelImpl({
     setSplitState(v);
     writeSplit(v);
   }, []);
-  const [versusId, setVersusId] = useState<string | null>(null);
-  useEffect(() => setVersusId(null), [doc?.id]);
   // Another document's load error isn't this one's.
   useEffect(() => setError(null), [doc?.id]);
-  // Runs after the reset above when a request selects the document at the same time.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (compareRequest && compareRequest.docId === doc?.id) setVersusId(compareRequest.leftId);
-  }, [compareRequest]);
-  const versus = versusId ? docs.find((d) => d.id === versusId) : undefined;
   // The history: every change is saved as it is made, keeping the content it replaced. Newest first.
   const history = doc ? docs.filter((d) => d.backupOf === doc.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
   const [historyOpen, setHistoryOpenState] = useState(readHistoryOpen);
@@ -213,7 +200,7 @@ function PreviewPanelImpl({
   const op = docId ? ops[docId] : undefined;
   const busy = op !== undefined;
 
-  // Agent edits and accept/reject from elsewhere arrive as draft-file changes.
+  // Agent edits arrive as draft-file changes.
   useEffect(() => bridge?.drafts.onChanged((id) => id === docId && void load()), [docId, load]);
   // A save in Word/Excel can replace this version's file in place.
   useEffect(() => bridge?.onExternalImported((e) => e.docId === docId && void load()), [docId, load]);
@@ -248,17 +235,6 @@ function PreviewPanelImpl({
     [doc, sheetName, onSelectionChange],
   );
 
-  const rejectChange = useCallback(
-    (entryId?: string, blockId?: string) =>
-      doc &&
-      bridge &&
-      void mutate(async () => {
-        const { dropped } = await bridge!.drafts.reject(doc.id, entryId, blockId);
-        if (dropped.length) flash(`以下修改依赖被拒绝的内容，已一并移除：${dropped.join("、")}`);
-      }),
-    [doc, mutate, flash],
-  );
-
   const undo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.undo(doc.id)), [doc, mutate]);
   const redo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.redo(doc.id)), [doc, mutate]);
 
@@ -282,7 +258,6 @@ function PreviewPanelImpl({
   /** Put the file on the computer (Save As dialog). Every change is already saved. */
   function exportDoc() {
     if (!doc) return;
-    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再另存为");
     onSave(doc.id, excel?.sheet);
   }
 
@@ -296,7 +271,6 @@ function PreviewPanelImpl({
    */
   function saveOriginal(force = false) {
     if (!doc?.link || !bridge) return;
-    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再保存");
     if (aiBusy) return flash(AI_BUSY);
     const { id, name } = doc;
     void mutate(async () => {
@@ -314,7 +288,6 @@ function PreviewPanelImpl({
   /** 更新副本: the working copy takes the original's current content. `asked`: the user already agreed. */
   function pullOriginal(asked = false) {
     if (!doc?.link || !bridge) return;
-    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再更新副本");
     if (aiBusy) return flash(AI_BUSY);
     if (
       !asked &&
@@ -329,19 +302,10 @@ function PreviewPanelImpl({
     }, "已更新为电脑上的原文件");
   }
 
-  const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
-  // Only what the user sees: a proposal the AI added meanwhile makes the backend refuse (shown as a notice).
-  const accept = () => {
-    if (!doc || !bridge) return;
-    const seen = pending.map((e) => e.id);
-    void mutate(() => bridge!.drafts.accept(doc.id, seen), "已接受修改");
-  };
-
   /** Make a history entry's content (`what` names it) the document's content again: a new change itself. */
   function restore(entryId: string, what: string) {
     if (!doc || !bridge) return;
     if (aiBusy) return flash(AI_BUSY);
-    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再恢复");
     if (!window.confirm(`把「${doc.name}」恢复为${what}的内容？\n\n这次恢复也会记入变更记录，之后仍可撤销。`)) return;
     const id = doc.id;
     void mutate(async () => {
@@ -351,14 +315,9 @@ function PreviewPanelImpl({
     }, `已恢复为${what}的内容`);
   }
 
-  // Shortcuts: the menu's ⌘S / ⇧⌘S, and ⌘↩ / ⌘⌫ to accept / reject the AI's proposal. The handlers
-  // read the latest render through a ref so the listeners subscribe once.
-  const shortcuts = useRef<{ menu: (cmd: MenuCommand) => void; reviewing: boolean; accept: () => void; reject: () => void }>({
-    menu: () => {},
-    reviewing: false,
-    accept: () => {},
-    reject: () => {},
-  });
+  // The menu's shortcuts (⌘S, ⇧⌘S…). The handler reads the latest render through a ref so the
+  // listener subscribes once.
+  const shortcuts = useRef<{ menu: (cmd: MenuCommand) => void }>({ menu: () => {} });
   shortcuts.current = {
     menu: (cmd) => {
       if (!doc) return;
@@ -371,34 +330,18 @@ function PreviewPanelImpl({
       } else if (cmd === "openExternal") {
         onOpenExternal(doc.id);
       } else if (cmd === "toggleSplit") {
-        // A version comparison is always side by side.
-        if (versus || picked) return;
+        // A history comparison is always side by side.
+        if (picked) return;
         if (drafted && mode !== "clean") setSplit(!split);
         else flash("没有修改可以对比");
       }
     },
-    reviewing: mode === "review",
-    accept: () => !busy && accept(),
-    reject: () => !busy && rejectChange(),
   };
   useEffect(
     () =>
       bridge?.onMenuCommand((cmd) => shortcuts.current.menu(cmd)),
     [],
   );
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (!modOnly(e) || (e.key !== "Enter" && e.key !== "Backspace")) return;
-      // The chat box sends on ⌘↩ when it has text, and ⌘⌫ deletes text: only an empty field passes it on.
-      if (!shortcuts.current.reviewing || e.defaultPrevented || e.isComposing || typingText(e) || openLayer()) return;
-      e.preventDefault();
-      if (e.key === "Enter") shortcuts.current.accept();
-      else shortcuts.current.reject();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
-
   if (!doc) {
     return (
       <div className="flex flex-1 flex-col">
@@ -413,7 +356,6 @@ function PreviewPanelImpl({
   }
 
   const { Icon } = docIcon(doc.format);
-  const pendingCount = pending.length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -434,7 +376,7 @@ function PreviewPanelImpl({
               </IconButton>
             </>
           )}
-          {drafted && mode !== "clean" && !versus && !picked && (
+          {drafted && mode !== "clean" && !picked && (
             <IconButton label={`${split ? "切换为内联视图" : "左右并排对比修改"}（${MOD}\\）`} onClick={() => setSplit(!split)}>
               <Columns2 className={cn(split && "text-primary")} />
             </IconButton>
@@ -447,8 +389,8 @@ function PreviewPanelImpl({
           <IconButton
             label={
               doc.link
-                ? `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 打开电脑上的原文件，在其中保存后同步到这里${pendingCount ? "（请先接受或拒绝 AI 提议的修改）" : doc.link.unsaved ? "（请先保存这里的修改）" : ""}`
-                : `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）${pendingCount ? "，含待确认的 AI 修改" : ""} · 在其中保存后自动导入，记入变更记录`
+                ? `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 打开电脑上的原文件，在其中保存后同步到这里${doc.link.unsaved ? "（请先保存这里的修改）" : ""}`
+                : `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 在其中保存后自动导入，记入变更记录`
             }
             onClick={() => onOpenExternal(doc.id)}
           >
@@ -464,7 +406,7 @@ function PreviewPanelImpl({
                     <Button
                       size="xs"
                       className="ml-1"
-                      disabled={!doc.link.unsaved || doc.link.missing || mode === "review" || busy || aiBusy}
+                      disabled={!doc.link.unsaved || doc.link.missing || busy || aiBusy}
                       onClick={() => saveOriginal()}
                     >
                       <Save /> 保存
@@ -476,11 +418,9 @@ function PreviewPanelImpl({
                     ? "找不到电脑上的原文件，请先重新定位"
                     : !doc.link.unsaved
                       ? "已和电脑上的原文件一致"
-                      : mode === "review"
-                        ? "先接受或拒绝 AI 提议的修改，再保存"
-                        : aiBusy
-                          ? AI_BUSY
-                          : `把修改写入电脑上的原文件（${SAVE_KEY}）`}
+                      : aiBusy
+                        ? AI_BUSY
+                        : `把修改写入电脑上的原文件（${SAVE_KEY}）`}
                 </TooltipContent>
               </Tooltip>
               <DropdownMenu.Root>
@@ -497,7 +437,6 @@ function PreviewPanelImpl({
                 <DropdownMenu.Portal>
                   <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-40 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
                     <DropdownMenu.Item
-                      disabled={mode === "review"}
                       onSelect={exportDoc}
                       className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent [&_svg]:size-4 [&_svg]:text-muted-foreground"
                     >
@@ -513,14 +452,12 @@ function PreviewPanelImpl({
             <Tooltip>
               <TooltipTrigger asChild>
                 <span>
-                  <Button variant="outline" size="xs" className="ml-1" disabled={mode === "review"} onClick={exportDoc}>
+                  <Button variant="outline" size="xs" className="ml-1" onClick={exportDoc}>
                     <Download /> 另存为
                   </Button>
                 </span>
               </TooltipTrigger>
-              <TooltipContent>
-                {mode === "review" ? "先接受或拒绝 AI 提议的修改，再另存为" : `修改已自动保存在应用里；把文件存到电脑上…（${SAVE_AS_KEY}）`}
-              </TooltipContent>
+              <TooltipContent>{`修改已自动保存在应用里；把文件存到电脑上…（${SAVE_AS_KEY}）`}</TooltipContent>
             </Tooltip>
           )}
         </div>
@@ -528,30 +465,17 @@ function PreviewPanelImpl({
 
       <div className="flex min-h-0 flex-1">
         <div className="flex min-w-0 flex-1 flex-col">
-          {mode === "review" && drafted && (
-            <ReviewBar
-              entries={pending}
-              stats={excel ? sheetStats(excel.diff) : wordStats(word!.diff)}
-              empty={excel ? "当前工作表没有变化（可能在其他工作表）" : "没有内容变化"}
-              legend={excel ? undefined : [["bg-amber-500/40", "改写/格式"], ["bg-green-500/40", "新增"], ["bg-red-500/30", "删除"], ["bg-sky-500/40", "移动"]]}
-              hint={word ? "鼠标移到改动处可单独拒绝" : undefined}
-              busy={busy}
-              onAccept={accept}
-              onReject={rejectChange}
-            />
-          )}
-
           {doc.link?.outsideChanged && !doc.link.missing && (
             <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-3 py-1.5">
               <AlertCircle className="size-3.5 shrink-0 text-amber-600" />
               <span className="min-w-0 flex-1 text-xs">
                 电脑上的原文件在别处被修改过，和这里的副本不一致{doc.link.unsaved ? "；副本里还有没保存的修改" : ""}。
               </span>
-              <Button variant="outline" size="xs" disabled={busy || aiBusy || mode === "review"} onClick={() => pullOriginal()} title={aiBusy ? AI_BUSY : "用原文件的内容替换副本（副本的修改留在变更记录里）"}>
+              <Button variant="outline" size="xs" disabled={busy || aiBusy} onClick={() => pullOriginal()} title={aiBusy ? AI_BUSY : "用原文件的内容替换副本（副本的修改留在变更记录里）"}>
                 更新副本
               </Button>
               {doc.link.unsaved && (
-                <Button variant="ghost" size="xs" disabled={busy || aiBusy || mode === "review"} onClick={() => saveOriginal()} title={aiBusy ? AI_BUSY : "把副本写入原文件"}>
+                <Button variant="ghost" size="xs" disabled={busy || aiBusy} onClick={() => saveOriginal()} title={aiBusy ? AI_BUSY : "把副本写入原文件"}>
                   保存到原文件…
                 </Button>
               )}
@@ -627,19 +551,11 @@ function PreviewPanelImpl({
                 onClose={() => setHistorySel(null)}
               />
             </Suspense>
-          ) : versus && doc ? (
-            <Suspense fallback={null}>
-              <CompareView
-                spec={{ kind: "versions", leftId: versus.id, rightId: doc.id }}
-                labels={[versus.name, `${doc.name}${pendingCount ? "（不含待确认的修改）" : ""}`]}
-                onClose={() => setVersusId(null)}
-              />
-            </Suspense>
           ) : split && drafted && mode !== "clean" && !error ? (
             <Suspense fallback={null}>
               <CompareView
                 spec={{ kind: "draft", docId: doc.id }}
-                labels={mode === "review" ? ["修改前", "AI 提议的修改"] : ["已保存的文件", "含正在写入的修改"]}
+                labels={["已保存的文件", "含正在写入的修改"]}
                 onInline={() => setSplit(false)}
               />
             </Suspense>
@@ -653,11 +569,9 @@ function PreviewPanelImpl({
             </div>
           ) : preview?.kind === "word" && preview.docId === doc.id ? (
             <Suspense fallback={null}>
-              <WordReview
-                preview={word!}
-                mode={mode}
-                busy={busy}
-                onRejectBlock={(id) => rejectChange(undefined, id)}
+              <DocxPreview
+                blocks={word!.blocks}
+                images={word!.images}
                 onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
                 onPin={hasSelection ? onPinSelection : undefined}
                 reveal={revealHere && "word" in revealHere.at ? { ...revealHere.at.word, n: revealHere.n } : null}
@@ -682,7 +596,6 @@ function PreviewPanelImpl({
                     validations={excel.validations}
                     colCount={excel.colCount}
                     diff={excel.diff}
-                    mode={mode}
                     onSelectionChange={onSheetSelection}
                     selected={hasSelection}
                     onPin={onPinSelection}
@@ -746,103 +659,6 @@ function IconButton({ label, disabled, onClick, children }: { label: string; dis
       </TooltipTrigger>
       <TooltipContent>{label}</TooltipContent>
     </Tooltip>
-  );
-}
-
-function sheetStats(diff: ExcelPreview["diff"]): string[] {
-  if (!diff) return [];
-  return [
-    diff.changedCount && `修改 ${diff.changedCount.toLocaleString()} 个单元格`,
-    diff.addedRows.length && `新增 ${diff.addedRows.length} 行`,
-    diff.removedRowCount && `删除 ${diff.removedRowCount} 行`,
-    diff.addedCols.length && `新增 ${diff.addedCols.length} 列`,
-    diff.removedColCount && `删除 ${diff.removedColCount} 列`,
-  ].filter((x): x is string => Boolean(x));
-}
-
-function wordStats(diff: WordPreview["diff"]): string[] {
-  if (!diff) return [];
-  const rewritten = diff.changed.filter((c) => c.textChanged).length;
-  const formatted = diff.changed.length - rewritten;
-  const deleted = diff.deleted.filter((d) => !(d.block.type === "opaque" && d.block.hidden)).length;
-  return [
-    rewritten && `改写 ${rewritten} 处`,
-    diff.inserted.length && `新增 ${diff.inserted.length} 段`,
-    deleted && `删除 ${deleted} 段`,
-    diff.moved.length && `移动 ${diff.moved.length} 段`,
-    formatted && `格式 ${formatted} 处`,
-  ].filter((x): x is string => Boolean(x));
-}
-
-function ReviewBar({
-  entries,
-  stats,
-  empty,
-  legend = [["bg-amber-500/40", "修改"], ["bg-green-500/40", "新增"], ["bg-red-500/30", "删除"]],
-  hint,
-  busy,
-  onAccept,
-  onReject,
-}: {
-  entries: ExcelPreview["draft"]["entries"];
-  stats: string[];
-  empty: string;
-  legend?: [string, string][];
-  hint?: string;
-  busy: boolean;
-  onAccept: () => void;
-  onReject: (entryId?: string) => void;
-}) {
-  return (
-    <div className="shrink-0 border-b bg-amber-500/10 px-3 py-2">
-      <div className="flex items-center gap-2">
-        <Sparkles className="size-4 shrink-0 text-amber-600" />
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">AI 提议的修改</div>
-          <div className="truncate text-xs text-muted-foreground">
-            {stats.length ? stats.join("，") : empty}
-          </div>
-        </div>
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => onReject()} title={`拒绝全部（${MOD}${BACKSPACE_KEY}）`}>
-          <X /> 拒绝
-        </Button>
-        <Button size="sm" disabled={busy} onClick={onAccept} title={`接受全部（${MOD}${ENTER_KEY}）`}>
-          <Check /> 接受
-        </Button>
-      </div>
-      {entries.length > 1 && (
-        <ul className="mt-1.5 flex flex-col gap-0.5 pl-6">
-          {entries.map((e) => (
-            <li key={e.id} className="group flex items-center gap-2 text-xs text-muted-foreground">
-              <span className="truncate">{e.label}</span>
-              <button
-                type="button"
-                className="invisible shrink-0 underline group-hover:visible"
-                disabled={busy}
-                onClick={() => onReject(e.id)}
-              >
-                拒绝这项
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="mt-1 flex flex-wrap gap-3 pl-6 text-[11px] text-muted-foreground">
-        {legend.map(([cls, label]) => (
-          <Legend key={label} className={cls} label={label} />
-        ))}
-        {hint && <span className="ml-auto">{hint}</span>}
-      </div>
-    </div>
-  );
-}
-
-function Legend({ className, label }: { className: string; label: string }) {
-  return (
-    <span className="flex items-center gap-1">
-      <span className={cn("size-2.5 rounded-sm", className)} />
-      {label}
-    </span>
   );
 }
 

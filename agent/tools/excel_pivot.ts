@@ -48,7 +48,7 @@ export default defineTool({
   deferred: true,
   label: { start: () => "生成透视汇总" },
   description:
-    "按字段分组汇总（类似数据透视表），结果写入一张新工作表并等待用户确认：rows 为行分组字段（1-2 个），columns 为可选的列分组字段，" +
+    "按字段分组汇总（类似数据透视表），结果写入一张新工作表（直接修改并记入变更记录）：rows 为行分组字段（1-2 个），columns 为可选的列分组字段，" +
     "value 为汇总方式（sum/count/avg/min/max）。带合计行和合计列。同一文件内默认写成 SUMIFS/COUNTIFS/AVERAGEIFS 等公式（附计算结果），" +
     "源数据变化后汇总自动更新；按日期分组或筛选条件无法用公式表达时写入数值。只想看结果、不需要新表时用 excel_query。",
   inputSchema: z.object({
@@ -249,7 +249,6 @@ export default defineTool({
       name: src.meta.name,
       sheet: name,
       entryId: entry.id,
-      status: entry.status,
       label: entry.label,
       log: logs,
       changes: summarizeDiffs(diffs),

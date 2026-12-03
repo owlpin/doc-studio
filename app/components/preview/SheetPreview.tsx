@@ -39,7 +39,6 @@ type Props = {
   conditional?: ConditionalFormat[];
   validations?: DataValidation[];
   diff: SheetDiff | null;
-  mode: "clean" | "draft" | "review";
   onSelectionChange: (sel: SheetSelection | null) => void;
   /** Whether the parent still holds the selection this sheet sent (false once the chat chip's × cleared it). */
   selected?: boolean;
@@ -51,14 +50,13 @@ type Props = {
   onRevealed?: () => void;
 };
 
-/** Highlight colors: strong while reviewing agent changes, subtle for unsaved edits. */
-function palette(dark: boolean, mode: Props["mode"]) {
-  const review = mode === "review";
+/** Highlight colors for changes not yet written to the file (subtle). */
+function palette(dark: boolean) {
   return {
-    changed: review ? "rgba(245, 158, 11, 0.30)" : dark ? "rgba(56, 189, 248, 0.18)" : "rgba(56, 189, 248, 0.16)",
-    added: review ? "rgba(34, 197, 94, 0.26)" : "rgba(34, 197, 94, 0.14)",
-    ghostBg: dark ? "rgba(239, 68, 68, 0.18)" : "rgba(239, 68, 68, 0.10)",
-    ghostText: dark ? "#fca5a5" : "#b91c1c",
+    changed: dark ? "rgba(56, 189, 248, 0.18)" : "rgba(56, 189, 248, 0.16)",
+    added: "rgba(34, 197, 94, 0.14)",
+    /** Text of a value its data validation rejects. */
+    invalidText: dark ? "#fca5a5" : "#b91c1c",
     marker: dark ? "#1f1f1f" : "#f7f7f8",
     muted: dark ? "#8a8a8a" : "#8a8a8a",
   };
@@ -123,7 +121,7 @@ function conditionalStyle(list: ConditionalFormat[], r: number, c: number, v: Ce
 /** Right-click menu (on a cell or a column header): add the selection to the conversation. */
 type Menu = { x: number; y: number };
 
-/** Virtualized (canvas), read-only sheet: change highlights, deleted-row ghosts, "ask AI" on a column. */
+/** Virtualized (canvas), read-only sheet: change highlights, "ask AI" on a column. */
 export default function SheetPreview({
   docId,
   sheet,
@@ -137,7 +135,6 @@ export default function SheetPreview({
   conditional,
   validations,
   diff,
-  mode,
   onSelectionChange,
   selected = true,
   onPin,
@@ -146,7 +143,7 @@ export default function SheetPreview({
 }: Props) {
   const dark = useIsDark();
   // Memoized: colors feeds getCellContent, and a new object would make glide repaint every cell on each render.
-  const colors = useMemo(() => palette(dark, mode), [dark, mode]);
+  const colors = useMemo(() => palette(dark), [dark]);
   const store = useRowStore({ docId, sheet, rev, initialRows, initialFormulas, initialStyles, rowCount });
   const { cell, tick } = store;
 
@@ -154,43 +151,13 @@ export default function SheetPreview({
   const addedRows = useMemo(() => new Set(diff?.addedRows ?? []), [diff]);
   const addedCols = useMemo(() => new Set(diff?.addedCols ?? []), [diff]);
 
-  // Display rows: sheet rows with deleted-row ghosts interleaved while reviewing.
-  // Ghost k sits at display row min(at, rowCount) + k; everything else maps back by subtraction.
-  const ghosts = useMemo(
-    () => (mode === "review" ? [...(diff?.removedRows ?? [])].sort((a, b) => a.at - b.at) : []),
-    [diff, mode],
-  );
-  const ghostPos = useMemo(() => ghosts.map((g, k) => Math.min(g.at, rowCount) + k), [ghosts, rowCount]);
-  const locate = useCallback(
-    (y: number): { r: number } | { ghost: Cell[] } => {
-      let lo = 0;
-      let hi = ghostPos.length;
-      while (lo < hi) {
-        const mid = (lo + hi) >> 1;
-        if (ghostPos[mid]! < y) lo = mid + 1;
-        else hi = mid;
-      }
-      return ghostPos[lo] === y ? { ghost: ghosts[lo]!.cells } : { r: y - lo };
-    },
-    [ghostPos, ghosts],
-  );
-  const toReal = useCallback((y: number): number | null => {
-    const item = locate(y);
-    return "r" in item ? item.r : null;
-  }, [locate]);
-  /** Sheet row → display row (after the ghosts placed before it). */
-  const toDisplay = useCallback((r: number) => r + ghostPos.filter((p, k) => p - k <= r).length, [ghostPos]);
-
   const dataCols = Math.max(colCount, 1);
-  const displayRows = rowCount + ghosts.length;
 
   // Fetch the rows in view (plus a margin) whenever the view or the content version changes.
   const [visible, setVisible] = useState({ y: 0, height: 60 });
   useEffect(() => {
-    const a = toReal(visible.y) ?? Math.max(0, visible.y - ghosts.length);
-    const b = toReal(visible.y + visible.height) ?? visible.y + visible.height;
-    void store.ensure(a - CHUNK / 2, b + CHUNK / 2);
-  }, [visible, rev, toReal, ghosts.length, store.ensure]);
+    void store.ensure(visible.y - CHUNK / 2, visible.y + visible.height + CHUNK / 2);
+  }, [visible, rev, store.ensure]);
 
   const [widths, setWidths] = useState<Record<string, number>>({});
   const columns = useMemo<GridColumn[]>(
@@ -202,13 +169,10 @@ export default function SheetPreview({
   );
 
   const getCellContent = useCallback(
-    ([col, row]: Item): GridCell => {
-      const item = locate(row);
+    ([col, r]: Item): GridCell => {
       if (col === 0) {
-        const ghost = "ghost" in item;
-        const real = ghost ? 0 : item.r;
-        const label = ghost ? "−" : String(real + 1);
-        const added = !ghost && real < rowCount && addedRows.has(real);
+        const label = String(r + 1);
+        const added = r < rowCount && addedRows.has(r);
         return {
           kind: GridCellKind.Text,
           data: label,
@@ -217,25 +181,13 @@ export default function SheetPreview({
           readonly: true,
           contentAlign: "center",
           themeOverride: {
-            bgCell: ghost ? colors.ghostBg : added ? colors.added : colors.marker,
-            textDark: ghost ? colors.ghostText : colors.muted,
+            bgCell: added ? colors.added : colors.marker,
+            textDark: colors.muted,
             baseFontStyle: "11px",
           },
         };
       }
       const c = col - 1;
-      if ("ghost" in item) {
-        const text = formatValue(item.ghost[c] ?? null);
-        return {
-          kind: GridCellKind.Text,
-          data: text,
-          displayData: text,
-          allowOverlay: false,
-          readonly: true,
-          themeOverride: { bgCell: colors.ghostBg, textDark: colors.ghostText },
-        };
-      }
-      const r = item.r;
       const info = cell(r, c);
       if (!info.loaded) return { kind: GridCellKind.Loading, allowOverlay: false };
       const { v, f, style } = info;
@@ -251,7 +203,7 @@ export default function SheetPreview({
       if (bg) theme.bgCell = bg;
       else if (fill) theme.bgCell = `#${fill}`;
       const invalid = validations?.length ? violation(validations, r, c, v) : undefined;
-      if (invalid) theme.textDark = colors.ghostText;
+      if (invalid) theme.textDark = colors.invalidText;
       else if (color) theme.textDark = `#${color}`;
       else if (f && v === null) theme.textDark = colors.muted;
       if (bold || style?.italic) theme.baseFontStyle = `${style?.italic ? "italic " : ""}${bold ? "bold " : ""}13px`;
@@ -267,28 +219,18 @@ export default function SheetPreview({
     },
     // tick: re-render when fetched chunks arrive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [locate, cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations],
+    [cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations],
   );
 
   // Copy needs every selected row, including ones never scrolled into view.
   const getCellsForSelection = useCallback(
     (rect: Rectangle): GetCellsThunk => async () => {
-      const reals = [];
-      for (let y = rect.y; y < rect.y + rect.height; y++) reals.push(toReal(y));
-      const known = reals.filter((r): r is number => r !== null);
-      // Loop, not Math.min(...known): selecting a whole column can exceed the argument limit.
-      let lo = Infinity;
-      let hi = -Infinity;
-      for (const r of known) {
-        if (r < lo) lo = r;
-        if (r > hi) hi = r;
-      }
-      if (known.length) await store.ensure(lo, hi);
+      if (rect.height > 0) await store.ensure(rect.y, rect.y + rect.height - 1);
       return Array.from({ length: rect.height }, (_, i) =>
         Array.from({ length: rect.width }, (_, j) => getCellContent([rect.x + j, rect.y + i])),
       );
     },
-    [toReal, store.ensure, getCellContent],
+    [store.ensure, getCellContent],
   );
 
   // ---- selection (controlled: Glide needs this when we also listen to changes)
@@ -297,32 +239,21 @@ export default function SheetPreview({
     rows: CompactSelection.empty(),
   });
   const selection = useMemo<SheetSelection | null>(() => {
-    const realSpan = (y0: number, y1: number): [number, number] | null => {
-      let a: number | null = null;
-      let b: number | null = null;
-      for (let y = y0; y <= y1 && a === null; y++) a = toReal(y);
-      for (let y = y1; y >= y0 && b === null; y--) b = toReal(y);
-      return a === null || b === null ? null : [a, b];
-    };
     if (gridSelection.columns.length > 0) {
       const c0 = Math.max(0, gridSelection.columns.first()! - 1);
       const c1 = Math.max(0, gridSelection.columns.last()! - 1);
       return { r0: 0, r1: Math.max(0, rowCount - 1), c0, c1 };
     }
     if (gridSelection.rows.length > 0) {
-      const span = realSpan(gridSelection.rows.first()!, gridSelection.rows.last()!);
-      return span ? { r0: span[0], r1: span[1], c0: 0, c1: Math.max(0, colCount - 1) } : null;
+      return { r0: gridSelection.rows.first()!, r1: gridSelection.rows.last()!, c0: 0, c1: Math.max(0, colCount - 1) };
     }
     const range = gridSelection.current?.range;
     if (!range) return null;
-    if (range.x === 0 && range.width === 1) {
-      const span = realSpan(range.y, range.y + range.height - 1);
-      return span ? { r0: span[0], r1: span[1], c0: 0, c1: Math.max(0, colCount - 1) } : null;
-    }
-    const span = realSpan(range.y, range.y + range.height - 1);
-    if (!span) return null;
-    return { r0: span[0], r1: span[1], c0: Math.max(0, range.x - 1), c1: Math.max(0, range.x + range.width - 2) };
-  }, [gridSelection, toReal, rowCount, colCount]);
+    const r0 = range.y;
+    const r1 = range.y + range.height - 1;
+    if (range.x === 0 && range.width === 1) return { r0, r1, c0: 0, c1: Math.max(0, colCount - 1) };
+    return { r0, r1, c0: Math.max(0, range.x - 1), c1: Math.max(0, range.x + range.width - 2) };
+  }, [gridSelection, rowCount, colCount]);
 
   const lastSent = useRef<string>("");
   /** The selection whose chip the user dismissed: not sent again until the grid selection changes. */
@@ -337,8 +268,8 @@ export default function SheetPreview({
     if (!reveal || revealed.current === reveal.n) return;
     revealed.current = reveal.n;
     const { r0, r1, c0, c1 } = reveal.sel;
-    const y0 = toDisplay(Math.min(r0, Math.max(0, rowCount - 1)));
-    const y1 = toDisplay(Math.min(r1, Math.max(0, rowCount - 1)));
+    const y0 = Math.min(r0, Math.max(0, rowCount - 1));
+    const y1 = Math.min(r1, Math.max(0, rowCount - 1));
     const x = Math.min(c0, Math.max(0, colCount - 1)) + 1;
     const width = Math.max(1, Math.min(c1, colCount - 1) - c0 + 1);
     setGridSelection({
@@ -348,7 +279,7 @@ export default function SheetPreview({
     });
     requestAnimationFrame(() => gridRef.current?.scrollTo(x, y0, "both", 0, 0, { hAlign: "start", vAlign: "center" }));
     onRevealed?.();
-  }, [reveal, toDisplay, rowCount, colCount, onRevealed]);
+  }, [reveal, rowCount, colCount, onRevealed]);
   // The parent dropped what was sent (the chip's ×): selecting the same range again must send it again.
   useEffect(() => {
     if (selected || !lastSent.current) return;
@@ -383,13 +314,8 @@ export default function SheetPreview({
   const active = gridSelection.current?.cell;
   const activeInfo = useMemo(() => {
     if (!active || active[0] === 0) return null;
-    const item = locate(active[1]);
     type Info = { address: string; content: string; old?: string; raw: string; result?: string; cell?: { r: number; c: number } };
-    if ("ghost" in item) {
-      const text = formatValue(item.ghost[active[0] - 1] ?? null);
-      return { address: "已删除的行", content: text, raw: text } as Info;
-    }
-    const r = item.r;
+    const r = active[1];
     const c = active[0] - 1;
     const info = cell(r, c);
     if (!info.loaded) return { address: addr(r, c), content: "加载中…", raw: "" } as Info;
@@ -404,7 +330,7 @@ export default function SheetPreview({
       cell: { r, c },
     } as Info;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, locate, cell, tick, changed]);
+  }, [active, cell, tick, changed]);
 
   const activeInvalid = useMemo(() => {
     const at = activeInfo?.cell;
@@ -440,7 +366,7 @@ export default function SheetPreview({
       el.removeEventListener("scroll", on);
       cancelAnimationFrame(frame);
     };
-  }, [frozenRows, displayRows]);
+  }, [frozenRows, rowCount]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -453,7 +379,7 @@ export default function SheetPreview({
         <DataEditor
           ref={gridRef}
           columns={columns}
-          rows={displayRows}
+          rows={rowCount}
           getCellContent={getCellContent}
           onVisibleRegionChanged={(r) => setVisible((v) => (v.y === r.y && v.height === r.height ? v : { y: r.y, height: r.height }))}
           rowMarkers="none"
@@ -537,7 +463,7 @@ export default function SheetPreview({
             {activeInfo.address} 原值：{activeInfo.old}
           </span>
         ) : (
-          <span>{mode === "review" ? "审阅中：接受或拒绝 AI 的修改" : "只读预览 · 需要修改请告诉 AI"}</span>
+          <span>只读预览 · 需要修改请告诉 AI</span>
         )}
         {selection && (selection.r1 > selection.r0 || selection.c1 > selection.c0) && (
           <span className="ml-auto shrink-0">

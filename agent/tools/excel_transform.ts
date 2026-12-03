@@ -69,7 +69,6 @@ export default defineTool({
       name: loaded.meta.name,
       sheet: loaded.grid.name,
       entryId: entry.id,
-      status: entry.status,
       log: logs.flatMap((l) => l.split("；")).filter(Boolean),
       changes: summarizeDiffs(diffs),
       warnings,

@@ -85,8 +85,8 @@ export function installMenu({ isDev }: { isDev: boolean }) {
       ],
     },
     {
-      // Accept (⌘↩), reject (⌘⌫) and stop (Esc) stay out of the menu: as menu shortcuts they would
-      // take those keys from text fields. The renderer handles them.
+      // Stop (Esc) stays out of the menu: as a menu shortcut it would take the key from text fields.
+      // The renderer handles it.
       label: "对话",
       submenu: [
         { label: "新会话", accelerator: "CmdOrCtrl+N", click: () => sendCommand("newSession") },

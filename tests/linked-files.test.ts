@@ -206,7 +206,7 @@ describe("documents bound to their original file", () => {
     expect((await store.get(doc.id)).link?.outsideChanged).toBe(true);
 
     drafted.add(doc.id);
-    await expect(lf.pullOriginal(doc.id)).rejects.toThrow(/待确认/);
+    await expect(lf.pullOriginal(doc.id)).rejects.toThrow(/正在写入/);
     drafted.delete(doc.id);
 
     const meta = await lf.pullOriginal(doc.id);
@@ -244,16 +244,6 @@ describe("documents bound to their original file", () => {
     await linkedFiles().check(doc.id);
     expect((await store.get(doc.id)).link?.unsaved).toBe(true);
     lf.close();
-  });
-
-  it("reads links written by older versions (stale / unpushed)", async () => {
-    const file = await original();
-    const doc = await store.importFile(file, { link: true });
-    const p = path.join(store.docsDir, doc.id, "link.json");
-    await writeFile(p, JSON.stringify({ ...JSON.parse(await readFile(p, "utf8")), stale: true, unpushed: true }));
-    const link = (await store.get(doc.id)).link!;
-    expect(link.outsideChanged).toBe(true);
-    expect(link.unsaved).toBe(true);
   });
 
   it("marks a deleted original missing; relocating binds the new file and pulls it in", async () => {

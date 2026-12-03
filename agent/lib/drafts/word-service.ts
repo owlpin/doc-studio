@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { spliceAll } from "../array";
 import { derivedName, type DocMeta, type DocumentStore } from "../document-store";
 import type { Block, Para, WordDoc } from "../formats/word/model";
 import { previewBlocks, previewImages } from "../formats/word/preview";
@@ -10,8 +9,8 @@ import type { DraftEntry, DraftFile } from "./ops";
 import type { DraftMode } from "./service";
 import { outsideChangeNote, saveInPlace } from "./save-in-place";
 import { DraftStore } from "./store";
-import { applyWordOps, diffBlocks, moveAffected, type WordDiff } from "./word-engine";
-import { withoutBlock, type WordOp } from "./word-ops";
+import { applyWordOps, diffBlocks, type WordDiff } from "./word-engine";
+import type { WordOp } from "./word-ops";
 
 export type WordMaterialized = {
   meta: DocMeta;
@@ -19,11 +18,8 @@ export type WordMaterialized = {
   draft: DraftFile<WordOp> | null;
   /** The saved document as parsed. */
   initial: WordDoc;
-  /** Saved document + accepted changes. */
-  applied: Block[];
-  /** What the agent and the preview see: applied + pending. */
+  /** Saved document + the draft's changes: what the agent and the preview see. */
   current: Block[];
-  pending: DraftEntry<WordOp>[];
 };
 
 export type WordEntryResult = { entry: DraftEntry<WordOp>; logs: string[]; diff: WordDiff; after: Block[]; warnings: string[] };
@@ -37,8 +33,8 @@ function replay(base: Block[], entries: DraftEntry<WordOp>[]): Block[] {
 }
 
 /**
- * Drafts of Word documents: same lifecycle as spreadsheet drafts (entries, review, undo,
- * save as a new version) over the block model. Documents are small, so states are replayed
+ * Drafts of Word documents: same lifecycle as spreadsheet drafts (entries applied directly,
+ * autosave, undo) over the block model. Documents are small, so states are replayed
  * from the parsed file instead of checkpointed.
  */
 export class WordDraftService {
@@ -63,11 +59,8 @@ export class WordDraftService {
     const version = d?.version ?? -1;
     const hit = this.cache.get(docId);
     if (hit && hit.base === initial && hit.version === version && draft === undefined) return { ...hit.value, meta, draft: d };
-    const entries = d?.entries ?? [];
-    const applied = replay(initial.blocks, entries.filter((e) => e.status === "applied"));
-    const pending = entries.filter((e) => e.status === "pending");
-    const current = pending.length ? replay(applied, pending) : applied;
-    const value: WordMaterialized = { meta, path, draft: d, initial, applied, current, pending };
+    const current = replay(initial.blocks, d?.entries ?? []);
+    const value: WordMaterialized = { meta, path, draft: d, initial, current };
     if (draft === undefined) {
       this.cache.delete(docId);
       this.cache.set(docId, { base: initial, version, value });
@@ -85,148 +78,30 @@ export class WordDraftService {
       const after = [...before];
       const logs = applyWordOps(after, input.ops);
       const diff = diffBlocks(before, after);
-      // Edits apply directly (undo takes one back; 放弃 sets them all aside, undoably). They only queue as
-      // pending behind changes still awaiting review in drafts made before that: applied entries replay first.
-      const status = m.pending.length ? "pending" : "applied";
       const entry: DraftEntry<WordOp> = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,
         label: input.label,
         ops: input.ops,
-        status,
         at: new Date().toISOString(),
       };
       draft.entries.push(entry);
       startOver(draft);
       return { entry, logs, diff, after, warnings: [] as string[] };
     });
-    if (this.opts.autosave && result.entry.status === "applied") {
+    if (this.opts.autosave) {
       result.warnings = await this.persist(docId);
       result.logs.push(...result.warnings.map((w) => `注意：${w}`));
     }
     return result;
   }
 
-  /** Accept every pending entry; with `expected` (what the user was shown), refused if they differ. */
-  async accept(docId: string, expected?: string[]): Promise<void> {
-    await this.drafts.update(docId, (d) => {
-      if (expected) {
-        const pending = new Set(d.entries.filter((e) => e.status === "pending").map((e) => e.id));
-        const want = new Set(expected);
-        if (pending.size !== want.size || [...want].some((id) => !pending.has(id))) throw new Error("AI 又提出了新的修改，请先查看后再接受");
-      }
-      for (const e of d.entries) e.status = "applied";
-    });
-    if (this.opts.autosave) await this.persist(docId);
-  }
-
-  /**
-   * Reject a pending entry (or all of them), or only the part of the pending changes that
-   * touches `blockId`. Later pending entries that no longer apply are dropped too.
-   */
-  async reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }> {
-    return this.drafts.update(docId, async (d) => {
-      let kept: DraftEntry<WordOp>[];
-      /** Ops narrowed by this rejection: if one no longer finds anything, only it goes. */
-      const narrowed = new Set<WordOp>();
-      if (blockId) {
-        kept = [];
-        let found = false;
-        const undoMoves = await this.movesBehind(docId, d, blockId, entryId);
-        for (const e of d.entries) {
-          if (e.status !== "pending" || (entryId && e.id !== entryId)) {
-            kept.push(e);
-            continue;
-          }
-          const ops: WordOp[] = [];
-          for (const o of e.ops) {
-            const next = undoMoves.has(o) ? null : withoutBlock(o, blockId);
-            if (next !== o) found = true;
-            if (next && next !== o) narrowed.add(next);
-            if (next) ops.push(next);
-          }
-          if (ops.length) kept.push({ ...e, ops });
-        }
-        if (!found) throw new Error("这处没有待确认的修改");
-      } else {
-        const idx = entryId ? d.entries.findIndex((e) => e.id === entryId && e.status === "pending") : -1;
-        if (entryId && idx < 0) throw new Error("找不到这条待确认的修改");
-        kept = d.entries.filter((e, i) => (entryId ? i !== idx : e.status !== "pending"));
-      }
-      // Re-validate the remaining pending entries in order.
-      const m = await this.load(docId, { ...d, version: -2, entries: kept.filter((e) => e.status === "applied") });
-      const state = [...m.applied];
-      const dropped: string[] = [];
-      d.entries = [];
-      for (const e of kept) {
-        if (e.status === "applied") {
-          d.entries.push(e);
-          continue;
-        }
-        const trial = [...state];
-        const ops: WordOp[] = [];
-        let ok = true;
-        for (const op of e.ops) {
-          const step = [...trial];
-          try {
-            applyWordOps(step, [op]);
-            spliceAll(trial, 0, trial.length, step);
-            ops.push(op);
-          } catch {
-            // A narrowed op whose remaining targets match nothing (e.g. a replace that only hit the
-            // rejected block) is dropped alone; any other failure drops the entry.
-            if (narrowed.has(op)) continue;
-            ok = false;
-            break;
-          }
-        }
-        if (!ok) {
-          dropped.push(e.label);
-          continue;
-        }
-        spliceAll(state, 0, state.length, trial);
-        if (ops.length) d.entries.push(ops.length === e.ops.length ? e : { ...e, ops });
-      }
-      return { dropped };
-    });
-  }
-
-  /**
-   * Move ops to undo when `blockId` is rejected as moved. Which block the preview reports as
-   * moved is inferred by diff and may be one the op jumped over (moving b0–b2 after b3 shows b3
-   * as moved): such a rejection undoes every pending move that reordered it.
-   */
-  private async movesBehind(docId: string, d: DraftFile<WordOp>, blockId: string, entryId?: string): Promise<Set<WordOp>> {
-    const out = new Set<WordOp>();
-    const pending = d.entries.filter((e) => e.status === "pending");
-    if (!pending.some((e) => e.ops.some((o) => o.kind === "move"))) return out;
-    const m = await this.load(docId, { ...d, version: -2 });
-    if (!diffBlocks(m.applied, m.current).moved.includes(blockId)) return out;
-    const state = [...m.applied];
-    for (const e of pending)
-      for (const op of e.ops) {
-        if (op.kind === "move" && !op.ids.includes(blockId) && (!entryId || e.id === entryId) && moveAffected(state, op).has(blockId)) out.add(op);
-        try {
-          applyWordOps(state, [op]);
-        } catch {
-          // Leaves the state as far as it applied; later positions are best effort.
-        }
-      }
-    return out;
-  }
-
   async undo(docId: string): Promise<void> {
-    await this.drafts.update(docId, (d) => {
-      if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
-      undoDraft(d);
-    });
+    await this.drafts.update(docId, (d) => undoDraft(d));
   }
 
   async redo(docId: string): Promise<void> {
-    await this.drafts.update(docId, (d) => {
-      if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
-      redoDraft(d);
-    });
+    await this.drafts.update(docId, (d) => redoDraft(d));
   }
 
   /** 放弃: set every unsaved change aside; undo brings them back. */
@@ -239,8 +114,7 @@ export class WordDraftService {
     return this.drafts.remove(docId);
   }
 
-  /** Save accepted changes as a new version; the draft is cleared. */
-  /** Write the document as the preview shows it (applied and pending changes), without saving a version or touching the draft. */
+  /** Write the document as the preview shows it (with the draft's changes), without saving a version or touching the draft. */
   async render(docId: string, outPath: (ext: string) => string): Promise<{ path: string; ext: string; warnings: string[] }> {
     const m = await this.load(docId);
     const out = outPath("docx");
@@ -248,13 +122,13 @@ export class WordDraftService {
     return { path: out, ext: "docx", warnings: [] };
   }
 
+  /** Save the draft's changes as a new document; the draft is cleared. */
   async commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
     const m = await this.load(docId);
-    if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
     const entries = m.draft?.entries ?? [];
     if (!entries.length) throw new Error("没有需要保存的修改");
     const warnings: string[] = [];
-    const lostRevisions = revisionsLost(m.initial.blocks, m.applied);
+    const lostRevisions = revisionsLost(m.initial.blocks, m.current);
     if (lostRevisions) warnings.push("改写过的段落中原有的修订标记已按「接受修订」处理");
     const meta = await this.docs.create({
       name: name ? withExt(name, "docx") : derivedName(m.meta.name, "编辑", "docx"),
@@ -263,7 +137,7 @@ export class WordDraftService {
       tool: "draft",
       summary: entries.map((e) => e.label).join("；").slice(0, 300),
       write: async (outPath) => {
-        await writeDocx({ base: m.path, initial: m.initial, final: m.applied, outPath });
+        await writeDocx({ base: m.path, initial: m.initial, final: m.current, outPath });
       },
     });
     // Changes made while the file was being written aren't in it: keep the draft for those.
@@ -273,21 +147,20 @@ export class WordDraftService {
   }
 
   /**
-   * Write the draft's accepted changes over the document itself (the old file is kept as a backup:
+   * Write the draft's changes over the document itself (the old file is kept as a backup:
    * one history entry) and clear the draft. Resolves to null when the draft changed during the write.
    */
   async save(docId: string): Promise<{ meta: DocMeta; warnings: string[] } | null> {
     const m = await this.load(docId);
-    if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
     const entries = m.draft?.entries ?? [];
     if (!entries.length) throw new Error("没有需要保存的修改");
-    const lostRevisions = revisionsLost(m.initial.blocks, m.applied);
+    const lostRevisions = revisionsLost(m.initial.blocks, m.current);
     const out = await saveInPlace(
       this.docs,
       this.drafts,
       m,
       async (outPath) => {
-        await writeDocx({ base: m.path, initial: m.initial, final: m.applied, outPath });
+        await writeDocx({ base: m.path, initial: m.initial, final: m.current, outPath });
         return [];
       },
       { kind: "edit", summary: entries.map((e) => e.label).join("；").slice(0, 300), author: entries.at(-1)!.author },
@@ -300,39 +173,28 @@ export class WordDraftService {
   async persist(docId: string): Promise<string[]> {
     for (let attempt = 0; attempt < 5; attempt++) {
       const m = await this.load(docId);
-      if (!m.draft?.entries.length || m.pending.length) return [];
+      if (!m.draft?.entries.length) return [];
       const out = await this.save(docId);
       if (out) return [...out.warnings, ...(await outsideChangeNote(this.docs, docId))];
     }
     return [];
   }
 
-  /** Everything the preview needs: the current content, highlights and the draft's state. */
+  /** Everything the preview needs: the current content and the draft's state. */
   async preview(docId: string) {
     const m = await this.load(docId);
-    const mode: DraftMode = m.pending.length ? "review" : m.draft?.entries.length ? "draft" : "clean";
-    let diff: WordDiff | null = null;
-    // Applied changes show as the result only; marks are for changes still awaiting review.
-    if (mode === "review") {
-      diff = diffBlocks(m.applied, m.current);
-      diff = {
-        ...diff,
-        changed: diff.changed.map((c) => ({ ...c, before: previewBlocks([c.before])[0]! })),
-        deleted: diff.deleted.map((x) => ({ ...x, block: previewBlocks([x.block])[0]! })),
-      };
-    }
+    const mode: DraftMode = m.draft?.entries.length ? "draft" : "clean";
     const entries = m.draft?.entries ?? [];
     const history = this.opts.autosave ? await this.docs.history(docId) : null;
     return {
       blocks: previewBlocks(m.current),
       images: await previewImages(m.path, m.initial.blocks),
-      diff,
       draft: {
         mode,
-        entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author, status: e.status })),
+        entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author })),
         // With autosave, undo and redo walk the document's history instead of the draft.
-        canUndo: mode !== "review" && (history ? history.undo.length > 0 : canUndo(m.draft)),
-        canRedo: mode !== "review" && (history ? history.redo.length > 0 : canRedo(m.draft)),
+        canUndo: history ? history.undo.length > 0 : canUndo(m.draft),
+        canRedo: history ? history.redo.length > 0 : canRedo(m.draft),
       },
     };
   }

@@ -1,4 +1,4 @@
-import { ChevronRight, FileInput, FileQuestion, FolderSearch, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
+import { ChevronRight, FileInput, FileQuestion, FolderSearch, FolderOpen, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -10,7 +10,7 @@ import { ContextMenu } from "radix-ui";
 import type { Activity } from "@/lib/background-sessions";
 import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { UpdateButton } from "@/components/update/UpdateButton";
-import { compareParent, derivedTime, shortDerivedName, stripKindPrefix } from "@/lib/derived-label";
+import { derivedTime, shortDerivedName, stripKindPrefix } from "@/lib/derived-label";
 import { docIcon } from "./docIcon";
 import { FileName } from "./FileName";
 
@@ -33,12 +33,12 @@ function writeCollapsed(ids: Set<string>) {
   }
 }
 
-type Draft = { changes: number; pending: number };
+type Draft = { changes: number };
 /** One dot for a folded group: its own draft plus every hidden version's. */
 function sumDrafts(list: (Draft | undefined)[]): Draft | undefined {
   const present = list.filter((d): d is Draft => !!d);
   if (present.length === 0) return undefined;
-  return present.reduce((a, d) => ({ changes: a.changes + d.changes, pending: a.pending + d.pending }), { changes: 0, pending: 0 });
+  return present.reduce((a, d) => ({ changes: a.changes + d.changes }), { changes: 0 });
 }
 
 type Props = {
@@ -51,8 +51,6 @@ type Props = {
   onNew: () => void;
   onRemove: (doc: DocMeta) => void;
   onSettings: () => void;
-  /** Compare a version with the one it was derived from (side by side). */
-  onCompare?: (doc: DocMeta, parentId: string) => void;
   /** Document groups (by rootId) whose conversation works, or waits on the user, off screen. */
   activity?: Record<string, Activity>;
   /** Right-click actions on a file. */
@@ -82,14 +80,6 @@ export function derivedKind(doc: DocMeta): string | undefined {
       return "表格";
     case "excel_chart":
       return "图表";
-    case "version":
-      return "版本副本";
-    case "copy":
-      return "副本";
-    case "draft":
-      return "编辑";
-    case "client":
-      return "客户端编辑";
     default:
       return undefined;
   }
@@ -99,7 +89,7 @@ export function derivedKind(doc: DocMeta): string | undefined {
 const AI_TOOLS = new Set(["report_generate", "excel_write", "word_create", "excel_create", "excel_chart"]);
 
 /** Files, each with the files its conversation made nested underneath (by rootId). */
-function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, onCompare, activity, actions }: Props) {
+function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, activity, actions }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -213,7 +203,6 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                       onSelect={onSelect}
                       onRemove={onRemove}
                       actions={actions}
-                      onCompare={onCompare && compareParent(d, docs) ? () => onCompare(d, compareParent(d, docs)!) : undefined}
                       child
                       parentName={root.name}
                     />
@@ -288,13 +277,12 @@ function DocRowBody({
   parentName,
   onSelect,
   onRemove,
-  onCompare,
   draft,
   activity,
   fold,
 }: {
   doc: DocMeta;
-  draft?: { changes: number; pending: number };
+  draft?: { changes: number };
   /** Its group's conversation, when working or waiting off screen. */
   activity?: Activity;
   active: boolean;
@@ -303,7 +291,6 @@ function DocRowBody({
   parentName?: string;
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
-  onCompare?: () => void;
   /** Root rows only: null when it has no derived files to fold, so the icon still lines up. */
   fold?: { open: boolean; count: number; toggle: () => void } | null;
 }) {
@@ -378,12 +365,7 @@ function DocRowBody({
             doc.link?.unsaved &&
             !draft && <span className="size-1.5 shrink-0 rounded-full bg-foreground/40" title="有修改还没保存到电脑上的原文件" />
           )}
-          {draft && (
-            <span
-              className={cn("size-1.5 shrink-0 rounded-full", draft.pending ? "bg-amber-500" : "bg-sky-500")}
-              title={draft.pending ? `${draft.pending} 处 AI 修改待确认` : "正在保存修改…"}
-            />
-          )}
+          {draft && <span className="size-1.5 shrink-0 rounded-full bg-sky-500" title="正在保存修改…" />}
           {activity === "busy" && (
             <span className="ml-auto flex shrink-0 items-center" title="这个文档的对话正在后台处理">
               <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
@@ -416,20 +398,6 @@ function DocRowBody({
           className={cn("shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground", missing ? "text-amber-600" : "invisible group-hover:visible")}
         >
           <FolderSearch className="size-3.5" />
-        </button>
-      )}
-      {onCompare && (
-        <button
-          type="button"
-          aria-label="与来源文件对比"
-          title="与来源文件对比"
-          onClick={(e) => {
-            e.stopPropagation();
-            onCompare();
-          }}
-          className="invisible shrink-0 rounded p-0.5 text-muted-foreground group-hover:visible hover:text-foreground"
-        >
-          <GitCompare className="size-3.5" />
         </button>
       )}
       <button

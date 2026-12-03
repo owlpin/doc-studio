@@ -116,7 +116,7 @@ function labelFor(edits: Edit[]): string {
 export default defineTool({
   label: { start: ({ edits }) => `编辑文档（${edits?.length ?? 0} 项）` },
   description:
-    "修改 Word 文档的内容，结果写入草稿（原文件不变），用户在预览中看到标出的改动并确认。edits 按顺序执行，可以一次提交多项：" +
+    "修改 Word 文档的内容，直接修改并记入变更记录（用户可对比、撤销）。edits 按顺序执行，可以一次提交多项：" +
     "rewrite 改写整段（润色、翻译、改写都用它，未改动文字的格式会保留）；replace 查找替换；insert 用 Markdown 插入新段落/标题/列表/表格；" +
     "delete 删除块；move 移动块；setCell/addRows/deleteRows 修改表格。块 id 来自 word_inspect/word_read。" +
     "长文档分批提交（每次一个章节或几十段），并用 label 写清这批做了什么。字体、颜色、标题级别、对齐等格式用 word_format。",
@@ -134,7 +134,6 @@ export default defineTool({
       docId,
       name: meta.name,
       entryId: entry.id,
-      status: entry.status,
       label: entry.label,
       log: logs,
       changes,

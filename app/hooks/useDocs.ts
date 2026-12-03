@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { bridge, type DocMeta } from "@/lib/bridge";
 
-export type DraftSummary = Record<string, { changes: number; pending: number }>;
+export type DraftSummary = Record<string, { changes: number }>;
 
 /** Workspace documents (+ which have unsaved drafts), refreshed when the main process reports changes. */
 export function useDocs() {

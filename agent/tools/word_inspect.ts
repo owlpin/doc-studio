@@ -24,7 +24,7 @@ export default defineTool({
       name: meta.name,
       stats: docStats(doc),
       draft: entries.length
-        ? { changes: entries.length, pending: draft.pending.length, labels: entries.slice(-5).map((e) => e.label) }
+        ? { changes: entries.length, labels: entries.slice(-5).map((e) => e.label) }
         : null,
       firstId: doc.blocks[0]?.id ?? null,
       lastId: doc.blocks.at(-1)?.id ?? null,
@@ -39,7 +39,7 @@ export default defineTool({
     ];
     if (out.draft)
       parts.push(
-        `该文档有 ${out.draft.pending ? `${out.draft.pending} 项修改待用户确认` : `${out.draft.changes} 项修改还没写入文件`}（最近：${out.draft.labels.join("、")}）。以下内容已包含这些修改。`,
+        `该文档有 ${out.draft.changes} 项修改还没写入文件（最近：${out.draft.labels.join("、")}）。以下内容已包含这些修改。`,
       );
     if (s.revisions) parts.push("注意：文档含有修订记录（按接受修订后的文字显示）；改写这些段落会去掉其中的修订标记。");
     if (s.locked) parts.push(`注意：有 ${s.locked} 个段落属于目录等域，只读。`);

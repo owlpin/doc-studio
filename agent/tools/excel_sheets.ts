@@ -19,7 +19,7 @@ export default defineTool({
   deferred: true,
   label: { start: ({ actions }) => `管理工作表（${actions.length} 项）` },
   description:
-    "新建、重命名、复制、删除、移动工作表，写入草稿并等待用户确认。重命名会自动更新其他表公式里的引用；" +
+    "新建、重命名、复制、删除、移动工作表，直接修改并记入变更记录。重命名会自动更新其他表公式里的引用；" +
     "删除后指向它的公式会变成 #REF!，删除前先告知用户。新建的表之后可用 excel_edit 写入内容。",
   inputSchema: z.object({ docId: docIdSchema, actions: z.array(actionSchema).min(1).max(20) }),
   async execute({ docId, actions }, ctx) {
@@ -45,7 +45,6 @@ export default defineTool({
       docId,
       name: meta.name,
       entryId: entry.id,
-      status: entry.status,
       label: entry.label,
       log: logs,
       changes: summarizeDiffs(diffs),

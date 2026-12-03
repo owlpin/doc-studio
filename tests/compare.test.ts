@@ -136,7 +136,7 @@ describe("CompareService", async () => {
     expect(versions.stats).toMatchObject({ rewritten: 1, inserted: 0, deleted: 0 });
   });
 
-  it("Excel: draft (review) and versions", async () => {
+  it("Excel: draft and versions", async () => {
     const src = path.join(dir, "销售.xlsx");
     await makeSalesXlsx(src);
     const doc = await store.importFile(src);

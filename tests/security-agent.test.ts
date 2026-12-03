@@ -157,7 +157,6 @@ describe("agent edits apply directly; 放弃 is undoable", () => {
     const docId = (await importSales("direct-a.xlsx")).id;
     const big = { kind: "insertRows" as const, sheet: "销售", at: 2, count: 3 };
     const out = await drafts().addEntry(docId, { author: "agent", label: "插行", ops: [big] });
-    expect(out.entry.status).toBe("applied");
     const rows = (await drafts().load(docId)).current.sheets[0]!.rows.length;
 
     await drafts().discard(docId);
@@ -183,7 +182,7 @@ describe("agent edits apply directly; 放弃 is undoable", () => {
     const m = await wordDrafts().load(meta.id);
     const id = m.current.find((b) => b.type === "p")!.id;
     const out = await wordDrafts().addEntry(meta.id, { author: "agent", label: "改", ops: [{ kind: "rewrite", id, text: "新标题" }] });
-    expect(out.entry.status).toBe("applied");
+    expect(out.logs.length).toBeGreaterThan(0);
     await wordDrafts().discard(meta.id);
     expect((await wordDrafts().load(meta.id)).draft?.entries ?? []).toHaveLength(0);
     await wordDrafts().undo(meta.id);
@@ -195,6 +194,6 @@ describe("agent edits apply directly; 放弃 is undoable", () => {
     const other = await importSales("other.xlsx");
     const input = (docId: string) => excelEdit.inputSchema.parse({ docId, sheet: "销售", actions: [{ type: "set", range: "B3", values: "西北" }] });
     const elsewhere = await excelEdit.execute(input(other.id), ctxFor({ activeDoc: { docId: active.id }, docs: [] }));
-    expect(elsewhere.status).toBe("applied");
+    expect(elsewhere.name).toBe("other.xlsx");
   });
 });

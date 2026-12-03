@@ -156,8 +156,6 @@ export type DraftEntry<Op = DraftOp> = {
   /** Short human label, e.g. "编辑 B5" or "去重、去空格". */
   label: string;
   ops: Op[];
-  /** pending = proposed by the agent, waiting for the user to accept or reject. */
-  status: "applied" | "pending";
   at: string;
 };
 

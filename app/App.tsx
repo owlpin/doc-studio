@@ -3,7 +3,7 @@ import { FileUp } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ChatPanel, type ChatPanelHandle } from "@/components/chat/ChatPanel";
 import { DocumentPanel, type RowActions } from "@/components/docs/DocumentPanel";
-import { type CompareRequest, PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
+import { PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import {
   ResizableHandle,
@@ -21,7 +21,7 @@ import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/
 import { markOnboardingDone, shouldShowOnboarding } from "@/lib/onboarding";
 import { Tour } from "@/components/onboarding/Tour";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
-import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
+import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
 
 const LAST_DOC_KEY = "doc-studio.lastDoc";
 function readLastDoc(): string | null {
@@ -74,7 +74,6 @@ export function App() {
     if (!settingsOpen) refreshModelState();
   }, [settingsOpen, refreshModelState]);
   const activeDoc = docs.find((d) => d.id === activeId);
-  const [compareRequest, setCompareRequest] = useState<CompareRequest | null>(null);
   const [selection, setSelection] = useState<PreviewSelection | null>(null);
   const current = selection && selection.docId === activeId ? selection : null;
   /** What the agent gets as `selection`, and the chip shown above the input. */
@@ -189,7 +188,6 @@ export function App() {
   // Conversations belong to document groups (an original and its derived versions share a rootId);
   // the chat panel is remounted per group. While the active document is still loading, the previous
   // group stays.
-  useState(() => migrateLegacySession());
   const [groupKey, setGroupKey] = useState<string | null>(() => (activeId ? null : GENERAL_GROUP));
   /** A document the agent opened from a conversation: its group continues that conversation if it has none. */
   const carryRef = useRef<{ docId: string; sessionId: string } | null>(null);
@@ -390,10 +388,6 @@ export function App() {
     setSettingsTab("model");
     setSettingsOpen(true);
   }, []);
-  const onCompare = useCallback((doc: DocMeta, parentId: string) => {
-    setActiveId(doc.id);
-    setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
-  }, []);
 
   async function onDrop(e: DragEvent) {
     e.preventDefault();
@@ -541,7 +535,6 @@ export function App() {
                 drafts={drafts}
                 activeId={activeId}
                 onSelect={setActiveId}
-                onCompare={onCompare}
                 onImport={onImport}
                 onNew={startNewFile}
                 onRemove={onRemove}
@@ -607,7 +600,6 @@ export function App() {
                   onSelectionChange={setSelection}
                   flash={flash}
                   docs={allDocs}
-                  compareRequest={compareRequest}
                   aiBusy={aiBusy}
                   hasSelection={current !== null}
                   onPinSelection={pinCurrent}

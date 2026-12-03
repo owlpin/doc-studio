@@ -29,7 +29,7 @@ export function undoDraft<Op>(d: DraftFile<Op>): void {
 
 export function redoDraft<Op>(d: DraftFile<Op>): void {
   const next = d.redo.pop();
-  if (next) d.entries.push({ ...next, status: "applied" });
+  if (next) d.entries.push(next);
   else if (d.redoDiscard) discardDraft(d);
 }
 

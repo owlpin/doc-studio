@@ -74,7 +74,6 @@ describe("tools", () => {
     const { out, model } = await run(transform, { docId, ops });
     expect(out.rowsBefore).toBe(5);
     expect(out.rowsAfter).toBe(4);
-    expect(out.status).toBe("applied"); // agent edits apply directly (undo / 放弃 bring things back)
     expect(out.changes.removedRows).toBe(1);
     expect(model.value).toMatch(/已修改/);
     const after = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));

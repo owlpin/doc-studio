@@ -124,7 +124,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
               <AlertTriangle className="mt-0.5 size-3 shrink-0" /> {w}
             </p>
           ))}
-          <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
+          <DraftResult docId={out.docId} name={out.name} changes={out.changes} />
         </div>
       );
     case "word_edit":
@@ -137,7 +137,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
             ))}
             {(out.log as string[]).length > 12 && <li className="text-muted-foreground">等 {(out.log as string[]).length} 项</li>}
           </ul>
-          <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
+          <DraftResult docId={out.docId} name={out.name} changes={out.changes} />
         </div>
       );
     case "excel_edit":
@@ -148,20 +148,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
       return (
         <div className="space-y-2">
           <p>{out.label}</p>
-          <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
-        </div>
-      );
-    // Tools no longer offered (存为版本), still shown in older conversations.
-    case "excel_save_version":
-    case "word_save_version":
-      return (
-        <div className="space-y-2">
-          {(out.warnings as string[]).map((w, i) => (
-            <p key={i} className="flex items-start gap-1 text-amber-600 dark:text-amber-400">
-              <AlertTriangle className="mt-0.5 size-3 shrink-0" /> {w}
-            </p>
-          ))}
-          <DocResult docId={out.newDocId} name={out.name} extra="已存为版本" />
+          <DraftResult docId={out.docId} name={out.name} changes={out.changes} />
         </div>
       );
     case "excel_write":
@@ -256,20 +243,13 @@ function changeParts(c: Changes): string[] {
   return parts.filter((x): x is string => Boolean(x));
 }
 
-/** Where an agent edit went: the document's draft, waiting for review or already applied. */
-function DraftResult({ docId, name, status, changes }: { docId: string; name: string; status: "pending" | "applied"; changes: Changes }) {
+/** Which document an agent edit changed, and how much. */
+function DraftResult({ docId, name, changes }: { docId: string; name: string; changes: Changes }) {
   const { openDoc } = useDocActions();
   const parts = changeParts(changes);
   return (
     <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1.5">
-      <span
-        className={cn(
-          "shrink-0 rounded px-1.5 py-0.5 text-[11px]",
-          status === "pending" ? "bg-amber-500/15 text-amber-700 dark:text-amber-400" : "bg-sky-500/15 text-sky-700 dark:text-sky-300",
-        )}
-      >
-        {status === "pending" ? "待确认" : "已修改"}
-      </span>
+      <span className="shrink-0 rounded bg-sky-500/15 px-1.5 py-0.5 text-[11px] text-sky-700 dark:text-sky-300">已修改</span>
       <span className="truncate font-medium">{name}</span>
       {parts.length > 0 && <span className="shrink-0 text-muted-foreground">{parts.join("，")}</span>}
       <Button variant="ghost" size="xs" className="ml-auto" onClick={() => openDoc(docId)}>

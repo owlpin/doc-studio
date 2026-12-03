@@ -25,16 +25,12 @@ export type Materialized = {
   draft: DraftFile | null;
   /** The saved document as parsed. */
   initial: DraftState;
-  /** Saved document + accepted/manual changes (origins index into `initial`). */
-  applied: DraftState;
-  /** `applied` with fresh origins: what pending changes are diffed against. */
-  reviewBase: DraftState;
-  /** What the agent and the preview see: applied + pending (origins index into `reviewBase`). */
+  /** Saved document + the draft's changes (origins index into `initial`): what the agent and the preview see. */
   current: DraftState;
-  pending: DraftEntry[];
 };
 
-export type DraftMode = "clean" | "draft" | "review";
+/** "draft": changes not yet written to the file (autosave is writing them). */
+export type DraftMode = "clean" | "draft";
 
 export type EntryResult = {
   entry: DraftEntry;
@@ -77,15 +73,13 @@ function touchedRows(ops: DraftOp[]): number[] | null {
 }
 
 /**
- * Drafts: every document has at most one working copy. Manual edits and agent changes append
- * entries and apply directly (undo, or 放弃 then undo, brings things back). Saving writes a new version.
+ * Drafts: every document has at most one working copy. Changes append entries and apply directly;
+ * with autosave each one is written to the file right away (undo walks the document's history).
  */
 export class DraftService {
   readonly drafts: DraftStore;
   private cache = new Map<string, { base: WorkbookGrid; version: number; value: Materialized }>();
   private checkpoints = new Map<string, { base: WorkbookGrid; list: Checkpoint[] }>();
-  /** The result of the latest pending agent change, so reading it back doesn't recompute it. */
-  private proposals = new Map<string, { base: WorkbookGrid; key: string; current: DraftState }>();
 
   constructor(
     readonly docs: DocumentStore,
@@ -108,24 +102,8 @@ export class DraftService {
     }
 
     const initial = hit && hit.base === base ? hit.value.initial : initialState(base);
-    const entries = d?.entries ?? [];
-    const appliedEntries = entries.filter((e) => e.status === "applied");
-    const applied = this.replay(docId, base, initial, appliedEntries);
-    const pending = entries.filter((e) => e.status === "pending");
-    const reviewBase = reorigin(applied);
-    let current = applied;
-    if (pending.length) {
-      const key = entries.map((e) => e.id).join(",");
-      const proposal = this.proposals.get(docId);
-      if (proposal && proposal.base === base && proposal.key === key) current = proposal.current;
-      else {
-        current = cloneState(reviewBase);
-        for (const e of pending) applyOps(current, e.ops);
-      }
-      // Accepting turns these into applied entries: remember the result so that's instant.
-      this.remember(docId, base, [...appliedEntries, ...pending].map((e) => e.id), composeOrigins(current, applied), true);
-    }
-    const value: Materialized = { meta, path, draft: d, initial, applied, reviewBase, current, pending };
+    const current = this.replay(docId, base, initial, d?.entries ?? []);
+    const value: Materialized = { meta, path, draft: d, initial, current };
     this.cache.delete(docId);
     this.cache.set(docId, { base, version, value });
     // A big sheet's states hold ~150 MB; reloading an evicted one is cheap (parsed-grid cache).
@@ -212,7 +190,6 @@ export class DraftService {
     const result = await this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       if (m.meta.external) throw new Error(`「${m.meta.name}」是从电脑临时引用的文件，只能读取，不能修改。需要修改时请让用户先把它导入工作区。`);
-      if (input.author === "user" && m.pending.length) throw new Error("请先接受或拒绝 AI 提议的修改");
       const before = reorigin(m.current);
       const after = cloneState(before);
       const logs = applyOps(after, input.ops);
@@ -228,105 +205,33 @@ export class DraftService {
             return { sheet: s.name, ...diffSheet(b, s, undefined, inPlace ? rows : undefined) };
           });
       }
-      // Edits apply directly (undo takes one back; 放弃 sets them all aside, undoably). They only queue as
-      // pending behind changes still awaiting review in drafts made before that: applied entries replay first.
-      const status = m.pending.length && input.author !== "user" ? "pending" : "applied";
       const entry: DraftEntry = {
         id: `e_${Date.now().toString(36)}${randomBytes(3).toString("hex")}`,
         author: input.author,
         label: input.label,
         ops: input.ops,
-        status,
         at: new Date().toISOString(),
       };
       draft.entries.push(entry);
       startOver(draft);
-      if (status === "pending" && !m.pending.length) {
-        // `after` is diffed against reorigin(applied): exactly the shape load() builds for review.
-        const base = this.cache.get(docId)?.base;
-        if (base) this.proposals.set(docId, { base, key: draft.entries.map((e) => e.id).join(","), current: after });
-        while (this.proposals.size > KEEP_DOCS) this.proposals.delete(this.proposals.keys().next().value!);
-      }
-      if (status === "applied" && !m.pending.length) {
-        // The next load (after this write) resumes from here instead of replaying.
-        const base = this.cache.get(docId)?.base;
-        const ids = draft.entries.filter((e) => e.status === "applied").map((e) => e.id);
-        if (base) this.remember(docId, base, ids, composeOrigins(after, m.applied), isHeavy(input.ops));
-      }
+      // The next load (after this write) resumes from here instead of replaying.
+      const base = this.cache.get(docId)?.base;
+      if (base) this.remember(docId, base, draft.entries.map((e) => e.id), composeOrigins(after, m.current), isHeavy(input.ops));
       return { entry, logs, diffs, after, warnings: [] as string[] };
     });
-    if (this.opts.autosave && result.entry.status === "applied") {
+    if (this.opts.autosave) {
       result.warnings = await this.persist(docId);
       result.logs.push(...result.warnings.map((w) => `注意：${w}`));
     }
     return result;
   }
 
-  /**
-   * Accept every pending change. With `expected` (the pending entry ids the user was shown), refuse
-   * and change nothing if the pending set differs: the agent proposed something not yet seen.
-   */
-  async accept(docId: string, expected?: string[]): Promise<void> {
-    await this.drafts.update(docId, (d) => {
-      if (expected) {
-        const pending = new Set(d.entries.filter((e) => e.status === "pending").map((e) => e.id));
-        const want = new Set(expected);
-        if (pending.size !== want.size || [...want].some((id) => !pending.has(id))) throw new Error("AI 又提出了新的修改，请先查看后再接受");
-      }
-      for (const e of d.entries) e.status = "applied";
-    });
-    if (this.opts.autosave) await this.persist(docId);
-  }
-
-  /** Reject one pending entry (or all). Later pending entries that no longer apply are dropped too. */
-  async reject(docId: string, entryId?: string): Promise<{ dropped: string[] }> {
-    return this.drafts.update(docId, async (d) => {
-      const dropped: string[] = [];
-      const idx = entryId ? d.entries.findIndex((e) => e.id === entryId && e.status === "pending") : -1;
-      if (entryId && idx < 0) throw new Error("找不到这条待确认的修改");
-      const kept = d.entries.filter((e, i) => (entryId ? i !== idx : e.status !== "pending"));
-      // Re-validate the remaining pending entries in order.
-      const m = await this.load(docId, { ...d, version: -2, entries: kept.filter((e) => e.status === "applied") });
-      const state = cloneState(m.applied);
-      // Sheets whose rows/columns a rejected (or dropped) entry moved: later changes there were
-      // made at positions that no longer hold the same content, so they go too.
-      const moved = new Set<string>();
-      d.entries = d.entries.filter((e, i) => {
-        if (i === idx) {
-          for (const s of structuralSheets(e.ops)) moved.add(s);
-          return false;
-        }
-        if (!kept.includes(e)) return false;
-        if (e.status === "applied") return true;
-        const drop = () => {
-          dropped.push(e.label);
-          for (const s of structuralSheets(e.ops)) moved.add(s);
-          return false;
-        };
-        if (e.ops.some((o) => moved.has(o.sheet.toLowerCase()))) return drop();
-        try {
-          applyOps(state, e.ops);
-          return true;
-        } catch {
-          return drop();
-        }
-      });
-      return { dropped };
-    });
-  }
-
   async undo(docId: string): Promise<void> {
-    await this.drafts.update(docId, (d) => {
-      if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
-      undoDraft(d);
-    });
+    await this.drafts.update(docId, (d) => undoDraft(d));
   }
 
   async redo(docId: string): Promise<void> {
-    await this.drafts.update(docId, (d) => {
-      if (d.entries.some((e) => e.status === "pending")) throw new Error("请先接受或拒绝 AI 提议的修改");
-      redoDraft(d);
-    });
+    await this.drafts.update(docId, (d) => redoDraft(d));
   }
 
   /** 放弃: set every unsaved change aside; undo brings them back. */
@@ -339,29 +244,25 @@ export class DraftService {
     return this.drafts.remove(docId);
   }
 
-  /** Save accepted changes as a new version; the draft is cleared. */
   /**
-   * Write the document as the preview shows it (applied and pending changes) to `outPath`,
+   * Write the document as the preview shows it (with the draft's changes) to `outPath`,
    * without saving a version or touching the draft. Returns the extension the content needs.
    */
   async render(docId: string, outPath: (ext: string) => string): Promise<{ path: string; ext: string; warnings: string[] }> {
     const m = await this.load(docId);
     const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
     const out = outPath(ext);
-    // With pending changes, `current`'s origins index into `reviewBase`, not `initial`: map them back
-    // so the writer keeps the saved file's formatting, merges and charts (as commit() does).
-    const final = m.pending.length ? composeOrigins(m.current, m.applied) : m.current;
-    const warnings = await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final, outPath: out, outExt: ext });
+    const warnings = await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath: out, outExt: ext });
     return { path: out, ext, warnings };
   }
 
+  /** Save the draft's changes as a new document; the draft is cleared. */
   async commit(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
     const m = await this.load(docId);
-    if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
     const entries = m.draft?.entries ?? [];
     if (!entries.length) throw new Error("没有需要保存的修改");
     // A CSV holds one sheet: once sheets were added, save a workbook instead.
-    const ext = m.meta.ext === "csv" && m.applied.sheets.length === 1 ? "csv" : "xlsx";
+    const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
     const warnings: string[] = [];
     if (m.meta.ext === "xlsm") warnings.push("宏（VBA）不会保留，保存为 .xlsx");
     if (m.meta.ext === "xls") warnings.push(".xls 另存为 .xlsx，原有格式不会保留");
@@ -374,7 +275,7 @@ export class DraftService {
       summary: entries.map((e) => e.label).join("；").slice(0, 300),
       write: async (outPath) => {
         warnings.push(
-          ...(await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.applied, outPath, outExt: ext })),
+          ...(await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath, outExt: ext })),
         );
       },
     });
@@ -385,17 +286,15 @@ export class DraftService {
   }
 
   /**
-   * Write the draft's accepted changes over the document itself (the old file is kept as a backup:
+   * Write the draft's changes over the document itself (the old file is kept as a backup:
    * one history entry) and clear the draft. A file that can't keep its type (.xls, .xlsm, a CSV that
-   * now has several sheets) becomes an .xlsx. Throws when there is nothing to save or changes await
-   * review; resolves to null when the draft changed during the write (nothing saved).
+   * now has several sheets) becomes an .xlsx. Throws when there is nothing to save; resolves to null when the draft changed during the write (nothing saved).
    */
   async save(docId: string): Promise<{ meta: DocMeta; warnings: string[] } | null> {
     const m = await this.load(docId);
-    if (m.pending.length) throw new Error("还有待确认的 AI 修改，请先接受或拒绝后再保存");
     const entries = m.draft?.entries ?? [];
     if (!entries.length) throw new Error("没有需要保存的修改");
-    const ext = m.meta.ext === "csv" && m.applied.sheets.length === 1 ? "csv" : "xlsx";
+    const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
     const warnings: string[] = [];
     if (ext !== m.meta.ext) {
       if (m.meta.ext === "xlsm") warnings.push("宏（VBA）不会保留，已转为 .xlsx");
@@ -408,7 +307,7 @@ export class DraftService {
       this.docs,
       this.drafts,
       m,
-      (outPath) => writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.applied, outPath, outExt: ext }),
+      (outPath) => writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath, outExt: ext }),
       { kind: "edit", summary: entries.map((e) => e.label).join("；").slice(0, 300), author: last.author },
       ext,
     );
@@ -419,7 +318,7 @@ export class DraftService {
   async persist(docId: string): Promise<string[]> {
     for (let attempt = 0; attempt < 5; attempt++) {
       const m = await this.load(docId);
-      if (!m.draft?.entries.length || m.pending.length) return [];
+      if (!m.draft?.entries.length) return [];
       const out = await this.save(docId);
       if (out) return [...out.warnings, ...(await outsideChangeNote(this.docs, docId))];
     }
@@ -438,12 +337,7 @@ export class DraftService {
     opts: { ext?: string; what: string },
   ): Promise<DocMeta> {
     const m = await this.load(docId);
-    if (m.draft?.entries.length)
-      throw new Error(
-        m.pending.length
-          ? `「${m.meta.name}」有待用户确认的修改，请先让用户在预览中接受或拒绝，再${opts.what}。`
-          : `「${m.meta.name}」有未保存的修改，请稍后再${opts.what}。`,
-      );
+    if (m.draft?.entries.length) throw new Error(`「${m.meta.name}」有未保存的修改，请稍后再${opts.what}。`);
     const out = await saveInPlace(this.docs, this.drafts, m, async (p) => (await write(p), []), change, opts.ext ?? m.meta.ext);
     if (!out) throw new Error(`「${m.meta.name}」刚有新的修改，请稍后再${opts.what}。`);
     return out.meta;
@@ -496,12 +390,10 @@ export class DraftService {
   /** Everything the preview needs for one sheet (rows: only the first window). */
   async preview(docId: string, sheet?: string) {
     const m = await this.load(docId);
-    const mode: DraftMode = m.pending.length ? "review" : m.draft?.entries.length ? "draft" : "clean";
+    const mode: DraftMode = m.draft?.entries.length ? "draft" : "clean";
     const state = m.current;
     const s = this.pickSheet(state, sheet);
-    const before = mode === "review" ? m.reviewBase : m.initial;
-    const diff = mode === "clean" ? null : diffSheet(originSheet(before, s), s);
-    if (diff && mode === "draft") diff.removedRows = []; // ghosts only while reviewing
+    const diff = mode === "clean" ? null : diffSheet(originSheet(m.initial, s), s);
     const { rows, formulas, styles } = this.slice(s, 0, PREVIEW_WINDOW);
     const entries = m.draft?.entries ?? [];
     const history = this.opts.autosave ? await this.docs.history(docId) : null;
@@ -520,21 +412,13 @@ export class DraftService {
       diff,
       draft: {
         mode,
-        entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author, status: e.status })),
+        entries: entries.map((e) => ({ id: e.id, label: e.label, author: e.author })),
         // With autosave, undo and redo walk the document's history instead of the draft.
-        canUndo: mode !== "review" && (history ? history.undo.length > 0 : canUndo(m.draft)),
-        canRedo: mode !== "review" && (history ? history.redo.length > 0 : canRedo(m.draft)),
+        canUndo: history ? history.undo.length > 0 : canUndo(m.draft),
+        canRedo: history ? history.redo.length > 0 : canRedo(m.draft),
       },
     };
   }
-}
-
-/** Ops that move rows or columns around (positions after them mean something else). */
-const STRUCTURAL = new Set<DraftOp["kind"]>(["insertRows", "deleteRows", "insertCols", "deleteCols", "sortRows", "transform"]);
-
-/** Lower-cased names of the sheets whose rows/columns these ops insert, delete or reorder. */
-function structuralSheets(ops: DraftOp[]): string[] {
-  return ops.filter((o) => STRUCTURAL.has(o.kind)).map((o) => o.sheet.toLowerCase());
 }
 
 function withExt(name: string, ext: string) {

@@ -130,8 +130,7 @@ export function readSubscriptions(file = subscriptionsFile()): SubscriptionsFile
 }
 
 /**
- * A usable Owlpin record; anything else in the file (hand-edited, or an older version's payload JWT sign-in)
- * is ignored, so those users simply sign in again.
+ * A usable Owlpin record; anything else in the file (hand-edited) is ignored, so the user signs in again.
  */
 function isOwlpinAuth(v: unknown): v is OwlpinAuth {
   const o = v as Partial<OwlpinAuth> | undefined;

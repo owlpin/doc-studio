@@ -11,9 +11,7 @@ describe("pickDmg", () => {
     expect(pickDmg(perChip, "x64")?.url).toBe("Doc Studio-0.2.0-mac-x64.dmg");
   });
 
-  it("falls back to a universal dmg, then the first file", () => {
-    const universal = [f("Doc Studio-0.1.1-universal-mac.zip"), f("Doc Studio-0.1.1-universal.dmg")];
-    expect(pickDmg(universal, "x64")?.url).toBe("Doc Studio-0.1.1-universal.dmg");
+  it("falls back to the first file", () => {
     expect(pickDmg([f("a.zip")], "arm64")?.url).toBe("a.zip");
     expect(pickDmg([], "arm64")).toBeUndefined();
   });

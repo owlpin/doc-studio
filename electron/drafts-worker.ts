@@ -60,15 +60,6 @@ const api = {
     const s = await serviceFor(docId);
     return s === word ? redoHistory(store, word.drafts, docId) : redoHistory(store, drafts.drafts, docId);
   },
-  accept: async (docId: string, expected?: string[]) => {
-    const s = await serviceFor(docId);
-    // Refused when the pending changes differ from `expected` (what the user was shown).
-    return s === word ? word.accept(docId, expected) : drafts.accept(docId, expected);
-  },
-  reject: async (docId: string, entryId?: string, blockId?: string) => {
-    const s = await serviceFor(docId);
-    return s === word ? word.reject(docId, entryId, blockId) : drafts.reject(docId, entryId);
-  },
   /** Delete the draft with its history (the document is being removed). */
   drop: async (docId: string) => (await serviceFor(docId)).drop(docId),
   restoreBackup: async (docId: string, backupId: string) => {

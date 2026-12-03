@@ -334,9 +334,7 @@ function applyOp(state: WordState, op: WordOp): string {
     }
     case "insert": {
       const at = anchorIndex(state, op, "插入");
-      // Blocks rejected one by one in review are skipped (their ids stay as generated).
-      const skip = new Set(op.skip ?? []);
-      const blocks = markdownToBlocks(op.markdown, op.prefix).filter((b) => !skip.has(Number(b.id.slice(op.prefix.length))));
+      const blocks = markdownToBlocks(op.markdown, op.prefix);
       if (!blocks.length) throw new Error("没有要插入的内容。");
       state.splice(at, 0, ...blocks);
       matchNeighbors(state, at, blocks.length);
@@ -573,25 +571,6 @@ function extendMerges(rows: TableRow[], at: number, count: number) {
       rows[at + count] = { ...b, cells: b.cells.map((x, j): TableCell => (j === bi ? { ...x, vMerge: "restart" } : x)) };
     }
   });
-}
-
-/**
- * Blocks whose order relative to the blocks a move op moves changes when it applies to `state`:
- * the moved blocks and the ones they jump over (either may be what the diff reports as moved).
- */
-export function moveAffected(state: WordState, op: Extract<WordOp, { kind: "move" }>): Set<string> {
-  const trial = [...state];
-  applyOp(trial, op);
-  const before = new Map(state.map((b, i) => [b.id, i]));
-  const after = new Map(trial.map((b, i) => [b.id, i]));
-  const out = new Set(op.ids);
-  for (const b of state) {
-    if (out.has(b.id)) continue;
-    const x0 = before.get(b.id)!;
-    const x1 = after.get(b.id)!;
-    if (op.ids.some((m) => x0 < before.get(m)! !== x1 < after.get(m)!)) out.add(b.id);
-  }
-  return out;
 }
 
 function describeMarks(m: Marks): string {

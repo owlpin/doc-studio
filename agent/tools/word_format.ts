@@ -12,7 +12,7 @@ const roleSchema = z.enum(["p", "title", "h1", "h2", "h3", "h4", "h5", "h6", "qu
 export default defineTool({
   label: { start: () => "设置文档格式" },
   description:
-    "设置 Word 文档的格式，写入草稿：paragraph 设置段落样式（正文 p / 标题 title / 标题1-6 h1-h6 / 引用 quote）、列表（bullet/number/none）和级别、对齐；" +
+    "设置 Word 文档的格式，直接修改并记入变更记录：paragraph 设置段落样式（正文 p / 标题 title / 标题1-6 h1-h6 / 引用 quote）、列表（bullet/number/none）和级别、对齐；" +
     "marks 设置文字格式（加粗、斜体、下划线、删除线、颜色、突出显示、字号、字体），可用 find 只作用于段内匹配的文字。" +
     "目标用 ids 指定块（表格块=所有单元格），或用 role 批量选中某种样式的全部段落（如把所有 h2 改为 h3、统一正文字体）。只改格式不改文字。",
   inputSchema: z.object({
@@ -51,7 +51,7 @@ export default defineTool({
     if (!ops.length) throw new Error("没有指定要设置的格式（paragraph 或 marks）。");
     const { entry, logs, diff } = await wordDrafts().addEntry(docId, { author: "agent", label: formatLabel(ops), ops });
     const changes = summarizeWordDiff(diff);
-    return { docId, name: meta.name, entryId: entry.id, status: entry.status, label: entry.label, log: logs, changes, summary: describeWordChanges(changes, logs) };
+    return { docId, name: meta.name, entryId: entry.id, label: entry.label, log: logs, changes, summary: describeWordChanges(changes, logs) };
   },
   toModelOutput(out) {
     return { type: "text", value: [wordOutcome(out), ...out.log.map((l) => `- ${l}`)].join("\n") };

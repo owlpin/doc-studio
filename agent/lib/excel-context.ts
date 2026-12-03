@@ -28,10 +28,7 @@ export type LoadedSheet = {
   view: TableView;
 };
 
-/**
- * A spreadsheet as the agent sees it: the saved file plus its draft (accepted and pending
- * changes), so a tool call right after an edit reads the edited values.
- */
+/** A spreadsheet as the agent sees it: the saved file plus its draft, so a tool call right after an edit reads the edited values. */
 export async function loadExcelDoc(docId: string): Promise<{ meta: DocMeta; path: string; wb: WorkbookGrid; draft: Materialized }> {
   const m = await drafts().load(docId);
   return { meta: m.meta, path: m.path, wb: m.current, draft: m };

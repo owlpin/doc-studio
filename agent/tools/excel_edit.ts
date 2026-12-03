@@ -157,7 +157,7 @@ function labelFor(actions: Action[]): string {
 export default defineTool({
   label: { start: ({ actions }) => `编辑单元格（${actions.length} 项）` },
   description:
-    "按单元格位置编辑表格，结果写入草稿（原文件不变），用户在预览中看到高亮并确认。适合：改具体单元格的值、写入或填充公式、清空区域、" +
+    "按单元格位置编辑表格，直接修改并记入变更记录（用户可对比、撤销）。适合：改具体单元格的值、写入或填充公式、清空区域、" +
     "插入/删除行列、按某列排序。格式用 excel_format，工作表增删改名用 excel_sheets。按列批量清洗（去重、去空白、替换等）用 excel_transform。actions 按顺序执行，后面的行号/列号基于前面执行后的表格。" +
     "插入删除行列时，公式中的引用会像 Excel 一样自动调整。",
   inputSchema: z.object({
@@ -175,7 +175,6 @@ export default defineTool({
       name: meta.name,
       sheet: grid.name,
       entryId: entry.id,
-      status: entry.status,
       label: entry.label,
       log: logs,
       changes: summarizeDiffs(diffs),

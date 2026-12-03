@@ -5,7 +5,6 @@ import {
   GENERAL_GROUP,
   listGroupSessions,
   loadGroupSession,
-  migrateLegacySession,
   removeGroupSession,
   saveGroupSession,
   selectGroupSession,
@@ -87,19 +86,8 @@ describe("per-group sessions", () => {
     expect(loadGroupSession("d_a", s)).toBeUndefined();
   });
 
-  it("moves the single session of earlier versions into the general group, once", () => {
-    const s = memoryStorage({ "doc-studio.session": JSON.stringify({ sessionId: "old", streamIndex: 9, inbox: "i0" }) });
-    migrateLegacySession(s);
-    expect(s.getItem("doc-studio.session")).toBeNull();
-    expect(loadGroupSession(GENERAL_GROUP, s)).toEqual({ sessionId: "old", streamIndex: 0, inbox: "i0" });
-    migrateLegacySession(s);
-    expect(loadGroupSession(GENERAL_GROUP, s)?.sessionId).toBe("old");
-  });
-
-  it("drops an unreadable legacy session and survives a corrupt store", () => {
-    const s = memoryStorage({ "doc-studio.session": "{", "doc-studio.sessions.v2": "[1]" });
-    migrateLegacySession(s);
-    expect(s.getItem("doc-studio.session")).toBeNull();
+  it("survives a corrupt store", () => {
+    const s = memoryStorage({ "doc-studio.sessions.v2": "[1]" });
     expect(loadGroupSession(GENERAL_GROUP, s)).toBeUndefined();
     saveGroupSession("d_a", { sessionId: "s1", streamIndex: 1 }, s);
     expect(loadGroupSession("d_a", s)?.sessionId).toBe("s1");

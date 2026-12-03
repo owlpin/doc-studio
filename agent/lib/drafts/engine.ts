@@ -904,8 +904,7 @@ export type SheetDiff = {
   changedCount: number;
   addedRows: number[];
   addedCols: number[];
-  /** Deleted rows to show as ghosts: insert before display row `at` (capped). */
-  removedRows: { at: number; cells: Cell[] }[];
+  /** Rows of `before` (not blank) that are gone. */
   removedRowCount: number;
   removedColCount: number;
 };
@@ -914,7 +913,7 @@ export type SheetDiff = {
 export function diffSheet(
   before: SheetState | undefined,
   after: SheetState,
-  caps = { changed: 50_000, removed: 2_000 },
+  caps = { changed: 50_000 },
   /** Only compare these rows: valid when the change kept every row and column in place. */
   onlyRows?: Iterable<number>,
 ): SheetDiff {
@@ -923,7 +922,6 @@ export function diffSheet(
     changedCount: 0,
     addedRows: [],
     addedCols: [],
-    removedRows: [],
     removedRowCount: 0,
     removedColCount: 0,
   };
@@ -981,28 +979,9 @@ export function diffSheet(
     }
   });
 
-  // Ghost rows go where they would have been among the surviving rows (by original position).
-  const keptOrigins = after.rowOrigin.filter((o): o is number => o !== null).sort((a, b) => a - b);
-  const displayIndexForOrigin = new Map<number, number>();
-  after.rowOrigin.forEach((o, r) => o !== null && displayIndexForOrigin.set(o, r));
   for (let k = 0; k < before.rows.length; k++) {
-    if (usedRows[k]) continue;
-    const row = before.rows[k]!;
-    // Deleted blank rows aren't worth showing or counting.
-    if (!row.some((v) => v !== null && v !== "")) continue;
-    diff.removedRowCount++;
-    if (diff.removedRows.length >= caps.removed) continue;
-    // first kept origin greater than k -> show the ghost just before that row
-    let lo = 0;
-    let hi = keptOrigins.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (keptOrigins[mid]! < k) lo = mid + 1;
-      else hi = mid;
-    }
-    const next = keptOrigins[lo];
-    const at = next === undefined ? after.rows.length : displayIndexForOrigin.get(next)!;
-    diff.removedRows.push({ at, cells: row });
+    // Deleted blank rows aren't worth counting.
+    if (!usedRows[k] && before.rows[k]!.some((v) => v !== null && v !== "")) diff.removedRowCount++;
   }
   return diff;
 }

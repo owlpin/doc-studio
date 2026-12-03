@@ -2,7 +2,6 @@ import type { DocMeta } from "../agent/lib/document-store";
 import type { SheetDiff } from "../agent/lib/drafts/engine";
 import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../agent/lib/drafts/ops";
 import type { Cell } from "../agent/lib/formats/excel/read";
-import type { WordDiff } from "../agent/lib/drafts/word-engine";
 import type { ExternalImport } from "./external-edit";
 import type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetWindow, WordCompare } from "../agent/lib/compare/service";
 import type { SheetAlign } from "../agent/lib/compare/sheet-align";
@@ -12,12 +11,12 @@ import type { Block as WordBlock } from "../agent/lib/formats/word/model";
 export type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetAlign, SheetWindow, WordCompare, WordRow };
 export type DocCompare = WordCompare | ExcelCompare;
 
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, SheetDiff, WordBlock, WordDiff, ExternalImport };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, SheetDiff, WordBlock, ExternalImport };
 
 export type DraftInfo = {
-  /** clean = no draft; draft = unsaved changes; review = agent changes waiting for accept/reject. */
-  mode: "clean" | "draft" | "review";
-  entries: { id: string; label: string; author: "user" | "agent"; status: "applied" | "pending" }[];
+  /** clean = no draft; draft = changes not yet written to the file. */
+  mode: "clean" | "draft";
+  entries: { id: string; label: string; author: "user" | "agent" }[];
   canUndo: boolean;
   canRedo: boolean;
 };
@@ -45,7 +44,7 @@ export type DocPreview =
       formulas: [number, number, string][];
       /** [row, col, formatting override] for the rows included. */
       styles: [number, number, CellStyle][];
-      /** Highlights: vs the saved file (draft) or vs before the pending changes (review). */
+      /** Highlights vs the saved file while changes are being written (draft). */
       diff: SheetDiff | null;
       draft: DraftInfo;
     }
@@ -56,8 +55,6 @@ export type DocPreview =
       blocks: WordBlock[];
       /** Image zip path -> data URL. */
       images: Record<string, string>;
-      /** Highlights: vs the saved file (draft) or vs before the pending changes (review). */
-      diff: WordDiff | null;
       draft: DraftInfo;
     }
   | { kind: "report"; docId: string; markdown: string };
@@ -233,13 +230,9 @@ export type DocStudioBridge = {
     undo(docId: string): Promise<DocMeta>;
     /** Take back the last undo. */
     redo(docId: string): Promise<DocMeta>;
-    /** `expected`: ids of the pending changes the user was shown; refused if the AI added others meanwhile. */
-    accept(docId: string, expected?: string[]): Promise<void>;
-    /** Reject a pending entry (or all); for Word, `blockId` rejects only the changes to that block. */
-    reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }>;
     /** Put a history entry's content back as the document's content (a new history entry itself). */
     restoreBackup(docId: string, backupId: string): Promise<DocMeta>;
-    summary(): Promise<Record<string, { changes: number; pending: number }>>;
+    summary(): Promise<Record<string, { changes: number }>>;
     onChanged(cb: (docId: string) => void): () => void;
   };
   /** Edit menu undo/redo (the renderer decides between text undo and draft undo). */

@@ -52,7 +52,7 @@ const WORD_QUICK_ACTIONS = [
   { label: "续写", prompt: "在选中内容之后续写一段，保持风格一致" },
 ];
 
-/** Tools whose output `docId` is a document the agent just edited (opened so the user sees the review). */
+/** Tools whose output `docId` is a document the agent just edited (opened so the user sees the result). */
 const EDITING_TOOLS = new Set([
   "report_generate",
   "excel_transform",
@@ -512,7 +512,7 @@ export function ChatPanel({
         seenCalls.current.add(p.callId);
         if (history) continue;
         const out = p.output as Record<string, unknown> | undefined;
-        // New documents, and documents whose draft the agent just edited (so the user sees the review).
+        // New documents, and documents the agent just edited (so the user sees the result).
         // excel_chart edits the workbook only when it put the chart in it.
         const edited = EDITING_TOOLS.has(p.name) || (p.name === "excel_chart" && Boolean(out?.chartSheet));
         const produced = (out?.newDocId ?? (edited ? out?.docId : undefined)) as string | undefined;
@@ -638,8 +638,6 @@ export function ChatPanel({
       return cancelTurn();
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-      // ⌘↩ in an empty box accepts the AI's proposed changes (handled by the preview panel).
-      if ((event.metaKey || event.ctrlKey) && !input.trim()) return;
       event.preventDefault();
       submit();
     }

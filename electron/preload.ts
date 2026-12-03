@@ -42,8 +42,6 @@ const bridge: DocStudioBridge = {
   drafts: {
     undo: (docId) => ipcRenderer.invoke("drafts:undo", docId),
     redo: (docId) => ipcRenderer.invoke("drafts:redo", docId),
-    accept: (docId, expected) => ipcRenderer.invoke("drafts:accept", docId, expected),
-    reject: (docId, entryId, blockId) => ipcRenderer.invoke("drafts:reject", docId, entryId, blockId),
     restoreBackup: (docId, backupId) => ipcRenderer.invoke("drafts:restoreBackup", docId, backupId),
     summary: () => ipcRenderer.invoke("drafts:summary"),
     onChanged: (cb) => {

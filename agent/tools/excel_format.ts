@@ -41,7 +41,7 @@ const MAX_CELLS = 2_000_000;
 export default defineTool({
   label: { start: ({ actions }) => `设置格式（${actions.length} 项）` },
   description:
-    "设置表格格式，写入草稿（原文件不变，格式叠加在原有样式上）：style 加粗/斜体/文字色/填充色/对齐/数字格式（如 #,##0.00、0.0%、yyyy-mm-dd）；" +
+    "设置表格格式，直接修改并记入变更记录（格式叠加在原有样式上）：style 加粗/斜体/文字色/填充色/对齐/数字格式（如 #,##0.00、0.0%、yyyy-mm-dd）；" +
     "conditional 条件格式（按大小比较、区间或文本包含突出显示，保存为真正的 Excel 条件格式）；validation 数据验证（下拉列表或数字范围，" +
     "预览中不符合的值标红）；freeze 冻结窗格。颜色用 6 位十六进制。",
   inputSchema: z.object({
@@ -78,7 +78,7 @@ export default defineTool({
       .slice(0, 3)
       .join("、");
     const { entry, logs, diffs } = await drafts().addEntry(docId, { author: "agent", label, ops });
-    return { docId, name: meta.name, sheet: grid.name, entryId: entry.id, status: entry.status, label: entry.label, log: logs, changes: summarizeDiffs(diffs) };
+    return { docId, name: meta.name, sheet: grid.name, entryId: entry.id, label: entry.label, log: logs, changes: summarizeDiffs(diffs) };
   },
   toModelOutput(out) {
     return { type: "text", value: [draftOutcome(out), ...out.log.map((l) => `- ${l}`)].join("\n") };

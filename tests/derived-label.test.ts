@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compareParent, derivedTime, shortDerivedName, splitNameTail, stripKindPrefix } from "../app/lib/derived-label";
+import { derivedTime, shortDerivedName, splitNameTail, stripKindPrefix } from "../app/lib/derived-label";
 
 describe("shortDerivedName", () => {
   it("keeps only what differs from the original", () => {
@@ -37,24 +37,5 @@ describe("splitNameTail", () => {
     expect(splitNameTail("owlpin-credits-catfk-10-20-20261007.csv")).toEqual(["owlpin-credits-catfk-10-20-2026", "1007.csv"]);
     expect(splitNameTail("短名字.xlsx")).toEqual(["短名字.xlsx", ""]);
     expect(splitNameTail("没有扩展名的一个很长很长很长的名字")).toEqual(["没有扩展名的一个很长很长很长的名字", ""]);
-  });
-});
-
-describe("compareParent", () => {
-  const src = { id: "src", format: "excel" };
-  const docs = [src, { id: "doc", format: "word" }];
-  const derived = (tool: string, format = "excel", parentIds = ["src"]) => ({ id: "d", format, source: { kind: "derived", tool, parentIds } });
-
-  it("a new file the AI made has nothing to compare with its source", () => {
-    for (const tool of ["excel_write", "excel_create", "excel_chart", "report_generate"]) expect(compareParent(derived(tool), docs)).toBeUndefined();
-    expect(compareParent(derived("word_create", "word", ["doc"]), docs)).toBeUndefined();
-  });
-  it("another version of the source compares with it", () => {
-    for (const tool of ["draft", "version", "copy", "client"]) expect(compareParent(derived(tool), docs)).toBe("src");
-  });
-  it("only with a source of the same format still in the list", () => {
-    expect(compareParent(derived("draft", "word"), docs)).toBeUndefined();
-    expect(compareParent(derived("draft", "excel", ["gone"]), docs)).toBeUndefined();
-    expect(compareParent({ id: "i", format: "excel", source: { kind: "import" } }, docs)).toBeUndefined();
   });
 });

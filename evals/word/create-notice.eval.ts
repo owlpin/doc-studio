@@ -12,7 +12,7 @@ export default defineEval<typeof config>({
     t.succeeded();
     t.calledTool("word_create");
     t.noFailedCalls();
-    const docs = (await store.list()).filter((d) => d.format === "word" && d.source.kind === "derived");
+    const docs = (await store.list()).filter((d) => !d.backupOf && d.source.kind === "derived" && d.source.tool === "word_create");
     const doc = docs.at(-1);
     t.check(doc?.name ?? "", includes("通知"));
     if (!doc) return;

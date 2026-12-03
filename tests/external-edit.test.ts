@@ -115,7 +115,7 @@ describe("open in the desktop client", () => {
     await word.addEntry(id, { author: "agent", label: "删", ops: [{ kind: "delete", ids: ["b4"] }] });
     await clientSave(copy, await edited(copy, "第三版"));
     await until(() => errors.length === 1);
-    expect(errors[0]).toMatch(/待确认的 AI 修改/);
+    expect(errors[0]).toMatch(/AI 的修改正在写入/);
     expect(events).toHaveLength(2);
     await word.drop(id);
     ed.close();
@@ -140,7 +140,7 @@ describe("open in the desktop client", () => {
     ed.close();
   });
 
-  it("opens the draft as previewed (pending changes included) without touching it", async () => {
+  it("opens the draft as previewed (changes not yet written included) without touching it", async () => {
     const src = path.join(dir, "销售.xlsx");
     await makeSalesXlsx(src);
     const id = (await store.importFile(src)).id;

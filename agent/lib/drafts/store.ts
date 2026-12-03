@@ -136,20 +136,20 @@ export class DraftStore<Op = DraftOp> {
   }
 
   /** docId -> counts, for the document list's "unsaved" markers. */
-  async summary(): Promise<Record<string, { changes: number; pending: number }>> {
+  async summary(): Promise<Record<string, { changes: number }>> {
     let names: string[];
     try {
       names = await readdir(this.dir);
     } catch {
       return {};
     }
-    const out: Record<string, { changes: number; pending: number }> = {};
+    const out: Record<string, { changes: number }> = {};
     for (const n of names) {
       const id = n.replace(/\.json$/, "");
       if (!n.endsWith(".json") || !ID_PATTERN.test(id)) continue;
       const d = await this.read(id).catch(() => null);
       if (!d || d.entries.length === 0) continue;
-      out[id] = { changes: d.entries.length, pending: d.entries.filter((e) => e.status === "pending").length };
+      out[id] = { changes: d.entries.length };
     }
     return out;
   }

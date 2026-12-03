@@ -90,7 +90,7 @@ export function registerIpc(opts: {
     const meta = await store.get(String(docId));
     if (!meta.link) return external.open(meta.id);
     // A bound document opens as itself: saves there come back through LinkedFiles.
-    if ((await drafts.call("draftVersion", meta.id)) !== null) throw new Error("有待确认的 AI 修改：请先在预览中接受或拒绝，再用客户端打开原文件");
+    if ((await drafts.call("draftVersion", meta.id)) !== null) throw new Error("AI 的修改正在写入，请稍后再用客户端打开原文件");
     // The original doesn't have them: edited there, they'd be missing (and saving here would then conflict).
     if (meta.link.unsaved) throw new Error(`「${meta.name}」还有没保存到原文件的修改：请先点「保存」，再用客户端打开`);
     if (meta.link.missing) throw new Error(`找不到「${meta.name}」的原文件，请先重新定位`);
@@ -215,13 +215,7 @@ export function registerIpc(opts: {
     drafts.call("compareRows", side, String(sheet), Number(from) || 0, Number(to) || 0),
   );
 
-  // Drafts are written by the agent's tools (eve server); the preview only reviews, undoes and saves them.
-  handle("drafts:accept", (_e, docId: string, expected?: string[]) =>
-    drafts.call("accept", docId, Array.isArray(expected) ? expected.map(String) : undefined),
-  );
-  handle("drafts:reject", (_e, docId: string, entryId?: string, blockId?: string) =>
-    drafts.call("reject", docId, entryId ?? undefined, blockId ? String(blockId) : undefined),
-  );
+  // Drafts are written by the agent's tools (eve server); the preview only undoes, restores and saves.
   // These change the working copy only: a bound original is written when the user saves.
   handle("drafts:undo", (_e, docId: string) => drafts.call("undo", String(docId)));
   handle("drafts:redo", (_e, docId: string) => drafts.call("redo", String(docId)));
@@ -230,7 +224,7 @@ export function registerIpc(opts: {
   // since; `force` saves over it anyway, keeping its content in the history first.
   handle("docs:saveToOriginal", async (_e, docId: string, force?: boolean) => {
     const id = String(docId);
-    if ((await drafts.call("draftVersion", id)) !== null) throw new Error("有待确认的 AI 修改：请先在预览中接受或拒绝，再保存");
+    if ((await drafts.call("draftVersion", id)) !== null) throw new Error("AI 的修改正在写入，请稍后再保存");
     return linked.save(id, { force: force === true });
   });
   // 更新副本: the working copy takes the original's current content.

@@ -11,12 +11,6 @@ const { DraftService } = await import("../agent/lib/drafts/service");
 const { readWorkbook } = await import("../agent/lib/formats/excel/read");
 const { drafts } = await import("../agent/lib/excel-context");
 
-/** Drafts saved before agent edits applied directly can still hold changes awaiting review: mark the last `n` entries so. */
-async function markPending(docId: string, n = 1) {
-  await drafts().drafts.update(docId, (d) => {
-    for (const e of d.entries.slice(-n)) e.status = "pending";
-  });
-}
 const { applyOps, cloneState, diffSheet, initialState, shiftFormula, translateFormula } = await import("../agent/lib/drafts/engine");
 const edit = (await import("../agent/tools/excel_edit")).default as any;
 const transform = (await import("../agent/tools/excel_transform")).default as any;
@@ -100,7 +94,6 @@ describe("engine", () => {
     const d = diffSheet(base.sheets[0], out);
     expect(d.changedCount).toBe(1); // " a " -> "a"
     expect(d.removedRowCount).toBe(1);
-    expect(d.removedRows[0]!.at).toBe(4);
     expect(wb.sheets[0]!.rows[2]![0]).toBe(" a "); // copy-on-write
   });
 
@@ -197,22 +190,17 @@ describe("engine", () => {
 });
 
 describe("draft service + writer", () => {
-  it("review (legacy pending) → accept → manual edit → undo/redo → save keeps formatting", async () => {
+  it("agent edit → manual edit → undo/redo → save keeps formatting", async () => {
     const docId = await importSales();
     const service = drafts();
 
     const t = await run(transform, { docId, sheet: "销售", ops: [{ op: "trim" }, { op: "dedupe" }] });
-    expect(t.status).toBe("applied");
-    await markPending(docId);
+    expect(t.rowsAfter).toBe(4);
     let p = await service.preview(docId, "销售");
-    expect(p.draft.mode).toBe("review");
-    expect(p.diff!.removedRows).toHaveLength(1);
-    await expect(service.addEntry(docId, { author: "user", label: "x", ops: [] })).rejects.toThrow(/接受或拒绝/);
-    await service.accept(docId);
+    expect(p.draft.mode).toBe("draft");
+    expect(p.diff!.removedRowCount).toBe(1);
 
-    // an agent edit is applied without review
-    const e = await run(edit, { docId, sheet: "销售", actions: [{ type: "set", range: "E3", values: 25 }] });
-    expect(e.status).toBe("applied");
+    await run(edit, { docId, sheet: "销售", actions: [{ type: "set", range: "E3", values: 25 }] });
     await service.addEntry(docId, {
       author: "user",
       label: "编辑 B3",
@@ -250,7 +238,7 @@ describe("draft service + writer", () => {
     expect((ws.getCell("F6").value as any).formula).toBe("D6*E6");
   });
 
-  it("excel_edit inserts rows, fills formulas, and rejecting (legacy pending) restores", async () => {
+  it("excel_edit inserts rows, fills formulas, and discarding restores", async () => {
     const docId = await importSales("销售2.xlsx");
     const service = drafts();
     const out = await run(edit, {
@@ -262,21 +250,18 @@ describe("draft service + writer", () => {
         { type: "formula", range: "G3:G8", formula: "=D{row}*2" },
       ],
     });
-    expect(out.status).toBe("applied");
-    await markPending(docId);
     let p = await service.preview(docId, "销售");
     const f = new Map(p.formulas.map(([r, c, t]) => [`${r}:${c}`, t]));
     expect(f.get("3:5")).toBe("D4*E4"); // original F3 formula shifted down with its row
     expect(f.get("2:6")).toBe("D3*2");
     expect(p.diff!.addedRows).toEqual([2]);
 
-    await service.reject(docId);
+    await service.discard(docId);
     p = await service.preview(docId, "销售");
     expect(p.draft.mode).toBe("clean");
     expect(p.rows[2]![1]).toBe("华东");
 
     await run(edit, { docId, sheet: "销售", actions: [{ type: "insertRows", before: 3, count: 1 }, { type: "set", range: "B3", values: "新" }] });
-    await service.accept(docId);
     const { meta } = await service.commit(docId, "插入");
     const ws = (await openSaved(meta.id)).getWorksheet("销售")!;
     expect(meta.name).toBe("插入.xlsx");
@@ -359,7 +344,7 @@ describe("draft service + writer", () => {
     const sheet = "销售";
     const snap = (m: any) =>
       JSON.stringify(
-        [m.applied, m.current].map((st: any) =>
+        [m.current].map((st: any) =>
           st.sheets.map((x: any) => [x.name, x.sheetOrigin, x.copiedFrom ?? null, x.rows, x.formulas, x.rowOrigin, x.colOrigin, x.colCount]),
         ),
       );
@@ -376,8 +361,6 @@ describe("draft service + writer", () => {
     await check();
     await run(transform, { docId, sheet, ops: [{ op: "trim" }, { op: "dedupe" }, { op: "sort", by: [{ column: "销量", desc: true }] }] });
     await check();
-    await service.accept(docId);
-    await check();
     await user([{ r: 3, c: 2, v: "乙" }]);
     await service.addEntry(docId, { author: "user", label: "i", ops: [{ kind: "insertRows", sheet, at: 4, count: 2 }] });
     await user([{ r: 4, c: 0, v: "新行" }]);
@@ -387,23 +370,21 @@ describe("draft service + writer", () => {
     await check();
     await service.redo(docId);
     await check();
-    await run(edit, { docId, sheet, actions: [{ type: "set", range: "H3", values: 1 }] }); // minor -> applied
+    await run(edit, { docId, sheet, actions: [{ type: "set", range: "H3", values: 1 }] });
     await check();
-    await run(edit, { docId, sheet, actions: [{ type: "deleteRows", from: 3, count: 1 }] }); // pending
+    await run(edit, { docId, sheet, actions: [{ type: "deleteRows", from: 3, count: 1 }] });
     await check();
-    await service.reject(docId);
+    await service.undo(docId);
     await check();
-    // Sheet identity through checkpoints: rename, copy, edit the copy, then a pending rename.
+    // Sheet identity through checkpoints: rename, copy, edit the copy, then an agent rename.
     await service.addEntry(docId, { author: "user", label: "r", ops: [{ kind: "renameSheet", sheet, name: "销售2" }] });
     await service.addEntry(docId, { author: "user", label: "c", ops: [{ kind: "duplicateSheet", sheet: "销售2", name: "副本" }] });
     await service.addEntry(docId, { author: "user", label: "e", ops: [{ kind: "setCells", sheet: "副本", cells: [{ r: 2, c: 1, v: "改" }] }] });
     await check();
     await service.addEntry(docId, { author: "agent", label: "p", ops: [{ kind: "renameSheet", sheet: "副本", name: "副本2" }] });
     await check();
-    await service.accept(docId);
-    await check();
     const m = await service.load(docId);
-    expect(m.applied.sheets.map((x) => [x.name, x.sheetOrigin, x.copiedFrom ?? null])).toEqual([
+    expect(m.current.sheets.map((x) => [x.name, x.sheetOrigin, x.copiedFrom ?? null])).toEqual([
       ["销售2", "销售", null],
       ["副本2", null, "销售"],
       ["说明", "说明", null],
@@ -491,8 +472,8 @@ describe("draft service + writer", () => {
 
   it("agent sheet changes apply directly", async () => {
     const docId = await importSales("审阅表.xlsx");
-    const r = await drafts().addEntry(docId, { author: "agent", label: "x", ops: [{ kind: "renameSheet", sheet: "说明", name: "备注" }] });
-    expect(r.entry.status).toBe("applied");
+    await drafts().addEntry(docId, { author: "agent", label: "x", ops: [{ kind: "renameSheet", sheet: "说明", name: "备注" }] });
+    expect((await drafts().load(docId)).current.sheets.map((x) => x.name)).toContain("备注");
     await drafts().discard(docId);
   });
 
@@ -533,7 +514,6 @@ describe("draft service + writer", () => {
   it("formatting a range past the data doesn't grow the sheet", async () => {
     const docId = await importSales("大范围格式.xlsx");
     const f = await run(formatTool, { docId, sheet: "销售", actions: [{ type: "style", range: "A1:Z1000", style: { bold: true } }] });
-    expect(f.status).toBe("applied"); // no "990 added rows"
     const p = await drafts().preview(docId, "销售");
     expect([p.rowCount, p.colCount]).toEqual([7, 6]);
     expect(p.styles).toHaveLength(7 * 6);
@@ -613,7 +593,6 @@ describe("draft service + writer", () => {
         { type: "freeze", rows: 2, cols: 0 },
       ],
     });
-    expect(f.status).toBe("applied"); // formatting changes no values: no review needed
     expect(formatTool.toModelOutput(f).value).toMatch(/冻结/);
     expect(formatTool.toModelOutput(f).value).not.toMatch(/没有实际变化/);
     const readTool = (await import("../agent/tools/excel_read_range")).default as any;
@@ -628,13 +607,9 @@ describe("draft service + writer", () => {
     expect(p.conditional).toHaveLength(1);
 
     const sh = await run(sheetsTool, { docId, actions: [{ type: "add", name: "汇总", position: 1 }, { type: "rename", sheet: "说明", name: "备注" }] });
-    expect(sh.status).toBe("applied");
     expect(sh.sheets).toEqual(["汇总", "销售", "备注"]);
-    await service.accept(docId);
 
     const e = await run(edit, { docId, sheet: "销售", actions: [{ type: "sort", column: "E", desc: true }] });
-    expect(e.status).toBe("applied");
-    await service.accept(docId);
     const rows = (await service.preview(docId, "销售")).rows;
     expect(rows.slice(2, 7).map((r) => r[4])).toEqual([50, 30, 30, 20, 20]);
     expect(rows[0]![0]).toBe("2026 年销售明细");
@@ -700,21 +675,18 @@ describe("draft service + writer", () => {
     const out = await run(lookupTool, {
       docId: orders, sheet: "订单", key: "客户", from: { docId: customers, key: "客户名" }, columns: ["电话", "等级"], rename: { 等级: "客户等级" },
     });
-    expect(out.status).toBe("applied");
     expect([out.matched, out.rows, out.missingCount]).toEqual([3, 4, 1]);
     expect(out.missing).toEqual(["第 4 行：王五"]);
     expect(out.duplicateKeys).toEqual(["张三"]);
     expect(out.newColumns).toEqual(["D 电话", "E 客户等级"]);
     let rows = (await service.preview(orders, "订单")).rows;
     expect(rows.map((r) => [r[3], r[4]])).toEqual([["电话", "客户等级"], ["138", "A"], ["139", "B"], [null, null], ["137", "C"]]);
-    await service.accept(orders);
 
     const f = await run(lookupTool, { docId: orders, sheet: "订单", key: "客户", from: { sheet: "客户" }, columns: ["城市"], asFormula: true });
     expect(f.formula).toBe(true);
     // " 李四 " (padded) matches 李四 for the tool but not for MATCH: that row gets a value.
     expect(f.valueOnly).toBe(1);
     expect(lookupTool.toModelOutput(f).value).toMatch(/1 行.*数值/);
-    await service.accept(orders);
     const p = await service.preview(orders, "订单");
     expect(p.rows[1]![5]).toBe("上海");
     expect(p.formulas).toContainEqual([1, 5, 'IFERROR(INDEX(客户!$B:$B,MATCH(B2,客户!$A:$A,0)),"")']);
@@ -741,10 +713,8 @@ describe("draft service + writer", () => {
     const docId = (await new DocumentStore().importFile(f)).id;
 
     const out = await run(pivotTool, { docId, sheet: "明细", rows: ["区域"], columns: "产品", value: { fn: "sum", column: "金额" } });
-    expect(out.status).toBe("applied");
     expect(out.formulas).toBe(true);
     expect(out.sheet).toBe("明细汇总");
-    await service.accept(docId);
     const p = await service.preview(docId, "明细汇总");
     expect(p.rows).toEqual([
       ["区域", "A", "B", "合计"],
@@ -764,13 +734,11 @@ describe("draft service + writer", () => {
     const byDate = await run(pivotTool, { docId, sheet: "明细", rows: ["日期"], value: { fn: "avg", column: "金额" } });
     expect(byDate.formulas).toBe(false);
     expect(pivotTool.toModelOutput(byDate).value).toMatch(/按日期分组/);
-    await service.accept(docId);
     const d = await service.preview(docId, "明细汇总 2");
     expect(d.rows.slice(1, 4)).toEqual([["2026-01-01", 10], ["2026-01-02", 6], ["2026-01-03", 2]]);
     // avg without filters: the grand total is a plain AVERAGE, not an argument-less AVERAGEIFS.
     const avg = await run(pivotTool, { docId, sheet: "明细", rows: ["产品"], value: { fn: "avg", column: "金额" } });
     expect(avg.formulas).toBe(true);
-    await service.accept(docId);
     const a = await service.preview(docId, "明细汇总 3");
     const af = new Map(a.formulas.map(([r, c, t]) => [`${r}:${c}`, t]));
     expect(af.get("3:1")).toBe('IFERROR(AVERAGE(明细!$C$2:$C$6),"")');
@@ -778,7 +746,6 @@ describe("draft service + writer", () => {
     expect(a.styles.find(([r, c]) => r === 1 && c === 1)?.[2].numFmt).toBe("#,##0.00"); // 4.666…
     // Counting a column counts its non-blank cells, in formulas too.
     const cnt = await run(pivotTool, { docId, sheet: "明细", rows: ["产品"], value: { fn: "count", column: "区域" } });
-    await service.accept(docId);
     const cn = await service.preview(docId, cnt.sheet);
     expect(cn.rows[1]).toEqual(["A", 2]); // one A row has no 区域
     expect(new Map(cn.formulas.map(([r, c, t]) => [`${r}:${c}`, t])).get("1:1")).toBe('COUNTIFS(明细!$B$2:$B$6,"=A",明细!$A$2:$A$6,"<>")');
@@ -806,7 +773,6 @@ describe("draft service + writer", () => {
     await wb2.xlsx.writeFile(f2);
     const id2 = (await new DocumentStore().importFile(f2)).id;
     await run(pivotTool, { docId: id2, sheet: "S", rows: ["名"], value: { fn: "sum", column: "值" } });
-    await drafts().accept(id2);
     const fs2 = (await drafts().preview(id2, "S汇总")).formulas.map(([, , t]) => t).join(" ");
     expect(fs2).toContain('"=>5"');
     expect(fs2).toContain('"=a~*"');
@@ -874,7 +840,6 @@ describe("charts survive saving a draft", () => {
   it("renaming a sheet renames it in chart formulas; moved rows ask for a check", async () => {
     const docId = await importWithCharts("图表2.xlsx");
     await run(sheetsTool, { docId, actions: [{ type: "rename", sheet: "销售", name: "销售明细" }] });
-    await drafts().accept(docId).catch(() => {});
     let r = await drafts().commit(docId);
     let charts = await chartsBySheet(await savedZip(r.meta.id));
     expect(charts["销售明细"]![0]).toContain("<c:f>'销售明细'!$B$3:$B$7</c:f>");
@@ -882,7 +847,6 @@ describe("charts survive saving a draft", () => {
     expect(r.warnings).toEqual([]);
 
     await run(edit, { docId: r.meta.id, sheet: "销售明细", actions: [{ type: "insertRows", before: 3, count: 1 }] });
-    await drafts().accept(r.meta.id).catch(() => {});
     r = await drafts().commit(r.meta.id);
     charts = await chartsBySheet(await savedZip(r.meta.id));
     expect(Object.keys(charts).sort()).toEqual(["说明", "销售明细"]);
@@ -892,7 +856,6 @@ describe("charts survive saving a draft", () => {
   it("deleting the data sheet warns about the charts that pointed at it", async () => {
     const docId = await importWithCharts("图表3.xlsx");
     await run(sheetsTool, { docId, actions: [{ type: "delete", sheet: "销售" }] });
-    await drafts().accept(docId).catch(() => {});
     const { meta, warnings } = await drafts().commit(docId);
     const charts = await chartsBySheet(await savedZip(meta.id));
     expect(Object.keys(charts)).toEqual(["说明"]);

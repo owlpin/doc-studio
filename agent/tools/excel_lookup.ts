@@ -20,7 +20,7 @@ export default defineTool({
   deferred: true,
   label: { start: ({ columns }) => `匹配数据（${columns.length} 列）` },
   description:
-    "类似 VLOOKUP：按关键列把另一张表（同一文件的其他工作表，或另一个文档）里的列匹配过来，追加到当前表的右侧，写入草稿等待确认。" +
+    "类似 VLOOKUP：按关键列把另一张表（同一文件的其他工作表，或另一个文档）里的列匹配过来，追加到当前表的右侧，直接修改并记入变更记录。" +
     "匹配时忽略首尾空格和大小写。结果会列出找不到的行和源表里重复的键（重复时取第一条）。" +
     "同一文件内匹配可设 asFormula=true 写成 INDEX/MATCH 公式，源数据变化后会自动更新。",
   inputSchema: z.object({
@@ -114,7 +114,6 @@ export default defineTool({
       name: target.meta.name,
       sheet: target.grid.name,
       entryId: entry.id,
-      status: entry.status,
       label: entry.label,
       log: logs,
       changes: summarizeDiffs(diffs),

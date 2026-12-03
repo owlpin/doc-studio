@@ -146,12 +146,7 @@ export class DocumentStore {
 
   async readLink(id: string): Promise<DocLink | null> {
     try {
-      const link = JSON.parse(await readFile(path.join(this.dirOf(id), "link.json"), "utf8")) as DocLink & { stale?: boolean; unpushed?: boolean };
-      // Written by older versions: `stale` is now outsideChanged, `unpushed` (a save not written yet) unsaved.
-      const { stale, unpushed, ...rest } = link;
-      if (stale) rest.outsideChanged = true;
-      if (unpushed) rest.unsaved = true;
-      return rest;
+      return JSON.parse(await readFile(path.join(this.dirOf(id), "link.json"), "utf8")) as DocLink;
     } catch (error) {
       if (error instanceof DocNotFoundError) throw error;
       return null;

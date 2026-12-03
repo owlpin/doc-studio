@@ -1,4 +1,4 @@
-/** Side-by-side comparisons for the preview: a draft against its base, or one saved version against another. */
+/** Side-by-side comparisons for the preview: the saved file against its draft, or one saved version against another. */
 import type { Block } from "../formats/word/model";
 import { previewBlocks, previewImages } from "../formats/word/preview";
 import type { DraftState, SheetState } from "../drafts/engine";
@@ -9,8 +9,8 @@ import { alignByContent as alignBlocksByContent, alignById, type WordAlign, type
 
 export type CompareSpec = { kind: "draft"; docId: string } | { kind: "versions"; leftId: string; rightId: string };
 
-/** One side of a comparison: a document at a stage (saved file, base of the pending changes, or what the preview shows). */
-export type CompareSide = { docId: string; stage: "saved" | "base" | "current" };
+/** One side of a comparison: a document at a stage (the saved file, or what the preview shows). */
+export type CompareSide = { docId: string; stage: "saved" | "current" };
 
 export type WordCompare = WordAlign & { kind: "word"; images: { left: Record<string, string>; right: Record<string, string> } };
 
@@ -98,7 +98,7 @@ export class CompareService {
     let images: WordCompare["images"];
     if (spec.kind === "draft") {
       const m = await this.words.load(spec.docId);
-      before = m.pending.length ? m.applied : m.initial.blocks;
+      before = m.initial.blocks;
       after = m.current;
       align = alignById(before, after);
       const img = await previewImages(m.path, m.initial.blocks);
@@ -127,20 +127,19 @@ export class CompareService {
     return { kind: "word", ...align, rows, images };
   }
 
-  private sidesOf(spec: CompareSpec, pending: boolean): { left: CompareSide; right: CompareSide } {
+  private sidesOf(spec: CompareSpec): { left: CompareSide; right: CompareSide } {
     return spec.kind === "draft"
-      ? { left: { docId: spec.docId, stage: pending ? "base" : "saved" }, right: { docId: spec.docId, stage: "current" } }
+      ? { left: { docId: spec.docId, stage: "saved" }, right: { docId: spec.docId, stage: "current" } }
       : { left: { docId: spec.leftId, stage: "saved" }, right: { docId: spec.rightId, stage: "saved" } };
   }
 
   private async state(side: CompareSide): Promise<DraftState> {
     const m = await this.sheets.load(side.docId);
-    return side.stage === "saved" ? m.initial : side.stage === "base" ? m.reviewBase : m.current;
+    return side.stage === "saved" ? m.initial : m.current;
   }
 
   async excel(spec: CompareSpec, sheet?: string): Promise<ExcelCompare> {
-    const pending = spec.kind === "draft" ? (await this.sheets.load(spec.docId)).pending.length > 0 : false;
-    const sides = this.sidesOf(spec, pending);
+    const sides = this.sidesOf(spec);
     const [before, after] = await Promise.all([this.state(sides.left), this.state(sides.right)]);
 
     // Pair sheets: a draft knows where each sheet came from; versions are paired by name.

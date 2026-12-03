@@ -6,8 +6,6 @@
  */
 
 const STORE_KEY = "doc-studio.sessions.v2";
-/** Before conversations were per document, the whole app had one session under this key. */
-const LEGACY_KEY = "doc-studio.session";
 
 /** The group of the conversation held while no document is open. */
 export const GENERAL_GROUP = "general";
@@ -63,40 +61,6 @@ function group(store: SessionStore, key: string): GroupSessions {
   const g = store[key];
   if (g && Array.isArray(g.list)) return g;
   return (store[key] = { list: [] });
-}
-
-/**
- * Move the single session of earlier versions into the general group: it mixed documents, so no
- * single document owns it. Runs once; later calls find no legacy key.
- */
-export function migrateLegacySession(storage: KV | undefined = defaultStorage(), now = Date.now()) {
-  let raw: string | null = null;
-  try {
-    raw = storage?.getItem(LEGACY_KEY) ?? null;
-  } catch {
-    return;
-  }
-  if (!storage || raw == null) return;
-  let legacy: Partial<SavedSession> | null = null;
-  try {
-    legacy = JSON.parse(raw) as Partial<SavedSession> | null;
-  } catch {
-    // unreadable: dropped below
-  }
-  if (legacy && typeof legacy.sessionId === "string" && legacy.sessionId) {
-    const { sessionId, inbox } = legacy;
-    update(storage, (store) => {
-      const g = group(store, GENERAL_GROUP);
-      if (!g.list.some((e) => e.sessionId === sessionId))
-        g.list.push({ sessionId, ...(inbox ? { inbox } : {}), title: "早前的对话", createdAt: now, updatedAt: now });
-      g.current ??= sessionId;
-    });
-  }
-  try {
-    storage.removeItem(LEGACY_KEY);
-  } catch {
-    // ignore
-  }
 }
 
 /** The group's current session, to resume. */

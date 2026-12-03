@@ -1,5 +1,5 @@
 import { ImageOff, Plus } from "lucide-react";
-import { type CSSProperties, Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import type { WordBlock } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
@@ -29,10 +29,6 @@ const ALIGN = { left: "text-left", center: "text-center", right: "text-right", j
 export type DocxPreviewProps = {
   blocks: WordBlock[];
   images: Record<string, string>;
-  /** Review highlights: classes for a block, content replacing its rendering (`body` is the default), nodes around it. */
-  decorate?: (b: WordBlock, body: ReactNode) => { className?: string; before?: ReactNode; content?: ReactNode; after?: ReactNode } | undefined;
-  /** Rendered before the first block (e.g. blocks deleted from the top). */
-  header?: ReactNode;
   /** Text the user selected: the blocks it spans and the text itself. */
   onSelect?: (sel: { from: string; to: string; text: string } | null) => void;
   /** Add the selected text to the conversation: shows a button by the selection (set while the app holds it). */
@@ -88,7 +84,7 @@ function blockIdOf(node: Node | null): string | undefined {
 }
 
 /** A read-only, Word-like rendering of the block model. */
-export default function DocxPreview({ blocks, images, decorate, header, onSelect, onPin, reveal, onRevealed, print }: DocxPreviewProps) {
+export default function DocxPreview({ blocks, images, onSelect, onPin, reveal, onRevealed, print }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
   const articleRef = useRef<HTMLElement>(null);
   const revealed = useRef<number | null>(null);
@@ -148,20 +144,13 @@ export default function DocxPreview({ blocks, images, decorate, header, onSelect
         onMouseUp={report}
         onKeyUp={report}
       >
-        {header}
         {blocks.length === 0 && <p className="text-muted-foreground">（空文档）</p>}
         {blocks.map((b) => {
           if (b.type === "opaque" && b.hidden) return null;
-          const body = <BlockView block={b} images={images} numbers={numbers} />;
-          const d = decorate?.(b, body);
           return (
-            <Fragment key={b.id}>
-              {d?.before}
-              <div data-block-id={b.id} className={cn("relative rounded-sm", d?.className)}>
-                {d?.content ?? body}
-              </div>
-              {d?.after}
-            </Fragment>
+            <div key={b.id} data-block-id={b.id} className="relative rounded-sm">
+              <BlockView block={b} images={images} numbers={numbers} />
+            </div>
           );
         })}
       </article>

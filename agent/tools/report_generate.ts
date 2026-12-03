@@ -79,12 +79,7 @@ export default defineTool({
         throw new Error(`appendToDocId 需要是 .xlsx 工作簿（「${appendBase.name}」是 .${appendBase.ext}）`);
       // The sheet is appended to the saved file: unsaved draft changes would silently be missing.
       const unsaved = (await drafts().drafts.read(appendBase.id))?.entries ?? [];
-      if (unsaved.length)
-        throw new Error(
-          unsaved.some((e) => e.status === "pending")
-            ? `「${appendBase.name}」有待用户确认的修改，请先让用户在预览中接受或拒绝，再把报告追加进工作簿。`
-            : `「${appendBase.name}」有未保存的修改，请稍后再把报告追加进工作簿。`,
-        );
+      if (unsaved.length) throw new Error(`「${appendBase.name}」有未保存的修改，请稍后再把报告追加进工作簿。`);
       sheetRows = [[title], []];
       if (summary) sheetRows.push([summary], []);
       sections.forEach((sec, i) => {

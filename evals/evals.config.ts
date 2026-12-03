@@ -46,6 +46,7 @@ export default defineEvalConfig({
     };
     const builders = {
       clean: ["销售明细（清洗）.xlsx", makeSalesXlsx],
+      report: ["季度报告（编辑）.docx", makeSampleDocx],
       payroll: ["工资表.xlsx", fixtures.payroll],
       roster: ["员工名单.xlsx", fixtures.roster],
       salaries: ["工资明细.xlsx", fixtures.salaries],
@@ -75,6 +76,7 @@ export default defineEvalConfig({
 });
 
 type Doc = { docId: string; name: string };
+const formatOf = (doc: Doc) => (/\.docx?$/i.test(doc.name) ? "word" : "excel");
 /**
  * What the app sends with a message while `doc` is open in the preview (see ChatPanel): the agent
  * learns the file from this, not from a docId typed into the message.
@@ -82,10 +84,10 @@ type Doc = { docId: string; name: string };
 export function openDoc(doc: Doc, refs: Doc[] = []) {
   return {
     clientContext: {
-      activeDoc: { docId: doc.docId, name: doc.name, format: "excel" },
+      activeDoc: { docId: doc.docId, name: doc.name, format: formatOf(doc) },
       sessionDoc: { docId: doc.docId, name: doc.name },
       selection: null,
-      ...(refs.length ? { refs: refs.map((r) => ({ docId: r.docId, name: r.name, format: "excel", token: `[${r.name}]` })) } : {}),
+      ...(refs.length ? { refs: refs.map((r) => ({ docId: r.docId, name: r.name, format: formatOf(r), token: `[${r.name}]` })) } : {}),
     },
   };
 }
