@@ -9,7 +9,6 @@ process.env.DOC_STUDIO_WORKSPACE = path.join(dir, "ws");
 
 const { DocumentStore } = await import("../agent/lib/document-store");
 const { drafts } = await import("../agent/lib/excel-context");
-const { undoHistory } = await import("../agent/lib/drafts/save-in-place");
 const docList = (await import("../agent/tools/doc_list")).default;
 const inspect = (await import("../agent/tools/excel_inspect")).default;
 const readRange = (await import("../agent/tools/excel_read_range")).default;
@@ -117,9 +116,8 @@ describe("tools", () => {
     expect(line.chart.categories).toEqual(["2026-01-05", "2026-01-06", "2026-02-01", "2026-02-03"]);
   });
 
-  it("excel_chart saveToWorkbook adds a native chart to the workbook itself, as one undoable change", async () => {
+  it("excel_chart saveToWorkbook adds a native chart in a new version", async () => {
     const before = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
-    const historyBefore = (await new DocumentStore().history(docId)).undo.length;
     const { out, model } = await run(chart, {
       docId,
       type: "bar",
@@ -129,17 +127,17 @@ describe("tools", () => {
       saveToWorkbook: true,
     });
     expect(out.chartSheet).toBe("图表-各区域销量");
-    expect(out).not.toHaveProperty("newDocId");
-    expect(model.value).toContain(docId);
-    expect((await new DocumentStore().history(docId)).undo.length).toBe(historyBefore + 1);
+    expect(model.value).toContain(out.newDocId);
+    const after = await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)));
+    expect(after.equals(before)).toBe(true); // the original is untouched
 
-    const { out: wb } = await run(inspect, { docId });
+    const { out: wb } = await run(inspect, { docId: out.newDocId });
     expect(wb.sheetNames).toEqual(["销售", "说明", "图表-各区域销量"]);
-    const { out: data } = await run(readRange, { docId, sheet: "图表-各区域销量", range: "A1:B4" });
+    const { out: data } = await run(readRange, { docId: out.newDocId, sheet: "图表-各区域销量", range: "A1:B4" });
     expect(data.rows).toEqual([["区域", "销量（合计）"], ["华北", 1200], ["华东", 10], ["华南", 10]]);
 
     const JSZip = (await import("jszip")).default;
-    const meta = await new DocumentStore().get(docId);
+    const meta = await new DocumentStore().get(out.newDocId);
     const zip = await JSZip.loadAsync(await readFile(new DocumentStore().filePath(meta)));
     const xml = await zip.file("xl/charts/chart1.xml")!.async("string");
     expect(xml).toContain("<c:barChart>");
@@ -151,10 +149,6 @@ describe("tools", () => {
     expect(types).toContain('PartName="/xl/drawings/drawing1.xml"');
     const sheet3 = await zip.file("xl/worksheets/sheet3.xml")!.async("string");
     expect(sheet3).toMatch(/<drawing r:id="rId\d+"\/>/);
-
-    // Undo takes the chart sheet back out.
-    await undoHistory(new DocumentStore(), drafts().drafts, docId);
-    expect((await readFile(new DocumentStore().filePath(await new DocumentStore().get(docId)))).equals(before)).toBe(true);
   });
 
   it("excel_chart saveToWorkbook asks to save a draft first", async () => {
@@ -176,9 +170,7 @@ describe("tools", () => {
     });
     expect(out.format).toBe("docx");
     expect(out.charts).toHaveLength(1);
-    // The 「报告」 sheet went into the workbook itself.
-    expect(out.workbookDocId).toBe(docId);
-    const { out: wb } = await run(inspect, { docId });
+    const { out: wb } = await run(inspect, { docId: out.workbookDocId });
     expect(wb.sheetNames).toEqual(["销售", "说明", "报告"]);
     const docs = await new DocumentStore().list();
     const meta = docs.find((d) => d.id === out.docId)!;

@@ -8,7 +8,7 @@ import { FEEDBACK_URL } from "../../../electron/links";
 /** Where users reach the developer (feedback, buying credits). */
 const CONTACT_EMAIL = "moxxo@qq.com";
 
-export function AboutPage({ view, onChanged }: { view: SettingsView; onChanged: () => void }) {
+export function AboutPage({ view }: { view: SettingsView }) {
   return (
     <>
       <dl className="divide-y rounded-lg border text-sm">
@@ -32,10 +32,7 @@ export function AboutPage({ view, onChanged }: { view: SettingsView; onChanged: 
             </Button>
           </div>
         </Row>
-        <Row label="文件夹">
-          <FolderRow folder={view.filesFolder} onChanged={onChanged} />
-        </Row>
-        <Row label="应用数据">
+        <Row label="文档目录">
           <div className="flex items-start gap-2">
             <code className="min-w-0 flex-1 text-xs break-all text-muted-foreground">{view.workspace}</code>
             <Button variant="ghost" size="sm" className="-my-1 h-7 shrink-0" onClick={() => void bridge?.revealWorkspace()}>
@@ -51,35 +48,6 @@ export function AboutPage({ view, onChanged }: { view: SettingsView; onChanged: 
         登录信息仅保存在本机（仅当前用户可读）。切换模型后下一条消息即生效，无需重启。
       </p>
     </>
-  );
-}
-
-/** The folder documents live in: AI-made files are written there too. */
-function FolderRow({ folder, onChanged }: { folder: string | null; onChanged: () => void }) {
-  const [error, setError] = useState<string | null>(null);
-  const run = (fn: () => Promise<unknown>) => {
-    setError(null);
-    void fn().then(
-      () => onChanged(),
-      (e: Error) => setError(e.message),
-    );
-  };
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-start gap-2">
-        <code className="min-w-0 flex-1 text-xs break-all text-muted-foreground">{folder ?? "未设置"}</code>
-        {folder && (
-          <Button variant="ghost" size="sm" className="-my-1 h-7 shrink-0" onClick={() => run(() => bridge!.revealFolder())}>
-            <FolderOpen /> 打开
-          </Button>
-        )}
-        <Button variant="ghost" size="sm" className="-my-1 h-7 shrink-0" onClick={() => run(() => bridge!.chooseFolder())}>
-          更换…
-        </Button>
-      </div>
-      <span className="text-[11px] text-muted-foreground">新建的文档和 AI 生成的文件会存到这里</span>
-      {error && <span className="text-[11px] text-destructive">{error}</span>}
-    </div>
   );
 }
 

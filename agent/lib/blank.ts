@@ -28,10 +28,9 @@ export function blankName(kind: BlankKind, input: string, taken: Iterable<string
 }
 
 /** A new, empty Word document or Excel workbook in the workspace (a root document of its own). */
-export async function createBlankDoc(store: DocumentStore, kind: BlankKind, input: string, dir?: string): Promise<DocMeta> {
+export async function createBlankDoc(store: DocumentStore, kind: BlankKind, input: string): Promise<DocMeta> {
   const name = blankName(kind, input, (await store.list()).map((d) => d.name));
   return store.create({
-    dir,
     name,
     ext: EXT[kind],
     parentIds: [],

@@ -151,6 +151,18 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
           <DraftResult docId={out.docId} name={out.name} status={out.status} changes={out.changes} />
         </div>
       );
+    case "excel_save_version":
+    case "word_save_version":
+      return (
+        <div className="space-y-2">
+          {(out.warnings as string[]).map((w, i) => (
+            <p key={i} className="flex items-start gap-1 text-amber-600 dark:text-amber-400">
+              <AlertTriangle className="mt-0.5 size-3 shrink-0" /> {w}
+            </p>
+          ))}
+          <DocResult docId={out.newDocId} name={out.name} extra="已存为版本" />
+        </div>
+      );
     case "excel_write":
       // Split into files: one row per file; otherwise the workbook and what each sheet holds.
       if (out.files)
@@ -175,14 +187,14 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
       return (
         <div className="space-y-2">
           <LazyChart chart={out.chart as ChartData} />
-          {out.chartSheet && <DocResult docId={out.docId} name={out.name} extra={`已加入工作表「${out.chartSheet}」`} />}
+          {out.newDocId && <DocResult docId={out.newDocId} name={out.name} extra={`图表在「${out.chartSheet}」`} />}
         </div>
       );
     case "report_generate":
       return (
         <div className="space-y-2">
           <DocResult docId={out.docId} name={out.name} extra={`${(out.charts as unknown[]).length} 张图表`} />
-          {out.workbookDocId && <DocResult docId={out.workbookDocId} name={out.workbookName ?? "工作簿"} extra={`已加入工作表「${out.appendedSheet ?? "报告"}」`} />}
+          {out.workbookDocId && <DocResult docId={out.workbookDocId} name="含「报告」工作表的工作簿" />}
           {/* Interactive versions of the charts in the Word report. */}
           {out.format === "docx" && (out.charts as ChartData[]).map((c, i) => <LazyChart key={i} chart={c} />)}
         </div>
@@ -210,7 +222,7 @@ function ToolBody({ name, out }: { name: string; out: Out }): ReactNode {
     case "word_create":
       return <DocResult docId={out.newDocId} name={out.name} extra={`约 ${out.words} 字`} />;
     case "doc_list":
-      return <p className="text-muted-foreground">共 {(out.docs as unknown[]).length} 个相关文件</p>;
+      return <p className="text-muted-foreground">共 {(out.docs as unknown[]).length} 个版本</p>;
     default:
       return null;
   }

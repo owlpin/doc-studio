@@ -4,7 +4,6 @@ import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../a
 import type { Cell } from "../agent/lib/formats/excel/read";
 import type { WordDiff } from "../agent/lib/drafts/word-engine";
 import type { ExternalImport } from "./external-edit";
-import type { FileTree } from "./files-folder";
 import type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetWindow, WordCompare } from "../agent/lib/compare/service";
 import type { SheetAlign } from "../agent/lib/compare/sheet-align";
 import type { WordRow } from "../agent/lib/compare/word-align";
@@ -149,10 +148,7 @@ export type SettingsView = {
   activeSummary?: string;
   activeError?: string;
   isDev: boolean;
-  /** App data: document snapshots and their history. */
   workspace: string;
-  /** The folder documents live in as real files (null until set). */
-  filesFolder: string | null;
   settingsPath: string;
   appVersion: string;
 };
@@ -190,8 +186,7 @@ export type DocStudioBridge = {
   importDialog(): Promise<DocMeta[]>;
   /** Pick files from the computer to reference in a chat message, without adding them to the workspace. */
   referenceDialog(): Promise<DocMeta[]>;
-  /** Dropped files are opened (`imported`); a dropped folder is shown instead of the current one (`folders`). */
-  importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[]; folders: string[] }>;
+  importFiles(files: File[]): Promise<{ imported: DocMeta[]; errors: string[] }>;
   /** Import the bundled sample files (first-launch guide); the spreadsheet comes first. */
   importSamples(): Promise<DocMeta[]>;
   preview(docId: string, sheet?: string): Promise<DocPreview>;
@@ -218,8 +213,7 @@ export type DocStudioBridge = {
   /** Pick the new location of a bound document whose original went missing; null when cancelled. */
   relocate(docId: string): Promise<DocMeta | null>;
   /** A new empty Word document or Excel workbook named `name` (extension added, made unique). */
-  /** A new empty document, written to `dir` (in the file folder; default: the folder's top). */
-  createBlank(kind: "word" | "excel", name: string, dir?: string): Promise<DocMeta>;
+  createBlank(kind: "word" | "excel", name: string): Promise<DocMeta>;
   /** The app the document opens in: its name (macOS) and icon as a data URL; null if unknown. */
   clientApp(docId: string): Promise<{ name: string | null; icon: string | null } | null>;
   onExternalImported(cb: (info: ExternalImport) => void): () => void;
@@ -233,6 +227,10 @@ export type DocStudioBridge = {
     accept(docId: string, expected?: string[]): Promise<void>;
     /** Reject a pending entry (or all); for Word, `blockId` rejects only the changes to that block. */
     reject(docId: string, entryId?: string, blockId?: string): Promise<{ dropped: string[] }>;
+    /** 存为版本: the document as it is now, kept as a new document under it (`name` without extension). */
+    saveVersion(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }>;
+    /** The name 存为版本 suggests ("原名（版本 N）", no extension). */
+    nextVersionName(docId: string): Promise<string>;
     /** Put a history entry's content back as the document's content (a new history entry itself). */
     restoreBackup(docId: string, backupId: string): Promise<DocMeta>;
     summary(): Promise<Record<string, { changes: number; pending: number }>>;
@@ -243,40 +241,6 @@ export type DocStudioBridge = {
   /** App menu commands (⌘S save, ⌘O import, ⌘N new conversation…); each panel handles its own. */
   onMenuCommand(cb: (cmd: MenuCommand) => void): () => void;
   revealWorkspace(): Promise<void>;
-  /**
-   * Once after the upgrade: how many app-only documents went to 「从旧版迁移」, how many old imports were
-   * bound back to their originals (their copies there trashed), and the copies kept (changed since).
-   */
-  migrationNotice(): Promise<{ moved: number; rebound: number; kept: string[] } | null>;
-  /** The file folder shown in the sidebar. Paths must be inside it. */
-  files: {
-    tree(): Promise<FileTree>;
-    /** The document of a file in the folder (bound to it on first open). */
-    open(path: string): Promise<DocMeta>;
-    /** Returns the new path; a file keeps its extension. */
-    rename(path: string, name: string): Promise<string>;
-    move(path: string, destDir: string): Promise<string>;
-    mkdir(parentDir: string, name?: string): Promise<string>;
-    /** 创建副本: a copy next to it ("名 副本.ext"); returns its path. */
-    duplicate(path: string): Promise<string>;
-    /** To the system trash; documents of files in it leave the app. */
-    trash(path: string): Promise<void>;
-    reveal(path: string): Promise<void>;
-    /** The folder's contents changed (or another folder was chosen). */
-    onChanged(cb: () => void): () => void;
-  };
-  /** Open the file folder in Finder / Explorer. */
-  revealFolder(): Promise<void>;
-  /** Pick a folder and show it in the window; null when cancelled. */
-  chooseFolder(): Promise<string | null>;
-  /** The folders opened so far that still exist, the current one first; and the default folder. */
-  recentFolders(): Promise<{ folders: string[]; defaultFolder: string }>;
-  /** Take a folder off recentFolders() (it and its files stay). */
-  forgetFolder(dir: string): Promise<void>;
-  /** Back to the default folder; the folder shown leaves recentFolders(). */
-  closeFolder(): Promise<void>;
-  /** Show one of recentFolders(). */
-  switchFolder(dir: string): Promise<void>;
   onDocsChanged(cb: () => void): () => void;
   /** Fired by the app menu (⌘, / Ctrl+,; 检查更新… opens the "about" page). */
   onOpenSettings(cb: (page?: "about") => void): () => void;
@@ -313,6 +277,7 @@ export type DocStudioBridge = {
 };
 
 export type MenuCommand =
+  | "saveVersion"
   | "saveAs"
   | "import"
   | "newDoc"

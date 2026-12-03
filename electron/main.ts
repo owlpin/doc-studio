@@ -1,14 +1,12 @@
 import "./packaged-env"; // first: drops dev overrides from the environment of packaged builds
 import { app, BrowserWindow, dialog, Menu, net, powerMonitor, protocol, shell } from "electron";
-import { stat } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DocumentStore } from "../agent/lib/document-store";
 import { APP_NAME } from "../agent/lib/paths";
 import { startKeyBroker } from "./api-keys";
 import { startEve, type EveServer } from "./eve-process";
-import { pickFolder, registerIpc, watchDocs } from "./ipc";
-import { migrateToFolder, repairMigration } from "./migrate-to-folder";
+import { registerIpc, watchDocs } from "./ipc";
 import { installMenu } from "./menu";
 import { exportPdf } from "./pdf-export";
 import { RENDERER_CSP } from "./security-policy";
@@ -120,37 +118,7 @@ function withCsp(res: Response): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-/** Where documents live until the user opens another folder (and where a closed folder's window goes back to). */
-const defaultFolder = () => path.join(app.getPath("documents"), "Doc Studio");
-
-/** The app's window (one; it shows one folder at a time). */
-let mainWindow: BrowserWindow | null = null;
-/** Set once the IPC handlers are registered: stops watching the folders no longer shown. */
-let onFolderShown: (dir: string) => void = () => {};
-
-/** Show `dir` in the window (made when there is none); it becomes the current folder. */
-function openFolder(dir: string) {
-  const target = path.resolve(dir);
-  void store.setFilesFolder(target).then(
-    () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.focus();
-        showFolder(mainWindow, target);
-      } else createWindow(target);
-    },
-    (e: Error) => dialog.showErrorBox("打不开文件夹", e.message),
-  );
-}
-
-/** Load the app for `dir` in `win`. */
-function showFolder(win: BrowserWindow, dir: string) {
-  win.setTitle(`${path.basename(dir)} — ${APP_NAME}`);
-  onFolderShown(dir);
-  void win.loadURL(`${appUrl}?folder=${encodeURIComponent(dir)}${devEnv("DOC_STUDIO_HASH") ?? ""}`);
-}
-
-function createWindow(dir: string) {
+function createWindow() {
   const win = new BrowserWindow({
     show: !smoke && devEnv("DOC_STUDIO_HIDDEN") !== "1", // hidden: smoke test / demo recording
     width: 1360,
@@ -170,7 +138,6 @@ function createWindow(dir: string) {
       sandbox: true,
     },
   });
-  mainWindow = win;
   // Never navigate the app window away; open http(s) links in the system browser.
   const openExternal = (url: string) => /^https?:\/\//.test(url) && void shell.openExternal(url);
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -183,20 +150,8 @@ function createWindow(dir: string) {
       openExternal(url);
     }
   });
-  // The title names the folder (the page's own <title> would replace it).
-  win.on("page-title-updated", (e) => e.preventDefault());
-  win.on("closed", () => {
-    if (mainWindow === win) mainWindow = null;
-  });
-  showFolder(win, dir);
+  win.loadURL(appUrl + (devEnv("DOC_STUDIO_HASH") ?? ""));
   if (smoke) win.webContents.once("did-finish-load", () => void runSmoke(win));
-  return win;
-}
-
-/** 打开文件夹… (menu): pick a folder to show. */
-async function openFolderDialog() {
-  const dir = await pickFolder(mainWindow, "打开文件夹", (await store.filesFolder()) ?? undefined);
-  if (dir) openFolder(dir);
 }
 
 // From inside the renderer: health, create a session, read the stream until the
@@ -252,25 +207,14 @@ app.whenReady().then(async () => {
   installPermissionHandlers();
   // Unpackaged, `eve dev` (started by Vite) finds the key broker through a file it writes.
   if (devUrl) void startKeyBroker().catch((error) => console.error("[doc-studio] key broker:", error));
-  // Where documents live as real files: ~/Documents/Doc Studio until the user picks another folder.
-  if (!(await store.filesFolder())) await store.setFilesFolder(defaultFolder());
-  // Once: documents that lived only inside the app get a file in the folder (before files are watched).
-  await migrateToFolder(store)
-    .then((r) => r.failed.length && console.error("[doc-studio] migrating to the file folder:", r.failed.join("; ")))
-    .catch((e) => console.error("[doc-studio] migrating to the file folder:", e));
-  // Once: copies the first version of that migration made of imports whose original is still there.
-  await repairMigration(store, (file) => shell.trashItem(file)).catch((e) => console.error("[doc-studio] repairing the migration:", e));
   const ipc = registerIpc({
-    defaultFolder: defaultFolder(),
-    openFolder,
     store,
     isDev: Boolean(devUrl),
     appUrl,
     // First-launch samples: shipped as extraResources (electron-builder.yml), read from the repo in development.
     samplesDir: app.isPackaged ? path.join(process.resourcesPath, "samples") : path.join(projectRoot, "resources", "samples"),
   });
-  onFolderShown = ipc.folderShown;
-  installMenu({ isDev: Boolean(devUrl), openFolder: () => void openFolderDialog() });
+  installMenu({ isDev: Boolean(devUrl) });
   // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
   initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(updateUrlOverride())) && !devEnv("DOC_STUDIO_EXPORT_PDF") });
   await watchDocs(store, ipc.onDocSaved);
@@ -295,12 +239,8 @@ app.whenReady().then(async () => {
     app.exit(code);
     return;
   }
-  // The folder shown last (back to the default one when it is gone).
-  const current = (await store.filesFolder())!;
-  openFolder((await stat(current).catch(() => null))?.isDirectory() ? current : defaultFolder());
-  app.on("activate", () => {
-    if (!mainWindow) void store.filesFolder().then((d) => d && createWindow(d));
-  });
+  createWindow();
+  app.on("activate", () => BrowserWindow.getAllWindows().length === 0 && createWindow());
   // Keep the Owlpin access token fresh (it lasts about an hour): off the startup path, every few minutes, and
   // right after the machine wakes up. Only this process refreshes (see owlpin-account.ts); the agent waits for it.
   if (!smoke) {

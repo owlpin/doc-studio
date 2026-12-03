@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { constants as fsConstants, createReadStream } from "node:fs";
+import { createReadStream } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { formatForPath, type DocFormat } from "./formats/registry";
@@ -77,9 +77,6 @@ export type DocMeta = {
   /** Bound to the original file (imports only); `name` is that file's current name. */
   link?: DocLink;
 };
-
-/** `source.tool` of a .docx converted from a .doc by openFile (`summary` is the .doc's path). */
-const DOC_CONVERT = "doc-convert";
 
 /** Backups (history entries) kept per document; older ones are removed on the next change. */
 export const KEEP_BACKUPS = 50;
@@ -172,80 +169,6 @@ export class DocumentStore {
   }
 
   /**
-   * The current file folder (`folder.json`: the folder the window shows): where a new document
-   * with no source in a known folder is written as a real file. Null until set.
-   */
-  async filesFolder(): Promise<string | null> {
-    return (await this.readFolders()).path ?? null;
-  }
-
-  /** Every folder opened so far, the current one first. */
-  async knownFolders(): Promise<string[]> {
-    const f = await this.readFolders();
-    return [...new Set([...(f.path ? [f.path] : []), ...f.folders])];
-  }
-
-  /** Make `dir` the current folder (and a known one). */
-  async setFilesFolder(dir: string): Promise<void> {
-    if (!path.isAbsolute(dir)) throw new Error("文件夹路径必须是绝对路径");
-    const p = path.resolve(dir);
-    await mkdir(p, { recursive: true });
-    const f = await this.readFolders();
-    if (f.path === p && f.folders.includes(p)) return;
-    await this.writeFolders({ path: p, folders: [p, ...f.folders.filter((x) => x !== p)] });
-  }
-
-  /** Take `dir` off the known folders (its files and documents stay); a current `dir` gives way to `next`. */
-  async forgetFolder(dir: string, next?: string): Promise<void> {
-    const p = path.resolve(dir);
-    const f = await this.readFolders();
-    const folders = f.folders.filter((x) => x !== p);
-    const current = f.path === p ? (next ? path.resolve(next) : folders[0]) : f.path;
-    await this.writeFolders({ ...(current ? { path: current } : {}), folders });
-  }
-
-  private async readFolders(): Promise<{ path?: string; folders: string[] }> {
-    const abs = (x: unknown): x is string => typeof x === "string" && path.isAbsolute(x);
-    try {
-      const raw = JSON.parse(await readFile(path.join(this.root, "folder.json"), "utf8")) as { path?: unknown; folders?: unknown };
-      return {
-        ...(abs(raw.path) ? { path: raw.path } : {}),
-        folders: Array.isArray(raw.folders) ? raw.folders.filter(abs) : [],
-      };
-    } catch {
-      return { folders: [] };
-    }
-  }
-
-  private async writeFolders(f: { path?: string; folders: string[] }) {
-    await mkdir(this.root, { recursive: true });
-    await writeJsonAtomic(path.join(this.root, "folder.json"), f);
-  }
-
-  /**
-   * Open a file on the computer as a document bound to it (the same document when it already is). A
-   * legacy .doc can't be written back: it is converted once to a .docx next to it, which is opened.
-   */
-  async openFile(file: string): Promise<DocMeta> {
-    if (path.extname(file).toLowerCase() !== ".doc") return this.importFile(file, { link: true });
-    const original = path.resolve(file);
-    const converted = (await this.list()).find(
-      (d) => d.link && !d.link.missing && !d.backupOf && d.source.kind === "derived" && d.source.tool === DOC_CONVERT && d.source.summary === original,
-    );
-    if (converted) return converted;
-    const { convertDocToDocx } = await import("./formats/word/legacy");
-    return this.create({
-      name: `${path.basename(original, path.extname(original))}.docx`,
-      ext: "docx",
-      parentIds: [],
-      tool: DOC_CONVERT,
-      summary: original,
-      dir: path.dirname(original),
-      write: async (target) => void (await convertDocToDocx(original, target)),
-    });
-  }
-
-  /**
    * Import a file: copied into the workspace. With `link`, the document is bound to the original
    * (see DocLink); importing an already bound file returns its document.
    */
@@ -302,11 +225,7 @@ export class DocumentStore {
     return linkable ? this.get(id) : meta;
   }
 
-  /**
-   * Create a document. `write` receives the target file path to fill. With a file folder set (or `dir`),
-   * the document is also written there as a real file, named uniquely, and bound to it: next to its
-   * first parent when that one is in the folder, else at the folder's top.
-   */
+  /** Create a derived document. `write` receives the target file path to fill. */
   async create(opts: {
     name: string;
     ext: string;
@@ -314,8 +233,6 @@ export class DocumentStore {
     tool: string;
     summary: string;
     write: (filePath: string) => Promise<void>;
-    /** Folder for the real file (default: see above). */
-    dir?: string;
   }): Promise<DocMeta> {
     const { format } = formatForPath(`x.${opts.ext}`);
     const parents = await Promise.all(opts.parentIds.map((p) => this.get(p)));
@@ -323,22 +240,8 @@ export class DocumentStore {
     const dir = this.dirOf(id);
     await mkdir(dir, { recursive: true });
     const target = path.join(dir, `file.${opts.ext}`);
-    let real: string | null = null;
     try {
       await opts.write(target);
-      const outDir = opts.dir ?? (await this.outputDir(parents[0]));
-      if (outDir) {
-        real = await writeUnique(outDir, safeDocName(opts.name), target);
-        const st = await stat(real, { bigint: true });
-        await this.writeLink(id, {
-          path: real,
-          dev: String(st.dev),
-          ino: String(st.ino),
-          size: Number(st.size),
-          mtimeMs: Number(st.mtimeMs),
-          sig: await fileSignature(target),
-        });
-      }
       const meta: DocMeta = {
         id,
         name: safeDocName(opts.name),
@@ -351,74 +254,18 @@ export class DocumentStore {
       };
       // meta.json is written last, so list() never sees a half-written document.
       await writeJsonAtomic(path.join(dir, "meta.json"), meta);
-      return real ? this.get(id) : meta;
+      return meta;
     } catch (error) {
       await rm(dir, { recursive: true, force: true });
-      if (real) await rm(real, { force: true }).catch(() => {});
       throw error;
     }
-  }
-
-  /**
-   * Bind a document to an existing `file` (its original, say). With `pull`, the file's content is taken
-   * in at the next check of the bound files (the snapshot it replaces stays in the history); without,
-   * the two are taken to hold the same content.
-   */
-  async bindToFile(id: string, file: string, opts: { pull?: boolean } = {}): Promise<DocMeta> {
-    const meta = await this.get(id);
-    const st = await stat(file, { bigint: true });
-    if (!st.isFile()) throw new Error("不是文件");
-    await this.writeLink(id, {
-      path: path.resolve(file),
-      dev: String(st.dev),
-      ino: String(st.ino),
-      // An impossible size makes the next check compare contents (and pull the file in when they differ).
-      size: opts.pull ? -1 : Number(st.size),
-      mtimeMs: Number(st.mtimeMs),
-      sig: await fileSignature(this.filePath(meta)),
-    });
-    return this.get(id);
-  }
-
-  /**
-   * Bind an unbound document to a new file in `dir` holding its current content (named after it,
-   * numbered when taken). Returns the document with its link.
-   */
-  async bindToNewFile(id: string, dir: string): Promise<DocMeta> {
-    const meta = await this.get(id);
-    if (meta.link) throw new Error(`「${meta.name}」已经关联了文件`);
-    const snapshot = this.filePath(meta);
-    const file = await writeUnique(dir, safeDocName(meta.name), snapshot);
-    try {
-      const st = await stat(file, { bigint: true });
-      await this.writeLink(id, {
-        path: file,
-        dev: String(st.dev),
-        ino: String(st.ino),
-        size: Number(st.size),
-        mtimeMs: Number(st.mtimeMs),
-        sig: await fileSignature(snapshot),
-      });
-    } catch (error) {
-      await rm(file, { force: true }).catch(() => {});
-      throw error;
-    }
-    return this.get(id);
-  }
-
-  /** Where `create` writes the real file for a document derived from `parent`; null without a file folder. */
-  private async outputDir(parent: DocMeta | undefined): Promise<string | null> {
-    const folder = await this.filesFolder();
-    if (!folder) return null;
-    const near = parent?.link && !parent.link.missing ? path.dirname(parent.link.path) : null;
-    return near && (await this.knownFolders()).some((k) => isInside(k, near)) ? near : folder;
   }
 
   /**
    * Save `sourcePath` over document `id` in place, keeping the old file as a hidden backup (same
    * lineage, `backupOf: id`) that records `change`: the backups are the document's history. Only the
-   * newest KEEP_BACKUPS are kept. `ext` changes the file type (an .xls saved as .xlsx); a bound
-   * document is rebound to a new file of that type next to its old one, which stays. `stack` says how the undo/redo stacks move
+   * newest KEEP_BACKUPS are kept. `ext` changes the file type (an .xls saved as .xlsx); a document
+   * bound to an original of the old type is unbound. `stack` says how the undo/redo stacks move
    * (default: a new change, which can be undone and clears redo).
    */
   async overwrite(
@@ -462,6 +309,30 @@ export class DocumentStore {
     return next;
   }
 
+  /**
+   * 存为版本: copy the document as it is now into a new document derived from it (shown under it,
+   * with a history of its own). `name` defaults to "原名（版本 N）".
+   */
+  async saveVersion(id: string, name?: string): Promise<DocMeta> {
+    const meta = await this.get(id);
+    const stem = name?.trim() || (await this.nextVersionName(id));
+    return this.create({
+      name: stem.toLowerCase().endsWith(`.${meta.ext}`) ? stem : `${stem}.${meta.ext}`,
+      ext: meta.ext,
+      parentIds: [id],
+      tool: "version",
+      summary: "存为版本",
+      write: (target) => copyFile(this.filePath(meta), target),
+    });
+  }
+
+  /** Default name of the next version of `id` (what saveVersion uses without a name). */
+  async nextVersionName(id: string): Promise<string> {
+    const meta = await this.get(id);
+    const n = (await this.list()).filter((d) => d.rootId === meta.rootId && !d.backupOf && d.source.kind === "derived" && d.source.tool === "version").length + 1;
+    return derivedName(meta.name, `版本 ${n}`, meta.ext).replace(/\.[^.]+$/, "");
+  }
+
   /** The document's undo/redo stacks (backup ids, newest last). */
   async history(id: string): Promise<DocHistory> {
     try {
@@ -492,19 +363,10 @@ export class DocumentStore {
     }
     const current = await this.get(id);
     const name = safeDocName(`${current.name.replace(/\.[^.]+$/, "")}.${ext}`);
-    // A bound document gets a file of the new type next to its old one (which is left as it was).
-    let link: DocLink | null = null;
-    if (current.link && !current.link.missing) {
-      const file = await writeUnique(path.dirname(current.link.path), name, target).catch(() => null);
-      const st = file ? await stat(file, { bigint: true }) : null;
-      if (file && st)
-        link = { path: file, dev: String(st.dev), ino: String(st.ino), size: Number(st.size), mtimeMs: Number(st.mtimeMs), sig: await fileSignature(target) };
-    }
     const next: DocMeta = { ...meta, name, format, ext, savedAt, size: (await stat(target)).size };
     await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), next);
     await rm(this.filePath(meta), { force: true });
-    if (link) await this.writeLink(id, link);
-    else await rm(path.join(this.dirOf(id), "link.json"), { force: true });
+    await rm(path.join(this.dirOf(id), "link.json"), { force: true });
     return this.get(id);
   }
 
@@ -539,35 +401,6 @@ export async function fileSignature(file: string): Promise<string> {
     hash.update(chunk as Buffer);
   }
   return `${size}:${hash.digest("hex")}`;
-}
-
-/** Whether `dir` is `folder` or inside it. */
-export function isInside(folder: string, dir: string): boolean {
-  const rel = path.relative(path.resolve(folder), path.resolve(dir));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
-}
-
-/**
- * Copy `source` into `dir` as `name`, or "名（2）.ext", "名（3）.ext"… when taken (never overwriting a
- * file). Returns the path written.
- */
-async function writeUnique(dir: string, name: string, source: string): Promise<string> {
-  await mkdir(dir, { recursive: true });
-  const ext = path.extname(name);
-  const stem = name.slice(0, name.length - ext.length);
-  for (let i = 1; i < 1000; i++) {
-    const file = path.join(dir, i === 1 ? name : `${stem}（${i}）${ext}`);
-    try {
-      await copyFile(source, file, fsConstants.COPYFILE_EXCL);
-      return file;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
-        await rm(file, { force: true }).catch(() => {});
-        throw error;
-      }
-    }
-  }
-  throw new Error(`「${name}」重名的文件太多`);
 }
 
 /** A new change: it can be undone, and what was undone before can no longer be redone. */

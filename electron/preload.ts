@@ -20,7 +20,7 @@ const bridge: DocStudioBridge = {
   openExternal: (docId) => ipcRenderer.invoke("docs:openExternal", docId),
   revealOriginal: (docId) => ipcRenderer.invoke("docs:revealOriginal", docId),
   relocate: (docId) => ipcRenderer.invoke("docs:relocate", docId),
-  createBlank: (kind, name, dir) => ipcRenderer.invoke("docs:createBlank", kind, name, dir),
+  createBlank: (kind, name) => ipcRenderer.invoke("docs:createBlank", kind, name),
   clientApp: (docId) => ipcRenderer.invoke("docs:clientApp", docId),
   onExternalImported: (cb) => {
     const listener = (_e: unknown, info: ExternalImport) => cb(info);
@@ -37,6 +37,8 @@ const bridge: DocStudioBridge = {
     redo: (docId) => ipcRenderer.invoke("drafts:redo", docId),
     accept: (docId, expected) => ipcRenderer.invoke("drafts:accept", docId, expected),
     reject: (docId, entryId, blockId) => ipcRenderer.invoke("drafts:reject", docId, entryId, blockId),
+    saveVersion: (docId, name) => ipcRenderer.invoke("drafts:saveVersion", docId, name),
+    nextVersionName: (docId) => ipcRenderer.invoke("drafts:nextVersionName", docId),
     restoreBackup: (docId, backupId) => ipcRenderer.invoke("drafts:restoreBackup", docId, backupId),
     summary: () => ipcRenderer.invoke("drafts:summary"),
     onChanged: (cb) => {
@@ -56,28 +58,6 @@ const bridge: DocStudioBridge = {
     return () => ipcRenderer.removeListener("menu:command", listener);
   },
   revealWorkspace: () => ipcRenderer.invoke("workspace:reveal"),
-  migrationNotice: () => ipcRenderer.invoke("app:migrationNotice"),
-  files: {
-    tree: () => ipcRenderer.invoke("fs:tree"),
-    open: (p) => ipcRenderer.invoke("fs:open", p),
-    rename: (p, name) => ipcRenderer.invoke("fs:rename", p, name),
-    move: (p, dest) => ipcRenderer.invoke("fs:move", p, dest),
-    mkdir: (parent, name) => ipcRenderer.invoke("fs:mkdir", parent, name),
-    trash: (p) => ipcRenderer.invoke("fs:trash", p),
-    duplicate: (p) => ipcRenderer.invoke("fs:duplicate", p),
-    reveal: (p) => ipcRenderer.invoke("fs:reveal", p),
-    onChanged: (cb) => {
-      const listener = () => cb();
-      ipcRenderer.on("fs:changed", listener);
-      return () => ipcRenderer.removeListener("fs:changed", listener);
-    },
-  },
-  revealFolder: () => ipcRenderer.invoke("folder:reveal"),
-  chooseFolder: () => ipcRenderer.invoke("folder:choose"),
-  recentFolders: () => ipcRenderer.invoke("folder:recent"),
-  switchFolder: (dir) => ipcRenderer.invoke("folder:switch", dir),
-  forgetFolder: (dir) => ipcRenderer.invoke("folder:forget", dir),
-  closeFolder: () => ipcRenderer.invoke("folder:close"),
   onDocsChanged: (cb) => {
     const listener = () => cb();
     ipcRenderer.on("docs:changed", listener);

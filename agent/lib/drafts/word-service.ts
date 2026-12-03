@@ -307,6 +307,12 @@ export class WordDraftService {
     return [];
   }
 
+  /** 存为版本: the document as it is now (changes not yet written are saved first), kept as a new document under it. */
+  async saveVersion(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
+    const warnings = await this.persist(docId);
+    return { meta: await this.docs.saveVersion(docId, name), warnings };
+  }
+
   /** Everything the preview needs: the current content, highlights and the draft's state. */
   async preview(docId: string) {
     const m = await this.load(docId);

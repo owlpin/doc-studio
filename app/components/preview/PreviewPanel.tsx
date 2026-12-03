@@ -1,4 +1,5 @@
-import { AlertCircle, Check, Columns2, Download, FileSpreadsheet, History, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Columns2, Download, FileSpreadsheet, History, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import { BLANK_PROMPTS } from "@/lib/blank";
 import { BACKSPACE_KEY, ENTER_KEY, isMac, MOD, modOnly, openLayer, typingText } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
 import { changeSummary, changeTime, HistoryPanel, type HistorySelection } from "./HistoryPanel";
+import { SaveVersionDialog } from "./SaveVersionDialog";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -33,23 +35,6 @@ function writeSplit(split: boolean) {
 }
 
 const HISTORY_KEY = "doc-studio.historyOpen";
-/** Documents whose first AI change the user was told about. */
-const AI_NOTICED_KEY = "doc-studio.aiEditNoticed";
-function readAiNoticed(): Set<string> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(AI_NOTICED_KEY) ?? "[]");
-    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-function writeAiNoticed(ids: Set<string>) {
-  try {
-    localStorage.setItem(AI_NOTICED_KEY, JSON.stringify([...ids].slice(-500)));
-  } catch {
-    // shown again next time: harmless
-  }
-}
 function readHistoryOpen(): boolean {
   try {
     return localStorage.getItem(HISTORY_KEY) === "1";
@@ -75,10 +60,11 @@ export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelecti
 
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
+const SAVE_VERSION_KEY = isMac ? "⌥⌘S" : "Ctrl+Alt+S";
 const AI_BUSY = "有 AI 对话正在修改文档，完成后再试";
 
-/** An operation running on a document: an edit (accept/reject/undo/restore…). */
-type Op = "edit";
+/** An operation running on a document: an edit (accept/reject/undo/restore…), or 存为版本. */
+type Op = "edit" | "version";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -185,18 +171,6 @@ function PreviewPanelImpl({
   const versus = versusId ? docs.find((d) => d.id === versusId) : undefined;
   // The history: every change is saved as it is made, keeping the content it replaced. Newest first.
   const history = doc ? docs.filter((d) => d.backupOf === doc.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
-  // The first time the AI changes a file the user brought in, say so: it went into the file itself.
-  const [aiNoticed, setAiNoticed] = useState(readAiNoticed);
-  const noticeAi = useCallback((id: string) => {
-    setAiNoticed((cur) => {
-      if (cur.has(id)) return cur;
-      const next = new Set(cur).add(id);
-      writeAiNoticed(next);
-      return next;
-    });
-  }, []);
-  const firstAiEdit =
-    doc && doc.source.kind === "import" && !aiNoticed.has(doc.id) && history.some((h) => h.change?.kind === "edit" && h.change.author !== "user");
   const [historyOpen, setHistoryOpenState] = useState(readHistoryOpen);
   const setHistoryOpen = useCallback((open: boolean) => {
     setHistoryOpenState(open);
@@ -318,6 +292,32 @@ function PreviewPanelImpl({
     onSave(doc.id, excel?.sheet);
   }
 
+  /** 存为版本: asks for a name (prefilled with "原名（版本 N）"), then copies the document as it is now. */
+  const [versionAsk, setVersionAsk] = useState<{ docId: string; ext: string; name: string | null } | null>(null);
+  function askVersion() {
+    if (!doc || !bridge) return;
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再存为版本");
+    const { id, ext } = doc;
+    const fallback = doc.name.replace(/\.[^.]+$/, "");
+    setVersionAsk({ docId: id, ext, name: null });
+    void bridge.drafts
+      .nextVersionName(id)
+      .catch(() => fallback)
+      .then((name) => setVersionAsk((cur) => (cur?.docId === id ? { ...cur, name } : cur)));
+  }
+  async function saveVersion(name: string) {
+    if (!versionAsk || !bridge) return;
+    const id = versionAsk.docId;
+    beginOp(id, "version");
+    try {
+      const { meta, warnings } = await bridge.drafts.saveVersion(id, name);
+      setVersionAsk(null);
+      flash(`已存为版本「${meta.name}」，在左侧列表的这个文档下面${warnings.length ? `（${warnings.join("；")}）` : ""}`);
+    } finally {
+      endOp(id);
+    }
+  }
+
   const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
   // Only what the user sees: a proposal the AI added meanwhile makes the backend refuse (shown as a notice).
   const accept = () => {
@@ -351,7 +351,9 @@ function PreviewPanelImpl({
   shortcuts.current = {
     menu: (cmd) => {
       if (!doc) return;
-      if (cmd === "saveAs") {
+      if (cmd === "saveVersion") {
+        if (!busy) askVersion();
+      } else if (cmd === "saveAs") {
         exportDoc();
       } else if (cmd === "openExternal") {
         onOpenExternal(doc.id);
@@ -391,7 +393,7 @@ function PreviewPanelImpl({
         <div className={cn("h-13 shrink-0", isMac && "[-webkit-app-region:drag]")} />
         <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-13 text-sm text-muted-foreground">
           {opening ? <Loader2 className="size-6 animate-spin opacity-60" /> : <FileSpreadsheet className="size-8 opacity-40" />}
-          {opening ? "正在打开…" : "在左侧选择或打开一个文档"}
+          {opening ? "正在打开…" : "在左侧选择或导入一个文档"}
         </div>
       </div>
     );
@@ -449,6 +451,7 @@ function PreviewPanelImpl({
             </TooltipTrigger>
             <TooltipContent>{mode === "review" ? "先接受或拒绝 AI 提议的修改，再另存为" : `把文件存到电脑上…（${SAVE_AS_KEY}）`}</TooltipContent>
           </Tooltip>
+          {(doc.format === "word" || doc.format === "excel") && <MoreMenu disabled={busy || mode === "review"} onSaveVersion={askVersion} />}
         </div>
       </div>
 
@@ -465,23 +468,6 @@ function PreviewPanelImpl({
               onAccept={accept}
               onReject={rejectChange}
             />
-          )}
-
-          {firstAiEdit && (
-            <div className="flex shrink-0 items-center gap-2 border-b bg-sky-500/10 px-3 py-1.5 text-xs">
-              <span className="min-w-0 flex-1">
-                AI 的修改已直接存进「<span className="font-medium">{doc.name}</span>」。原来的内容保留在历史里，随时可以撤销或恢复。
-              </span>
-              <Button variant="ghost" size="xs" disabled={busy || aiBusy || !drafted?.draft.canUndo} onClick={() => (noticeAi(doc.id), undo())}>
-                撤销
-              </Button>
-              <Button variant="ghost" size="xs" onClick={() => (noticeAi(doc.id), setHistoryOpen(true))}>
-                查看历史
-              </Button>
-              <Button variant="outline" size="xs" onClick={() => noticeAi(doc.id)}>
-                知道了
-              </Button>
-            </div>
           )}
 
           {picked && (
@@ -602,7 +588,44 @@ function PreviewPanelImpl({
           <HistoryPanel entries={history} selected={picked ? historySel : null} onSelect={setHistorySel} onClose={() => setHistoryOpen(false)} />
         )}
       </div>
+      <SaveVersionDialog
+        open={versionAsk !== null && versionAsk.docId === doc.id}
+        ext={versionAsk?.ext ?? doc.ext}
+        defaultName={versionAsk?.name ?? null}
+        onClose={() => setVersionAsk(null)}
+        onSave={saveVersion}
+      />
     </div>
+  );
+}
+
+/** Header "⋯" menu: the less frequent actions (存为版本). */
+function MoreMenu({ disabled, onSaveVersion }: { disabled: boolean; onSaveVersion: () => void }) {
+  return (
+    <DropdownMenu.Root>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DropdownMenu.Trigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label="更多">
+              <MoreHorizontal />
+            </Button>
+          </DropdownMenu.Trigger>
+        </TooltipTrigger>
+        <TooltipContent>更多</TooltipContent>
+      </Tooltip>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-48 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+          <DropdownMenu.Item
+            disabled={disabled}
+            onSelect={onSaveVersion}
+            className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-disabled:opacity-50 data-highlighted:bg-accent"
+          >
+            <span className="flex-1">存为版本…</span>
+            <span className="text-xs text-muted-foreground">{SAVE_VERSION_KEY}</span>
+          </DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 

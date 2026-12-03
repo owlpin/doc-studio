@@ -1,7 +1,6 @@
 /**
- * Conversations belong to a document (its id is the group key), or to the general group when no
- * document is open. (Before, a group was an original and every document derived from it, keyed by
- * `rootId`: see migrateGroupsPerDoc.) Each group remembers
+ * Conversations belong to a document group (the documents sharing a `rootId`: an original and the
+ * versions derived from it), or to the general group when no document is open. Each group remembers
  * its sessions in localStorage; on launch or when switching back, eve replays the group's current
  * session from the server (`resume`).
  */
@@ -95,35 +94,6 @@ export function migrateLegacySession(storage: KV | undefined = defaultStorage(),
   }
   try {
     storage.removeItem(LEGACY_KEY);
-  } catch {
-    // ignore
-  }
-}
-
-/** Set once the groups were split per document. */
-const PER_DOC_KEY = "doc-studio.sessions.perDoc";
-
-/**
- * Groups used to be keyed by `rootId` (an original and everything derived from it). The original keeps
- * its group (its id is the rootId); every other document of it continues the group's current
- * conversation, as it did. Runs once.
- */
-export function migrateGroupsPerDoc(docs: { id: string; rootId: string }[], storage: KV | undefined = defaultStorage(), now = Date.now()) {
-  try {
-    if (!storage || storage.getItem(PER_DOC_KEY)) return;
-  } catch {
-    return;
-  }
-  update(storage, (store) => {
-    for (const d of docs) {
-      if (d.rootId === d.id || store[d.id]) continue;
-      const root = store[d.rootId];
-      const entry = root?.current ? root.list?.find((e) => e.sessionId === root.current) : undefined;
-      if (entry) store[d.id] = { current: entry.sessionId, list: [{ ...entry, updatedAt: now }] };
-    }
-  });
-  try {
-    storage.setItem(PER_DOC_KEY, "1");
   } catch {
     // ignore
   }

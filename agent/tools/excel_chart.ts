@@ -1,10 +1,8 @@
 import { defineTool } from "eve/tools";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
-import path from "node:path";
+import { readFile, writeFile } from "node:fs/promises";
 import { z } from "zod";
-import { overwriteIfNoDraft } from "../lib/drafts/save-in-place";
-import { drafts, loadExcelDoc, loadSheet, store, toMarkdownTable } from "../lib/excel-context";
+import { derivedName } from "../lib/document-store";
+import { loadExcelDoc, loadSheet, store, toMarkdownTable } from "../lib/excel-context";
 import { buildChart, chartToTable, chartToolInputSchema } from "../lib/formats/excel/chart";
 import { addNativeCharts, chartOnSheet } from "../lib/formats/excel/native-chart";
 import type { SheetGrid } from "../lib/formats/excel/read";
@@ -17,7 +15,7 @@ export default defineTool({
   description:
     "基于工作表数据生成图表（柱状/折线/面积/饼图/散点），按横轴列分组聚合，图表直接显示给用户。" +
     "趋势用 line/area，对比用 bar，占比用 pie（分类不超过 8 个），相关性用 scatter。" +
-    "saveToWorkbook 为 true 时，直接在这个工作簿末尾追加一张工作表，放图表数据和一个 Excel 原生图表（可在 Excel / WPS 中编辑）；.xls / .csv 会在原文件旁边另存为 .xlsx。",
+    "saveToWorkbook 为 true 时，另外生成该工作簿的新版本：末尾追加一张工作表，放图表数据和一个 Excel 原生图表（可在 Excel / WPS 中编辑）。",
   inputSchema: chartToolInputSchema.extend({
     saveToWorkbook: z.boolean().optional().describe("用户要把图表放进 Excel 文件时设为 true"),
   }),
@@ -45,27 +43,26 @@ export default defineTool({
       formulaCount: 0,
       referencedSheets: [],
     };
-    // Written into the workbook itself, as one change in its history (undoable). A .xls / .csv becomes
-    // an .xlsx next to it (see DocumentStore.overwrite).
     const patching = doc.meta.ext === "xlsx" || doc.meta.ext === "xlsm";
-    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "doc-studio-chart-"));
-    const out = path.join(tmpDir, "chart.xlsx");
-    try {
-      if (patching) await writeAppendingSheets(doc.path, out, [{ name: chartSheet, grid: sheetGrid }]);
-      else await writeNewWorkbook(out, [...doc.wb.sheets.map((g) => ({ name: g.name, grid: g })), { name: chartSheet, grid: sheetGrid }]);
-      await writeFile(out, await addNativeCharts(await readFile(out), [laid.chart]));
-      const meta = await overwriteIfNoDraft(store(), drafts().drafts, docId, out, { kind: "edit", summary: `插入图表：${chart.title}`, author: "agent" }, patching ? doc.meta.ext : "xlsx");
-      if (!meta) throw new Error(`「${doc.meta.name}」刚有了新的修改，请稍后再把图表放进工作簿。`);
-      return { docId, sheet: grid.name, chart, name: meta.name, chartSheet };
-    } finally {
-      await rm(tmpDir, { recursive: true, force: true });
-    }
+    const meta = await store().create({
+      name: derivedName(doc.meta.name, "含图表"),
+      ext: "xlsx",
+      parentIds: [docId],
+      tool: "excel_chart",
+      summary: `插入图表：${chart.title}`,
+      write: async (out) => {
+        if (patching) await writeAppendingSheets(doc.path, out, [{ name: chartSheet, grid: sheetGrid }]);
+        else await writeNewWorkbook(out, [...doc.wb.sheets.map((g) => ({ name: g.name, grid: g })), { name: chartSheet, grid: sheetGrid }]);
+        await writeFile(out, await addNativeCharts(await readFile(out), [laid.chart]));
+      },
+    });
+    return { docId, sheet: grid.name, chart, newDocId: meta.id, name: meta.name, chartSheet };
   },
   toModelOutput(out) {
     const t = chartToTable(out.chart);
     const saved =
-      "chartSheet" in out && out.chartSheet
-        ? `\n已把图表放进「${out.name}」（docId ${out.docId}）：图表和数据在新工作表「${out.chartSheet}」。这次修改记入了文档历史，用户可以撤销。`
+      "newDocId" in out && out.newDocId
+        ? `\n已生成含图表的新工作簿「${out.name}」（docId ${out.newDocId}）：图表和数据在工作表「${out.chartSheet}」，原文件不变。`
         : "";
     return {
       type: "text",

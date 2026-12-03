@@ -61,15 +61,27 @@ export function startMention(text: string, caret: number): { text: string; caret
 export type MentionRow<T> = { doc: T; child: boolean };
 
 /**
- * The picker's rows: the documents whose name matches, the open one first, then the newest.
- * (`child` is always false now that documents no longer nest; kept for the picker's layout.)
+ * The picker's rows, grouped like the document panel: each original, then its versions indented.
+ * A group shows when any of its documents matches (its original always heads it, for context);
+ * the open document's group first, then the newest originals.
  */
-export function groupDocs<T extends MentionDoc>(docs: T[], query: string, activeId?: string | null): MentionRow<T>[] {
+export function groupDocs<T extends MentionDoc & { rootId?: string }>(docs: T[], query: string, activeId?: string | null): MentionRow<T>[] {
   const q = query.toLowerCase();
-  return docs
-    .filter((d) => d.name.toLowerCase().includes(q))
-    .sort((a, b) => Number(b.id === activeId) - Number(a.id === activeId) || (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))
-    .map((doc) => ({ doc, child: false }));
+  const hit = (d: T) => d.name.toLowerCase().includes(q);
+  const ids = new Set(docs.map((d) => d.id));
+  const rootOf = (d: T) => (d.rootId && ids.has(d.rootId) ? d.rootId : d.id);
+  const members = new Map<string, T[]>();
+  for (const d of docs) members.set(rootOf(d), [...(members.get(rootOf(d)) ?? []), d]);
+  const active = docs.find((d) => d.id === activeId);
+  const activeRoot = active ? rootOf(active) : undefined;
+  return [...members.entries()]
+    .map(([id, all]) => ({ root: all.find((d) => d.id === id)!, children: all.filter((d) => d.id !== id) }))
+    .filter((g) => hit(g.root) || g.children.some(hit))
+    .sort(
+      (a, b) =>
+        Number(b.root.id === activeRoot) - Number(a.root.id === activeRoot) || (b.root.createdAt ?? "").localeCompare(a.root.createdAt ?? ""),
+    )
+    .flatMap((g) => [{ doc: g.root, child: false }, ...g.children.filter((d) => !q || hit(d)).map((doc) => ({ doc, child: true }))]);
 }
 
 /**

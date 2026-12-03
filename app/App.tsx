@@ -3,7 +3,7 @@ import { FileUp } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ChatPanel, type ChatPanelHandle } from "@/components/chat/ChatPanel";
 import { DocumentPanel } from "@/components/docs/DocumentPanel";
-import { PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
+import { type CompareRequest, PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import {
   ResizableHandle,
@@ -21,18 +21,11 @@ import { type ContextSelection, type PinnedSelection, pinSelection, toContextSel
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
 import { markOnboardingDone, shouldShowOnboarding } from "@/lib/onboarding";
-import { readRecent, removeRecent, touchRecent } from "@/lib/recent";
 import { Tour } from "@/components/onboarding/Tour";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
-import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateGroupsPerDoc, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
+import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
 
-/** The key background activity is filed under for a document (its conversation group). */
-const activityKey = (doc: DocMeta) => doc.id;
-
-/** The folder the window shows (main.ts puts it in the URL; switching folders reloads the page). */
-const WINDOW_FOLDER = new URLSearchParams(location.search).get("folder") ?? "";
-/** Per folder: each folder reopens its own last document. */
-const LAST_DOC_KEY = WINDOW_FOLDER ? `doc-studio.lastDoc:${WINDOW_FOLDER}` : "doc-studio.lastDoc";
+const LAST_DOC_KEY = "doc-studio.lastDoc";
 function readLastDoc(): string | null {
   try {
     return localStorage.getItem(LAST_DOC_KEY);
@@ -59,15 +52,6 @@ export function App() {
   const [restoredId] = useState(() => (/doc=d_/.test(location.hash) ? null : readLastDoc()));
   const [activeId, setActiveId] = useState<string | null>(() => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? restoredId);
   useEffect(() => writeLastDoc(activeId), [activeId]);
-  // 最近: the documents used lately, wherever they are (the sidebar's main list).
-  const [recent, setRecent] = useState<string[]>([]);
-  useEffect(() => {
-    if (docsLoaded) setRecent((cur) => (cur.length ? cur : readRecent(allDocs.filter((d) => !d.backupOf && !d.external))));
-  }, [docsLoaded, allDocs]);
-  useEffect(() => {
-    if (activeId && allDocs.some((d) => d.id === activeId)) setRecent(touchRecent(activeId));
-  }, [activeId, allDocs]);
-  const onRemoveRecent = useCallback((id: string) => setRecent(removeRecent(id)), []);
   const [notice, setNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() =>
@@ -92,14 +76,9 @@ export function App() {
     if (!settingsOpen) refreshModelState();
   }, [settingsOpen, refreshModelState]);
   const activeDoc = docs.find((d) => d.id === activeId);
+  const [compareRequest, setCompareRequest] = useState<CompareRequest | null>(null);
   const activeBlank = isBlankDoc(activeDoc, activeDoc ? drafts[activeDoc.id] : null);
   const [newKind, setNewKind] = useState<BlankKind | null>(null);
-  /** The folder a new document goes to (undefined: the file folder's top). */
-  const newDir = useRef<string | undefined>(undefined);
-  const onNew = useCallback((kind: BlankKind, dir?: string) => {
-    newDir.current = dir;
-    setNewKind(kind);
-  }, []);
   const [selection, setSelection] = useState<PreviewSelection | null>(null);
   const current = selection && selection.docId === activeId ? selection : null;
   /** What the agent gets as `selection`, and the chip shown above the input. */
@@ -211,19 +190,16 @@ export function App() {
     [],
   );
 
-  // Conversations belong to documents (one group per document); the chat panel is remounted per
-  // group. While the active document is still loading, the previous group stays.
+  // Conversations belong to document groups (an original and its derived versions share a rootId);
+  // the chat panel is remounted per group. While the active document is still loading, the previous
+  // group stays.
   useState(() => migrateLegacySession());
-  // Declared before the group effect below: it runs first in the commit the documents arrive in.
-  useEffect(() => {
-    if (docsLoaded) migrateGroupsPerDoc(allDocs);
-  }, [docsLoaded, allDocs]);
   const [groupKey, setGroupKey] = useState<string | null>(() => (activeId ? null : GENERAL_GROUP));
   /** A document the agent opened from a conversation: its group continues that conversation if it has none. */
   const carryRef = useRef<{ docId: string; sessionId: string } | null>(null);
   useEffect(() => {
     if (opening) return;
-    const next = activeDoc ? activeDoc.id : GENERAL_GROUP;
+    const next = activeDoc ? activeDoc.rootId : GENERAL_GROUP;
     if (next === groupKey) return;
     const carry = carryRef.current;
     if (carry && carry.docId === activeDoc?.id) bindGroup(next, carry.sessionId);
@@ -355,19 +331,6 @@ export function App() {
     noticeTimer.current = setTimeout(() => setNotice(null), Math.min(12_000, Math.max(4000, msg.length * 120)));
   }, []);
 
-  // After the upgrade: say once what 「从旧版迁移」 is.
-  useEffect(() => {
-    void bridge?.migrationNotice().then((n) => {
-      if (!n) return;
-      const parts = [
-        n.moved ? `以前只保存在 Doc Studio 里的 ${n.moved} 个文档（AI 生成的报告、存过的版本等）已放进文件夹「从旧版迁移」，可以像普通文件一样整理或删除` : "",
-        n.rebound ? `${n.rebound} 个以前导入的文件已重新关联到电脑上的原文件，「从旧版迁移」里多余的副本已移到废纸篓` : "",
-        n.kept.length ? `这些副本之后被改过，没有动：${n.kept.join("、")}` : "",
-      ].filter(Boolean);
-      flash(`升级后：${parts.join("；")}。`);
-    }, () => {});
-  }, [flash]);
-
   const actions = useMemo<DocActions>(
     () => ({
       openDoc: (id) => setActiveId(id),
@@ -410,7 +373,7 @@ export function App() {
 
   async function createBlank(kind: BlankKind, name: string) {
     if (!bridge) return;
-    const meta = await bridge.createBlank(kind, name, newDir.current);
+    const meta = await bridge.createBlank(kind, name);
     setNewKind(null);
     await refreshDocs();
     // A new document is a group of its own: the panel mounting for it takes the focus.
@@ -434,30 +397,20 @@ export function App() {
     setSettingsTab("model");
     setSettingsOpen(true);
   }, []);
-  /** A file of the folder clicked in the sidebar: bound to a document on first open. */
-  const onOpenFile = useCallback(
-    (p: string) => {
-      bridge?.files.open(p).then(
-        (meta) => {
-          void refreshDocs();
-          setActiveId(meta.id);
-        },
-        (e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "")),
-      );
-    },
-    [refreshDocs, flash],
-  );
+  const onCompare = useCallback((doc: DocMeta, parentId: string) => {
+    setActiveId(doc.id);
+    setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
+  }, []);
 
   async function onDrop(e: DragEvent) {
     e.preventDefault();
     setDragging(false);
     if (!bridge) return;
-    const { imported, errors, folders } = await bridge.importFiles([
+    const { imported, errors } = await bridge.importFiles([
       ...e.dataTransfer.files,
     ]);
     if (imported.length) setActiveId(imported[imported.length - 1]!.id);
-    const opened = folders.length ? `已打开文件夹：${folders.map((f) => f.split(/[\\/]/).pop()).join("、")}` : "";
-    const notes = [conversionNotes(imported), opened, ...errors].filter(Boolean);
+    const notes = [conversionNotes(imported), ...errors].filter(Boolean);
     if (notes.length) flash(notes.join("；"));
   }
 
@@ -466,17 +419,18 @@ export function App() {
       !bridge ||
       !window.confirm(
         doc.link
-          ? `从列表移除「${doc.name}」？（不会删除电脑上的文件，之后可以重新打开）`
-          : `移除「${doc.name}」？（这个文档只保存在 Doc Studio 中，移除后无法恢复）`,
+          ? `从列表移除「${doc.name}」？（不会删除电脑上的文件，之后可以重新导入）`
+          : `从工作区移除「${doc.name}」？（不会影响你电脑上的原始文件）`,
       )
     )
       return;
     await bridge.removeDoc(doc.id);
     // The group's last document: forget its conversations (they stay on the server).
-    // Its conversations go with it (they stay on the server).
-    droppedGroups.current.add(doc.id);
-    dropGroup(doc.id);
-    for (const w of Object.values(watched)) if (w.groupKey === doc.id) stopWatching(w.sessionId);
+    if (!docs.some((d) => d.id !== doc.id && d.rootId === doc.rootId)) {
+      droppedGroups.current.add(doc.rootId);
+      dropGroup(doc.rootId);
+      for (const w of Object.values(watched)) if (w.groupKey === doc.rootId) stopWatching(w.sessionId);
+    }
     setActiveId((cur) => (cur === doc.id ? null : cur));
   }, [docs, watched, stopWatching]);
   const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);
@@ -536,15 +490,12 @@ export function App() {
                 drafts={drafts}
                 activeId={activeId}
                 onSelect={setActiveId}
-                onOpenFile={onOpenFile}
-                recent={recent}
-                onRemoveRecent={onRemoveRecent}
+                onCompare={onCompare}
                 onImport={onImport}
-                onNew={onNew}
+                onNew={setNewKind}
                 onRemove={onRemove}
                 onSettings={openSettings}
                 activity={activity}
-                activityKey={activityKey}
               />
             </ResizablePanel>
 
@@ -607,6 +558,7 @@ export function App() {
                   onAskAI={focusChat}
                   blank={activeBlank}
                   docs={allDocs}
+                  compareRequest={compareRequest}
                   aiBusy={aiBusy}
                   hasSelection={current !== null}
                   onPinSelection={pinCurrent}
@@ -620,7 +572,7 @@ export function App() {
           <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
             <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-primary/50 px-16 py-12 text-sm">
               <FileUp className="size-8" />
-              松开以打开 Excel / CSV / Word 或文件夹
+              松开以导入 Excel / CSV / Word
             </div>
           </div>
         )}

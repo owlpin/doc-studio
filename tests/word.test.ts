@@ -345,6 +345,7 @@ describe("word drafts and edit tools", async () => {
   const { wordDrafts } = await import("../agent/lib/word-context");
   const editTool = (await import("../agent/tools/word_edit")).default as any;
   const formatTool = (await import("../agent/tools/word_format")).default as any;
+  const saveTool = (await import("../agent/tools/word_save_version")).default as any;
   const readTool = (await import("../agent/tools/word_read")).default as any;
   const ctx = { abortSignal: new AbortController().signal } as any;
   const run = async (tool: any, input: unknown) => {
@@ -391,11 +392,13 @@ describe("word drafts and edit tools", async () => {
     const fmt = await run(formatTool, { docId, role: "h1", paragraph: { role: "h2" } });
     expect(fmt.out.status).toBe("applied");
 
-    // Changes not yet written are saved to the document itself.
-    await wordDrafts().persist(docId);
+    const saved = await run(saveTool, { docId });
+    expect(saved.out.name).toBe("报告（版本 1）.docx");
+    // Changes not yet written are saved to the document first; the version is a copy of it.
     expect(await wordDrafts().drafts.read(docId)).toBeNull();
     expect((await fs.readFile(s.filePath(await s.get(docId)))).equals(original)).toBe(false);
-    const doc = await readDocx(s.filePath(await s.get(docId)));
+    expect(await s.get(saved.out.newDocId)).toMatchObject({ source: { kind: "derived", parentIds: [docId], tool: "version" } });
+    const doc = await readDocx(s.filePath(await s.get(saved.out.newDocId)));
     const texts = doc.blocks.filter((b) => b.type === "p").map((b) => paraText(p(b)));
     expect(texts).toContain("本季度收入大幅增长 20%，详见官网⟦脚注1⟧。");
     expect(texts).toContain("收入结构持续优化。");

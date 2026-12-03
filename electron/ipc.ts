@@ -3,14 +3,12 @@ import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createBlankDoc } from "../agent/lib/blank";
-import { DocumentStore, isInside, type DocMeta } from "../agent/lib/document-store";
+import { DocumentStore, type DocMeta } from "../agent/lib/document-store";
 import { IMPORT_FILTERS, IMPORTABLE_EXTENSIONS, REFERENCE_FILTERS } from "../agent/lib/formats/registry";
 import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
-import { FilesFolder } from "./files-folder";
-import { takeMigrationNotice } from "./migrate-to-folder";
 import { LinkConflictError, LinkedFiles } from "./linked-files";
 import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
@@ -47,10 +45,6 @@ export function registerIpc(opts: {
   appUrl: string;
   /** Sample files offered on first launch. */
   samplesDir: string;
-  /** The folder the window falls back to when its folder is closed (~/Documents/Doc Studio). */
-  defaultFolder: string;
-  /** Show `dir` in the window (it becomes the current folder). */
-  openFolder: (dir: string) => void;
 }) {
   const { store } = opts;
   // Parsing, replaying and saving spreadsheets is CPU-heavy: it runs in a worker thread.
@@ -83,82 +77,18 @@ export function registerIpc(opts: {
   void linked.start().catch((e) => console.error("[doc-studio] checking linked files:", e));
   // Back from another app (Finder, Word…): look at the originals again.
   app.on("browser-window-focus", () => void linked.checkAll().catch(() => {}));
-  /** Drop a document from the app: its drafts, client session, index and backups (its file stays). */
-  const forget = async (docId: string) => {
-    await drafts.call("drop", docId);
-    // A copy still open in the client must not keep the document from being deleted.
-    await external.forget(docId).catch((e) => console.error("[doc-studio] ending the client session:", e));
-    await store.remove(docId);
-    // Its backups go with it: nothing else shows them.
-    for (const b of (await store.list()).filter((d) => d.backupOf === docId)) await store.remove(b.id);
-  };
-  // The folder shown: its tree, changes made in Finder / Explorer, and file operations. One per folder
-  // (another known one only to trash a file of it), watched until another folder is shown.
-  const folders = new Map<string, FilesFolder>();
-  const filesFor = (dir: string) => {
-    const root = path.resolve(dir);
-    let f = folders.get(root);
-    if (!f) {
-      f = new FilesFolder({
-        root,
-        store,
-        trash: (p) => shell.trashItem(p),
-        forget,
-        track: (docId) => linked.track(docId),
-        onChanged: () => broadcast("fs:changed", root),
-      });
-      folders.set(root, f);
-      void f.start().catch((e) => console.error("[doc-studio] watching the folder:", e));
-    }
-    return f;
-  };
-  /** The folder shown (the current one). */
-  const folderOf = async (_e?: Electron.IpcMainInvokeEvent) => {
-    const dir = await store.filesFolder();
-    if (!dir) throw new Error("还没有设置文件夹");
-    return path.resolve(dir);
-  };
-  const filesOf = async (e: Electron.IpcMainInvokeEvent) => filesFor(await folderOf(e));
-  /** `dir` is shown now: stop watching the others. */
-  const folderShown = (dir: string) => {
-    const shown = path.resolve(dir);
-    for (const [root, f] of folders)
-      if (root !== shown) {
-        f.close();
-        folders.delete(root);
-      }
-  };
   app.on("will-quit", () => {
     external.close();
     linked.close();
-    for (const f of folders.values()) f.close();
   });
   const importLinked = async (p: string) => {
-    const meta = await store.openFile(p);
+    const meta = await store.importFile(p, { link: true });
     if (meta.link) await linked.track(meta.id).catch(() => {});
     return meta;
   };
-  /**
-   * Open files picked or dropped: each bound to a document (in the tree when inside the folder shown,
-   * else under 最近). A file never brings its folder along: only 打开文件夹 opens a folder.
-   */
-  const openFiles = async (files: string[]) => {
-    const here: DocMeta[] = [];
-    const errors: string[] = [];
-    for (const p of files) {
-      try {
-        here.push(await importLinked(p));
-      } catch (error) {
-        errors.push(`${path.basename(p)}：${(error as Error).message}`);
-      }
-    }
-    return { here, errors };
-  };
-  handle("docs:createBlank", async (e, kind: string, name: string, dir?: unknown) => {
+  handle("docs:createBlank", (_e, kind: string, name: string) => {
     if (kind !== "word" && kind !== "excel") throw new Error(`不支持新建 ${kind} 文档`);
-    const folder = await folderOf(e);
-    const into = typeof dir === "string" && path.isAbsolute(dir) && isInside(folder, dir) ? path.resolve(dir) : folder;
-    return createBlankDoc(store, kind, String(name ?? ""), into);
+    return createBlankDoc(store, kind, String(name ?? ""));
   });
   handle("docs:openExternal", async (_e, docId: string) => {
     const meta = await store.get(String(docId));
@@ -197,14 +127,12 @@ export function registerIpc(opts: {
   handle("docs:importDialog", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)!;
     const res = await dialog.showOpenDialog(win, {
-      title: "打开文件",
+      title: "导入文件",
       properties: ["openFile", "multiSelections"],
       filters: IMPORT_FILTERS,
     });
     if (res.canceled) return [];
-    const { here, errors } = await openFiles(res.filePaths);
-    if (errors.length && !here.length) throw new Error(errors.join("；"));
-    return here;
+    return Promise.all(res.filePaths.map((p) => importLinked(p)));
   });
   // Files referenced in a chat message: copied in (the agent's tools read workspace documents) but
   // marked `external`, so they stay out of the document list.
@@ -224,21 +152,13 @@ export function registerIpc(opts: {
     );
   });
 
-  // Paths dropped on the window. The renderer could send any path: a folder is shown instead of the
-  // current one; otherwise only regular files of an importable type.
-  handle("docs:importPaths", async (e, paths: unknown) => {
-    const files: string[] = [];
+  // Paths dropped on the window. The renderer could send any path: only regular files of an importable type.
+  handle("docs:importPaths", async (_e, paths: unknown) => {
+    const imported = [];
     const errors: string[] = [];
-    const opened: string[] = [];
     for (const p of Array.isArray(paths) ? paths : []) {
       if (typeof p !== "string" || !p || !path.isAbsolute(p)) {
         errors.push(`${String(p)}：不是有效的文件路径`);
-        continue;
-      }
-      // A folder dropped on the window: shown instead of the current one.
-      if ((await stat(p).catch(() => null))?.isDirectory()) {
-        opts.openFolder(p);
-        opened.push(p);
         continue;
       }
       const ext = path.extname(p).slice(1).toLowerCase();
@@ -246,36 +166,21 @@ export function registerIpc(opts: {
         errors.push(`${path.basename(p)}：不支持的文件类型${ext ? ` .${ext}` : ""}（支持：${IMPORTABLE_EXTENSIONS.join(", ")}）`);
         continue;
       }
-      if (!(await stat(p).catch(() => null))?.isFile()) {
-        errors.push(`${path.basename(p)}：不是文件`);
-        continue;
+      try {
+        if (!(await stat(p)).isFile()) throw new Error("不是文件");
+        imported.push(await importLinked(p));
+      } catch (error) {
+        errors.push(`${path.basename(p)}：${(error as Error).message}`);
       }
-      files.push(p);
     }
-    const r = await openFiles(files);
-    return { imported: r.here, errors: [...errors, ...r.errors], folders: opened };
+    return { imported, errors };
   });
 
   // First launch: "用示例试试" imports the bundled samples (spreadsheet first).
-  handle("docs:importSamples", async (e) => {
-    const into = await folderOf(e).catch(() => undefined);
+  handle("docs:importSamples", async () => {
     const names = (await readdir(opts.samplesDir)).filter((n) => !n.startsWith(".")).sort((a, b) => Number(b.endsWith(".xlsx")) - Number(a.endsWith(".xlsx")));
     const imported: DocMeta[] = [];
-    // Copied into the file folder (when set) like any new document, so they show in the tree.
-    for (const n of names)
-      imported.push(
-        into
-          ? await store.create({
-              dir: into,
-              name: n,
-              ext: path.extname(n).slice(1).toLowerCase(),
-              parentIds: [],
-              tool: "sample",
-              summary: "示例文件",
-              write: (out) => copyFile(path.join(opts.samplesDir, n), out),
-            })
-          : await store.importFile(path.join(opts.samplesDir, n)),
-      );
+    for (const n of names) imported.push(await store.importFile(path.join(opts.samplesDir, n)));
     return imported;
   });
 
@@ -337,6 +242,11 @@ export function registerIpc(opts: {
   handle("drafts:restoreBackup", (_e, docId: string, backupId: string) =>
     thenPush(String(docId), () => drafts.call("restoreBackup", String(docId), String(backupId))),
   );
+  // 存为版本: a new document copied from this one (accepting nothing: pending changes stay here).
+  handle("drafts:saveVersion", (_e, docId: string, name?: string) =>
+    drafts.call("saveVersion", String(docId), typeof name === "string" ? name : undefined),
+  );
+  handle("drafts:nextVersionName", (_e, docId: string) => drafts.call("nextVersionName", String(docId)));
   handle("drafts:summary", () => drafts.call("summary"));
 
 
@@ -369,72 +279,20 @@ export function registerIpc(opts: {
     return res.filePath;
   });
 
-  // A document in the folder goes to the trash with its file; one elsewhere only leaves the app.
   handle("docs:remove", async (_e, docId: string) => {
-    const meta = await store.get(String(docId));
-    const home = meta.link && !meta.link.missing ? (await store.knownFolders()).find((k) => isInside(k, meta.link!.path)) : undefined;
-    if (home) return filesFor(home).trash(meta.link!.path);
-    await forget(meta.id);
-  });
-
-  handle("app:migrationNotice", () => takeMigrationNotice(store));
-  handle("fs:tree", async (e) => (await filesOf(e)).tree());
-  handle("fs:open", async (e, file: unknown) => (await filesOf(e)).open(file as string));
-  handle("fs:rename", async (e, file: unknown, name: unknown) => (await filesOf(e)).rename(file as string, String(name ?? "")));
-  handle("fs:move", async (e, file: unknown, dest: unknown) => (await filesOf(e)).move(file as string, dest as string));
-  handle("fs:mkdir", async (e, parent: unknown, name: unknown) => (await filesOf(e)).mkdir(parent as string, typeof name === "string" ? name : undefined));
-  handle("fs:trash", async (e, file: unknown) => (await filesOf(e)).trash(file as string));
-  handle("fs:duplicate", async (e, file: unknown) => (await filesOf(e)).duplicate(file as string));
-  handle("fs:reveal", async (e, file: unknown) => {
-    const folder = await folderOf(e);
-    if (typeof file !== "string" || !isInside(folder, path.resolve(file))) throw new Error("只能显示文件夹里的文件");
-    shell.showItemInFolder(path.resolve(file));
+    await drafts.call("drop", docId);
+    // A copy still open in the client must not keep the document from being deleted.
+    await external.forget(docId).catch((e) => console.error("[doc-studio] ending the client session:", e));
+    await store.remove(docId);
+    // Its backups go with it: nothing else shows them.
+    for (const b of (await store.list()).filter((d) => d.backupOf === docId)) await store.remove(b.id);
   });
   handle("workspace:reveal", async () => {
     await mkdir(store.docsDir, { recursive: true });
     await shell.openPath(store.root);
   });
-  handle("folder:reveal", async (e) => {
-    const dir = await folderOf(e);
-    await mkdir(dir, { recursive: true });
-    const error = await shell.openPath(dir);
-    if (error) throw new Error(error);
-  });
-  // 打开文件夹 / 更换文件夹: show another folder.
-  handle("folder:choose", async (e) => {
-    const dir = await pickFolder(BrowserWindow.fromWebContents(e.sender), "打开文件夹", await folderOf(e).catch(() => undefined));
-    if (!dir) return null;
-    opts.openFolder(dir);
-    return dir;
-  });
-  handle("folder:recent", async () => {
-    const all = await store.knownFolders();
-    const exists = await Promise.all(all.map(async (d) => (await stat(d).catch(() => null))?.isDirectory() ?? false));
-    return { folders: all.filter((_d, i) => exists[i]).slice(0, 12), defaultFolder: path.resolve(opts.defaultFolder) };
-  });
-  // Off 最近的文件夹 (the folder and its files stay). Not the folder shown: close it instead.
-  handle("folder:forget", async (e, dir: unknown) => {
-    if (typeof dir !== "string" || !path.isAbsolute(dir)) throw new Error("无效的路径");
-    if (path.resolve(dir) === (await folderOf(e).catch(() => ""))) throw new Error("这个文件夹正在显示，请用「关闭这个文件夹」");
-    await store.forgetFolder(dir);
-  });
-  // 关闭这个文件夹: back to the default folder, and the folder leaves 最近的文件夹.
-  handle("folder:close", async (e) => {
-    const dir = await folderOf(e);
-    const fallback = path.resolve(opts.defaultFolder);
-    if (path.resolve(dir) === fallback) throw new Error("这是默认文件夹，不能关闭");
-    await store.forgetFolder(dir, fallback);
-    opts.openFolder(fallback);
-  });
-  // Only a folder opened before: the renderer can't make the window show an arbitrary path.
-  handle("folder:switch", async (_e, dir: unknown) => {
-    const known = await store.knownFolders();
-    if (typeof dir !== "string" || !known.includes(path.resolve(dir))) throw new Error("没有打开过这个文件夹");
-    opts.openFolder(dir);
-  });
 
-  const view = async () =>
-    settings.settingsView({ isDev: opts.isDev, workspace: store.root, filesFolder: await store.filesFolder(), appVersion: app.getVersion() });
+  const view = () => settings.settingsView({ isDev: opts.isDev, workspace: store.root, appVersion: app.getVersion() });
   const openUrl = (url: string) => {
     if (/^https:\/\//.test(url)) void shell.openExternal(url);
   };
@@ -479,10 +337,8 @@ export function registerIpc(opts: {
     return { balance, credits };
   });
   return {
-    folderShown,
     /** A document's file was replaced (e.g. the agent's autosave): a bound original gets the new content. */
-    // track, not just check: a document the agent just created is bound to a file in a folder not yet watched.
-    onDocSaved: (docId: string) => void linked.track(docId).catch((e) => broadcast("docs:externalError", (e as Error).message)),
+    onDocSaved: (docId: string) => void linked.check(docId).catch((e) => broadcast("docs:externalError", (e as Error).message)),
   };
 }
 
@@ -530,11 +386,4 @@ export async function watchDocs(store: DocumentStore, onDocSaved?: (docId: strin
     );
   });
   return [docsWatcher, draftsWatcher];
-}
-
-/** Ask for a folder (null when cancelled). */
-export async function pickFolder(win: BrowserWindow | null, title: string, defaultPath?: string): Promise<string | null> {
-  const options: Electron.OpenDialogOptions = { title, defaultPath, buttonLabel: "打开", properties: ["openDirectory", "createDirectory"] };
-  const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
-  return res.canceled || !res.filePaths[0] ? null : res.filePaths[0];
 }
