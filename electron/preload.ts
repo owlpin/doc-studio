@@ -56,6 +56,7 @@ const bridge: DocStudioBridge = {
     return () => ipcRenderer.removeListener("menu:command", listener);
   },
   revealWorkspace: () => ipcRenderer.invoke("workspace:reveal"),
+  migrationNotice: () => ipcRenderer.invoke("app:migrationNotice"),
   files: {
     tree: () => ipcRenderer.invoke("fs:tree"),
     open: (p) => ipcRenderer.invoke("fs:open", p),

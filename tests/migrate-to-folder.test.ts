@@ -8,7 +8,7 @@ const dir = await tmpDir();
 process.env.DOC_STUDIO_WORKSPACE = path.join(dir, "ws");
 
 const { DocumentStore } = await import("../agent/lib/document-store");
-const { migrateToFolder, MIGRATION_DIR } = await import("../electron/migrate-to-folder");
+const { migrateToFolder, MIGRATION_DIR, takeMigrationNotice } = await import("../electron/migrate-to-folder");
 
 const store = new DocumentStore();
 const folder = path.join(dir, "文件夹");
@@ -51,5 +51,9 @@ describe("migration to the file folder", () => {
     // Once only.
     await made("之后.csv", "c\n");
     expect(await migrateToFolder(store)).toMatchObject({ skipped: true });
+
+    // The user is told once.
+    expect(await takeMigrationNotice(store)).toEqual({ moved: 2, dir: into });
+    expect(await takeMigrationNotice(store)).toBeNull();
   });
 });

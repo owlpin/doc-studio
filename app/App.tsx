@@ -355,6 +355,16 @@ export function App() {
     noticeTimer.current = setTimeout(() => setNotice(null), Math.min(12_000, Math.max(4000, msg.length * 120)));
   }, []);
 
+  // After the upgrade: say once what 「从旧版迁移」 is.
+  useEffect(() => {
+    void bridge?.migrationNotice().then((n) => {
+      if (n)
+        flash(
+          `升级后，以前只保存在 Doc Studio 里的 ${n.moved} 个文档（AI 生成的报告、存过的版本等）已放进文件夹「从旧版迁移」，可以像普通文件一样整理或删除。`,
+        );
+    }, () => {});
+  }, [flash]);
+
   const actions = useMemo<DocActions>(
     () => ({
       openDoc: (id) => setActiveId(id),

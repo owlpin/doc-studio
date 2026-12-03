@@ -246,6 +246,8 @@ export type DocStudioBridge = {
   /** App menu commands (⌘S save, ⌘O import, ⌘N new conversation…); each panel handles its own. */
   onMenuCommand(cb: (cmd: MenuCommand) => void): () => void;
   revealWorkspace(): Promise<void>;
+  /** Once after the upgrade moved app-only documents to 「从旧版迁移」: how many, and that folder. */
+  migrationNotice(): Promise<{ moved: number; dir: string } | null>;
   /** The file folder shown in the sidebar. Paths must be inside it. */
   files: {
     tree(): Promise<FileTree>;

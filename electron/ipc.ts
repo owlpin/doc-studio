@@ -10,6 +10,7 @@ import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
 import { FilesFolder } from "./files-folder";
+import { takeMigrationNotice } from "./migrate-to-folder";
 import { folderForFile, windowFolders } from "./window-folders";
 import { LinkConflictError, LinkedFiles } from "./linked-files";
 import * as owlpin from "./owlpin-account";
@@ -397,6 +398,7 @@ export function registerIpc(opts: {
 
   // With the folders of the open windows: a file in one of them shows in that window's tree, any other
   // file outside this window's folder under 单独打开的文件.
+  handle("app:migrationNotice", () => takeMigrationNotice(store));
   handle("fs:tree", async (e) => ({ ...(await (await filesOf(e)).tree()), open: windowFolders.all() }));
   handle("fs:open", async (e, file: unknown) => (await filesOf(e)).open(file as string));
   handle("fs:rename", async (e, file: unknown, name: unknown) => (await filesOf(e)).rename(file as string, String(name ?? "")));

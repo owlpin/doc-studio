@@ -12,6 +12,24 @@ const FLAG = "migrated.json";
 
 export type MigrationResult = { moved: number; failed: string[]; skipped?: true };
 
+/**
+ * Once after a migration that moved files: how many and where (the flag then records it was told), so
+ * the user learns what 「从旧版迁移」 holds. Null when there is nothing (left) to tell.
+ */
+export async function takeMigrationNotice(store: DocumentStore): Promise<{ moved: number; dir: string } | null> {
+  const flag = path.join(store.root, FLAG);
+  let rec: { moved?: number; noticed?: boolean } & Record<string, unknown>;
+  try {
+    rec = JSON.parse(await readFile(flag, "utf8"));
+  } catch {
+    return null;
+  }
+  const folder = await store.filesFolder();
+  if (!rec.moved || rec.noticed || !folder) return null;
+  await writeFile(flag, JSON.stringify({ ...rec, noticed: true }, null, 2));
+  return { moved: rec.moved, dir: path.join(folder, MIGRATION_DIR) };
+}
+
 export async function migrateToFolder(store: DocumentStore): Promise<MigrationResult> {
   const flag = path.join(store.root, FLAG);
   if (await readFile(flag).then(() => true, () => false)) return { moved: 0, failed: [], skipped: true };
