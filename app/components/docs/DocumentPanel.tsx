@@ -10,6 +10,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  FolderX,
   FolderSearch,
   Loader2,
   MessageCircleQuestion,
@@ -107,7 +108,8 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
   }, [docs, recent]);
   const [showAllRecent, setShowAllRecent] = useState(false);
   const shownRecent = showAllRecent ? recentDocs : recentDocs.slice(0, RECENT_SHOWN);
-  const [folderList, setFolderList] = useState<string[]>([]);
+  const [folderList, setFolderList] = useState<{ folders: string[]; defaultFolder: string }>({ folders: [], defaultFolder: "" });
+  const loadFolders = () => void bridge?.recentFolders().then(setFolderList, () => setFolderList({ folders: [], defaultFolder: "" }));
   const active = docs.find((d) => d.id === activeId);
   const activePath = active?.link && !active.link.missing ? active.link.path : null;
 
@@ -272,7 +274,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                 onClick={() => setSelectedDir(root)}
                 {...dropTarget(root, move)}
               >
-                <DropdownMenu.Root onOpenChange={(open) => open && void bridge?.recentFolders().then(setFolderList, () => setFolderList([]))}>
+                <DropdownMenu.Root onOpenChange={(open) => open && loadFolders()}>
                   <DropdownMenu.Trigger asChild>
                     <button
                       type="button"
@@ -288,18 +290,45 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                   <DropdownMenu.Portal>
                     <DropdownMenu.Content align="start" sideOffset={4} className={cn(MENU_CLASS, "max-w-80")}>
                       <DropdownMenu.Label className="px-2 py-1 text-[11px] text-muted-foreground">最近的文件夹</DropdownMenu.Label>
-                      {folderList.map((f) => (
-                        <MenuItem
+                      {folderList.folders.map((f) => (
+                        <DropdownMenu.Item
                           key={f}
-                          icon={f === root ? <Check /> : <span className="size-4" />}
-                          label={basename(f)}
                           title={f}
                           onSelect={() => f !== root && void bridge?.switchFolder(f).catch(fail)}
-                        />
+                          className="group/item flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent [&_svg]:size-4"
+                        >
+                          {f === root ? <Check /> : <span className="size-4 shrink-0" />}
+                          <span className="min-w-0 flex-1 truncate">{basename(f)}</span>
+                          {/* The folder shown here is closed below; the default one can't be removed. */}
+                          {f !== root && f !== folderList.defaultFolder && (
+                            <button
+                              type="button"
+                              aria-label={`从最近的文件夹中移除「${basename(f)}」`}
+                              title="从列表移除（不会删除文件夹）"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                e.preventDefault();
+                                void bridge?.forgetFolder(f).then(loadFolders, fail);
+                              }}
+                              className="invisible rounded p-0.5 text-muted-foreground group-hover/item:visible hover:bg-foreground/10 hover:text-foreground [&_svg]:size-3.5"
+                            >
+                              <X />
+                            </button>
+                          )}
+                        </DropdownMenu.Item>
                       ))}
                       <DropdownMenu.Separator className="my-1 h-px bg-border" />
                       <MenuItem icon={<FolderOpen />} label="打开文件夹…" onSelect={() => void bridge?.chooseFolder().catch(fail)} />
                       <MenuItem icon={<AppWindow />} label="在新窗口中打开文件夹…" onSelect={() => void bridge?.openFolder().catch(fail)} />
+                      {root !== folderList.defaultFolder && folderList.defaultFolder && (
+                        <MenuItem
+                          icon={<FolderX />}
+                          label="关闭这个文件夹"
+                          title={`回到默认文件夹「${basename(folderList.defaultFolder)}」，这个文件夹从列表中移除（不会删除文件）`}
+                          onSelect={() => void bridge?.closeFolder().catch(fail)}
+                        />
+                      )}
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Root>

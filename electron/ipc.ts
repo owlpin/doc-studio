@@ -48,6 +48,8 @@ export function registerIpc(opts: {
   appUrl: string;
   /** Sample files offered on first launch. */
   samplesDir: string;
+  /** The folder a window falls back to when its folder is closed (~/Documents/Doc Studio). */
+  defaultFolder: string;
   /**
    * Show `dir` in a window: the one already showing it, else a new one (or `replace`'s window); with
    * `docId`, that document is opened there.
@@ -431,7 +433,21 @@ export function registerIpc(opts: {
   handle("folder:recent", async () => {
     const all = await store.knownFolders();
     const exists = await Promise.all(all.map(async (d) => (await stat(d).catch(() => null))?.isDirectory() ?? false));
-    return all.filter((_d, i) => exists[i]).slice(0, 12);
+    return { folders: all.filter((_d, i) => exists[i]).slice(0, 12), defaultFolder: path.resolve(opts.defaultFolder) };
+  });
+  // Off 最近的文件夹 (the folder and its files stay). Not the folder a window shows: close it instead.
+  handle("folder:forget", async (_e, dir: unknown) => {
+    if (typeof dir !== "string" || !path.isAbsolute(dir)) throw new Error("无效的路径");
+    if (windowFolders.find(dir) !== undefined) throw new Error("这个文件夹正在窗口中显示，请先关闭它");
+    await store.forgetFolder(dir);
+  });
+  // 关闭这个文件夹: this window goes back to the default folder, and the folder leaves 最近的文件夹.
+  handle("folder:close", async (e) => {
+    const dir = await folderOf(e);
+    const fallback = path.resolve(opts.defaultFolder);
+    if (path.resolve(dir) === fallback) throw new Error("这是默认文件夹，不能关闭");
+    await store.forgetFolder(dir, fallback);
+    opts.openFolder(fallback, { replace: e.sender });
   });
   // Only a folder opened before: the renderer can't make this window show an arbitrary path.
   handle("folder:switch", async (e, dir: unknown) => {

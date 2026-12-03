@@ -121,6 +121,9 @@ function withCsp(res: Response): Response {
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
+/** Where documents live until the user opens another folder (and where a closed folder's window goes back to). */
+const defaultFolder = () => path.join(app.getPath("documents"), "Doc Studio");
+
 /** Set while quitting: windows closing then stay in the list reopened at the next launch. */
 let quitting = false;
 app.on("before-quit", () => {
@@ -281,12 +284,13 @@ app.whenReady().then(async () => {
   // Unpackaged, `eve dev` (started by Vite) finds the key broker through a file it writes.
   if (devUrl) void startKeyBroker().catch((error) => console.error("[doc-studio] key broker:", error));
   // Where documents live as real files: ~/Documents/Doc Studio until the user picks another folder.
-  if (!(await store.filesFolder())) await store.setFilesFolder(path.join(app.getPath("documents"), "Doc Studio"));
+  if (!(await store.filesFolder())) await store.setFilesFolder(defaultFolder());
   // Once: documents that lived only inside the app get a file in the folder (before files are watched).
   await migrateToFolder(store)
     .then((r) => r.failed.length && console.error("[doc-studio] migrating to the file folder:", r.failed.join("; ")))
     .catch((e) => console.error("[doc-studio] migrating to the file folder:", e));
   const ipc = registerIpc({
+    defaultFolder: defaultFolder(),
     openFolder,
     store,
     isDev: Boolean(devUrl),

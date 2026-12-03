@@ -200,6 +200,15 @@ export class DocumentStore {
     await this.writeFolders({ ...f, path: p, folders: [p, ...f.folders.filter((x) => x !== p)] });
   }
 
+  /** Take `dir` off the known folders (its files and documents stay); a current `dir` gives way to `next`. */
+  async forgetFolder(dir: string, next?: string): Promise<void> {
+    const p = path.resolve(dir);
+    const f = await this.readFolders();
+    const folders = f.folders.filter((x) => x !== p);
+    const current = f.path === p ? (next ? path.resolve(next) : folders[0]) : f.path;
+    await this.writeFolders({ ...f, ...(current ? { path: current } : {}), folders, open: f.open.filter((x) => x !== p) });
+  }
+
   async setOpenFolders(dirs: string[]): Promise<void> {
     const f = await this.readFolders();
     await this.writeFolders({ ...f, open: [...new Set(dirs.map((d) => path.resolve(d)))] });

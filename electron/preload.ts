@@ -77,6 +77,8 @@ const bridge: DocStudioBridge = {
   openFolder: () => ipcRenderer.invoke("folder:open"),
   recentFolders: () => ipcRenderer.invoke("folder:recent"),
   switchFolder: (dir) => ipcRenderer.invoke("folder:switch", dir),
+  forgetFolder: (dir) => ipcRenderer.invoke("folder:forget", dir),
+  closeFolder: () => ipcRenderer.invoke("folder:close"),
   onRevealDoc: (cb) => {
     const listener = (_e: unknown, docId: string) => cb(docId);
     ipcRenderer.on("docs:reveal", listener);

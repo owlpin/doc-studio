@@ -105,6 +105,18 @@ describe("file folder", () => {
     expect(await store.openFolders()).toEqual([path.resolve(folder), second]);
   });
 
+  it("forgetting a folder takes it off the list; the current one gives way", async () => {
+    const extra = path.join(dir, "临时");
+    await store.setFilesFolder(extra);
+    await store.setOpenFolders([extra, folder]);
+    await store.forgetFolder(extra, folder);
+    expect(await store.filesFolder()).toBe(path.resolve(folder));
+    expect(await store.knownFolders()).not.toContain(extra);
+    expect(await store.openFolders()).toEqual([path.resolve(folder)]);
+    // Its files stay.
+    expect((await import("node:fs")).existsSync(extra)).toBe(true);
+  });
+
   it("window folders", async () => {
     const { windowFolders } = await import("../electron/window-folders");
     windowFolders.set(1, "/a/b/");

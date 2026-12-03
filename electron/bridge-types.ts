@@ -271,8 +271,12 @@ export type DocStudioBridge = {
   chooseFolder(): Promise<string | null>;
   /** Pick a folder and open it in a window of its own; null when cancelled. */
   openFolder(): Promise<string | null>;
-  /** The folders opened so far that still exist, the current one first. */
-  recentFolders(): Promise<string[]>;
+  /** The folders opened so far that still exist, the current one first; and the default folder. */
+  recentFolders(): Promise<{ folders: string[]; defaultFolder: string }>;
+  /** Take a folder off recentFolders() (it and its files stay). */
+  forgetFolder(dir: string): Promise<void>;
+  /** This window goes back to the default folder; its folder leaves recentFolders(). */
+  closeFolder(): Promise<void>;
   /** Show one of recentFolders() in this window. */
   switchFolder(dir: string): Promise<void>;
   onDocsChanged(cb: () => void): () => void;
