@@ -443,7 +443,7 @@ export function App() {
     ]);
     if (imported.length) setActiveId(imported[imported.length - 1]!.id);
     const opened = folders.length ? `已在新窗口打开文件夹：${folders.map((f) => f.split(/[\\/]/).pop()).join("、")}` : "";
-    const away = elsewhere.length ? `${elsewhere.join("、")} 不在这个文件夹里，已在它所在文件夹的窗口打开` : "";
+    const away = elsewhere.length ? `${elsewhere.join("、")} 在另一个窗口的文件夹里，已在那个窗口打开` : "";
     const notes = [conversionNotes(imported), opened, away, ...errors].filter(Boolean);
     if (notes.length) flash(notes.join("；"));
   }

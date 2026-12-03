@@ -19,6 +19,8 @@ export type FileTree = {
   root: string | null;
   nodes: FileNode[];
   truncated: boolean;
+  /** The folders of the open windows (filled in by the IPC handler). */
+  open?: string[];
 };
 
 export type FilesFolderDeps = {

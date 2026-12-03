@@ -127,8 +127,9 @@ app.on("before-quit", () => {
   quitting = true;
 });
 
-/** Remember which folders have a window open (reopened at the next launch). */
+/** Remember which folders have a window open (reopened at the next launch); every sidebar re-reads them. */
 function saveOpenFolders() {
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send("fs:changed", null);
   if (!quitting) void store.setOpenFolders(windowFolders.all()).catch(() => {});
 }
 

@@ -91,9 +91,14 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
   const root = tree?.root ?? null;
 
   const byPath = useMemo(() => new Map(docs.flatMap((d) => (d.link && !d.link.missing ? [[d.link.path, d] as const] : []))), [docs]);
-  // Documents whose file can't be found (moved or deleted elsewhere), or that never had one: the tree
-  // can't show them. (A file opened from outside the folder opens in its own folder's window.)
-  const others = useMemo(() => docs.filter((d) => !d.link || d.link.missing).reverse(), [docs]);
+  // Files opened on their own (outside this window's folder, and in no other open window's folder),
+  // and documents whose file can't be found or that never had one: the tree can't show them.
+  const others = useMemo(() => {
+    const elsewhere = (tree?.open ?? []).filter((f) => f !== root);
+    return docs
+      .filter((d) => !d.link || d.link.missing || !((root && within(root, d.link.path)) || elsewhere.some((f) => within(f, d.link!.path))))
+      .reverse();
+  }, [docs, root, tree?.open]);
   const active = docs.find((d) => d.id === activeId);
   const activePath = active?.link && !active.link.missing ? active.link.path : null;
 
@@ -283,8 +288,11 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
 
         {others.length > 0 && (
           <>
-            <div className="mt-3 px-2 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground" title="原文件被移走或删除了：可以重新定位，或从列表移除">
-              找不到的文件
+            <div
+              className="mt-3 px-2 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground"
+              title="不在这个文件夹里、单独打开的文件：改动同样写回原文件。从列表移除不会删除文件"
+            >
+              单独打开的文件
             </div>
             {others.map((d) => (
               <OtherRow
@@ -483,7 +491,7 @@ function RenameInput({ name, dir, onDone }: { name: string; dir: boolean; onDone
   );
 }
 
-/** A document whose file can't be found (or that has none): relocate it, or remove it from the list. */
+/** A file opened on its own (outside the folder), or one whose file can't be found / that has none. */
 function OtherRow({
   doc,
   draft,

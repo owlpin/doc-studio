@@ -144,9 +144,9 @@ export function registerIpc(opts: {
     return meta;
   };
   /**
-   * Open files picked or dropped in the window `e` came from. A file in that window's folder opens
-   * there (returned in `here`); any other opens in the window of a folder holding it, or of its own
-   * folder (a new window). Returns the names opened elsewhere too.
+   * Open files picked or dropped in the window `e` came from: there (returned in `here`), unless another
+   * open window's folder holds the file: that window shows it (named in `elsewhere`). A file never opens
+   * its folder in a new window.
    */
   const openFiles = async (e: Electron.IpcMainInvokeEvent, files: string[]) => {
     const home = await folderOf(e);
@@ -394,7 +394,9 @@ export function registerIpc(opts: {
     await forget(meta.id);
   });
 
-  handle("fs:tree", async (e) => (await filesOf(e)).tree());
+  // With the folders of the open windows: a file in one of them shows in that window's tree, any other
+  // file outside this window's folder under 单独打开的文件.
+  handle("fs:tree", async (e) => ({ ...(await (await filesOf(e)).tree()), open: windowFolders.all() }));
   handle("fs:open", async (e, file: unknown) => (await filesOf(e)).open(file as string));
   handle("fs:rename", async (e, file: unknown, name: unknown) => (await filesOf(e)).rename(file as string, String(name ?? "")));
   handle("fs:move", async (e, file: unknown, dest: unknown) => (await filesOf(e)).move(file as string, dest as string));

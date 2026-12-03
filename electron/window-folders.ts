@@ -28,10 +28,11 @@ export const windowFolders = {
 };
 
 /**
- * Where a file opened from the window showing `home` goes: null to stay there (it is in `home`), else
- * the folder of the window to open it in: an open window's folder holding it, or its own folder.
+ * Where a file opened from the window showing `home` goes: the folder of another open window holding
+ * it (that window shows it), else null: it opens right there (in the tree when in `home`, else as a
+ * file opened on its own). A file never brings its folder along: only 打开文件夹 opens a folder.
  */
 export function folderForFile(home: string, file: string, open: string[]): string | null {
   if (isInside(home, file)) return null;
-  return open.find((f) => isInside(f, file)) ?? path.dirname(file);
+  return open.find((f) => f !== path.resolve(home) && isInside(f, file)) ?? null;
 }

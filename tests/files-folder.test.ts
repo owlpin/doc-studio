@@ -116,12 +116,13 @@ describe("file folder", () => {
     expect(windowFolders.find("/c")).toBeUndefined();
   });
 
-  it("a file opened from a window: stays when in its folder, else goes to a window of a folder holding it, else its own", async () => {
+  it("a file opened from a window stays there, unless another open window's folder holds it", async () => {
     const { folderForFile } = await import("../electron/window-folders");
     const open = ["/home/a", "/home/b"];
     expect(folderForFile("/home/a", "/home/a/x/1.csv", open)).toBeNull();
     expect(folderForFile("/home/a", "/home/b/sub/2.csv", open)).toBe("/home/b");
-    expect(folderForFile("/home/a", "/Users/me/Downloads/3.csv", open)).toBe("/Users/me/Downloads");
+    // Never its own folder: a file doesn't bring its folder along.
+    expect(folderForFile("/home/a", "/Users/me/Downloads/3.csv", open)).toBeNull();
   });
 
   it("isInside", () => {
