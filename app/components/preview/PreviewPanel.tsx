@@ -316,8 +316,9 @@ function PreviewPanelImpl({
   /**
    * 保存: write the working copy to the original on the computer. When the original changed elsewhere
    * since, the conflict dialog asks; `force` saves over it (its content kept in the history first).
+   * `then` runs once the save went through.
    */
-  function saveOriginal(force = false) {
+  function saveOriginal(force = false, then?: () => void) {
     if (!doc?.link || !bridge) return;
     if (aiBusy) return flash(AI_BUSY);
     const { id, name } = doc;
@@ -338,7 +339,20 @@ function PreviewPanelImpl({
             ? `已保存到原文件「${name}」，覆盖前的原文件内容在变更记录里`
             : `已保存到原文件「${name}」`,
       );
+      then?.();
     });
+  }
+
+  /** Open the original in Word/Excel/WPS; changes not yet saved to it are saved first, once the user agrees. */
+  function openInClient() {
+    if (!doc) return;
+    if (doc.link && !doc.link.missing && doc.link.unsaved) {
+      if (aiBusy) return flash(AI_BUSY);
+      const id = doc.id;
+      if (!window.confirm(`「${doc.name}」还有没保存到原文件的修改。\n\n先保存到原文件，再${clientAppLabel(clientApp)}？`)) return;
+      return saveOriginal(false, () => onOpenExternal(id));
+    }
+    onOpenExternal(doc.id);
   }
 
   /** 更新副本: the working copy takes the original's current content. `asked`: the user already agreed. */
@@ -384,7 +398,7 @@ function PreviewPanelImpl({
       } else if (cmd === "saveAs") {
         exportDoc();
       } else if (cmd === "openExternal") {
-        onOpenExternal(doc.id);
+        openInClient();
       } else if (cmd === "toggleSplit") {
         // A history comparison is always side by side.
         if (picked) return;
@@ -448,7 +462,7 @@ function PreviewPanelImpl({
                 ? `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 打开电脑上的原文件，在其中保存后同步到这里${doc.link.unsaved ? "（请先保存这里的修改）" : ""}`
                 : `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 在其中保存后自动导入，记入变更记录`
             }
-            onClick={() => onOpenExternal(doc.id)}
+            onClick={openInClient}
           >
             <ClientAppIcon app={clientApp} />
           </IconButton>
