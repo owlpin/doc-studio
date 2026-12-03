@@ -33,19 +33,17 @@ describe("mentions", () => {
     expect(resolveMentions("对照 @外部.csv", [...docs, ext])).toEqual([{ docId: "d_e", name: "外部.csv", format: "excel", external: true }]);
   });
 
-  it("groups picker rows by original, versions indented", () => {
-    const tree = [
-      { id: "d_1", rootId: "d_1", name: "销售.xlsx", format: "excel", createdAt: "2026-01-01" },
-      { id: "d_2", rootId: "d_1", name: "销售（清洗）.xlsx", format: "excel", createdAt: "2026-01-02" },
-      { id: "d_3", rootId: "d_3", name: "报告.docx", format: "word", createdAt: "2026-01-03" },
-      { id: "d_4", rootId: "d_1", name: "汇总.xlsx", format: "excel", createdAt: "2026-01-04" },
+  it("lists picker rows flat: the open document first, then the newest", () => {
+    const list = [
+      { id: "d_1", name: "销售.xlsx", format: "excel", createdAt: "2026-01-01" },
+      { id: "d_2", name: "销售（清洗）.xlsx", format: "excel", createdAt: "2026-01-02" },
+      { id: "d_3", name: "报告.docx", format: "word", createdAt: "2026-01-03" },
     ];
-    const rows = (q: string, active?: string) => groupDocs(tree, q, active).map((r) => `${r.child ? "  " : ""}${r.doc.id}`);
-    expect(rows("")).toEqual(["d_3", "d_1", "  d_2", "  d_4"]);
-    expect(rows("", "d_4")).toEqual(["d_1", "  d_2", "  d_4", "d_3"]);
-    // A matching version brings its original along.
-    expect(rows("汇总")).toEqual(["d_1", "  d_4"]);
-    expect(rows("报告")).toEqual(["d_3"]);
+    const rows = (q: string, active?: string) => groupDocs(list, q, active).map((r) => r.doc.id);
+    expect(rows("")).toEqual(["d_3", "d_2", "d_1"]);
+    expect(rows("", "d_1")).toEqual(["d_1", "d_3", "d_2"]);
+    expect(rows("销售")).toEqual(["d_2", "d_1"]);
+    expect(groupDocs(list, "").every((r) => !r.child)).toBe(true);
   });
 
   it("recognises file tokens by their absolute path", () => {

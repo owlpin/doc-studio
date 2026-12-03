@@ -77,6 +77,15 @@ AI 工具、草稿服务、历史、对比全都按 `docId` 工作，这一层�
 - 删除折叠逻辑、「N 个版本」徽标、「与上一版本对比」按钮（对比改由历史面板负责）。
 - `app/lib/mentions.ts` 的 `@` 选择器改为按文件夹路径分组，不再按 `rootId`。
 
+**已完成。** 和原计划的差别：
+
+- 没有新建 `FileTree.tsx`，直接重写了 `DocumentPanel.tsx`（App 里的接口名不变）。
+- `@` 选择器改成平铺：当前打开的文档在最前，其余按创建时间从新到旧。
+- 后台对话的标记仍按 `rootId` 查（通过 `activityKey`），第 5 步改为按文件。
+- 首次启动没有弹窗选文件夹：欢迎导览里说明左侧就是「文稿 / Doc Studio」，可以在根目录右键或设置里「更换文件夹…」。
+- 示例文件改为复制进文件夹再打开。
+- 文件夹里还没打开过的文件也会出现在目录树里，第一次点开时才建立索引。
+
 ### 第 4 步：去掉「版本」，副本改为原地修改
 
 - 删除 `agent/tools/excel_save_version.ts`、`word_save_version.ts`、`SaveVersionDialog.tsx`、预览「⋯」里的「存为版本」、菜单项 `⌥⌘S`、`drafts:saveVersion` / `nextVersionName` 整条链路（drafts-worker、drafts-client、ipc、preload）。

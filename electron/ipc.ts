@@ -106,9 +106,11 @@ export function registerIpc(opts: {
     if (meta.link) await linked.track(meta.id).catch(() => {});
     return meta;
   };
-  handle("docs:createBlank", (_e, kind: string, name: string) => {
+  handle("docs:createBlank", async (_e, kind: string, name: string, dir?: unknown) => {
     if (kind !== "word" && kind !== "excel") throw new Error(`不支持新建 ${kind} 文档`);
-    return createBlankDoc(store, kind, String(name ?? ""));
+    const folder = await store.filesFolder();
+    const into = typeof dir === "string" && folder && path.isAbsolute(dir) && isInside(folder, dir) ? path.resolve(dir) : undefined;
+    return createBlankDoc(store, kind, String(name ?? ""), into);
   });
   handle("docs:openExternal", async (_e, docId: string) => {
     const meta = await store.get(String(docId));
@@ -200,7 +202,20 @@ export function registerIpc(opts: {
   handle("docs:importSamples", async () => {
     const names = (await readdir(opts.samplesDir)).filter((n) => !n.startsWith(".")).sort((a, b) => Number(b.endsWith(".xlsx")) - Number(a.endsWith(".xlsx")));
     const imported: DocMeta[] = [];
-    for (const n of names) imported.push(await store.importFile(path.join(opts.samplesDir, n)));
+    // Copied into the file folder (when set) like any new document, so they show in the tree.
+    for (const n of names)
+      imported.push(
+        (await store.filesFolder())
+          ? await store.create({
+              name: n,
+              ext: path.extname(n).slice(1).toLowerCase(),
+              parentIds: [],
+              tool: "sample",
+              summary: "示例文件",
+              write: (out) => copyFile(path.join(opts.samplesDir, n), out),
+            })
+          : await store.importFile(path.join(opts.samplesDir, n)),
+      );
     return imported;
   });
 

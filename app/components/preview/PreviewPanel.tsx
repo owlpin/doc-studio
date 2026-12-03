@@ -393,7 +393,7 @@ function PreviewPanelImpl({
         <div className={cn("h-13 shrink-0", isMac && "[-webkit-app-region:drag]")} />
         <div className="flex flex-1 flex-col items-center justify-center gap-2 pb-13 text-sm text-muted-foreground">
           {opening ? <Loader2 className="size-6 animate-spin opacity-60" /> : <FileSpreadsheet className="size-8 opacity-40" />}
-          {opening ? "正在打开…" : "在左侧选择或导入一个文档"}
+          {opening ? "正在打开…" : "在左侧选择或打开一个文档"}
         </div>
       </div>
     );

@@ -217,7 +217,8 @@ export type DocStudioBridge = {
   /** Pick the new location of a bound document whose original went missing; null when cancelled. */
   relocate(docId: string): Promise<DocMeta | null>;
   /** A new empty Word document or Excel workbook named `name` (extension added, made unique). */
-  createBlank(kind: "word" | "excel", name: string): Promise<DocMeta>;
+  /** A new empty document, written to `dir` (in the file folder; default: the folder's top). */
+  createBlank(kind: "word" | "excel", name: string, dir?: string): Promise<DocMeta>;
   /** The app the document opens in: its name (macOS) and icon as a data URL; null if unknown. */
   clientApp(docId: string): Promise<{ name: string | null; icon: string | null } | null>;
   onExternalImported(cb: (info: ExternalImport) => void): () => void;

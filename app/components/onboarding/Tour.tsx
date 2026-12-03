@@ -17,8 +17,8 @@ const STEPS: Step[] = [
   {
     targets: ["docs-actions"],
     side: "right",
-    title: "导入或新建文档",
-    body: `支持 Excel / CSV / Word。点这里导入（${MOD}O），或者直接把文件拖进窗口；也可以新建空白文档让 AI 来写。`,
+    title: "打开或新建文档",
+    body: `左侧就是你的文件夹（默认在「文稿 / Doc Studio」），里面的 Excel / CSV / Word 点一下就能打开。也可以点这里打开电脑上其他位置的文件（${MOD}O），或者把文件拖进窗口；新建的文档和 AI 生成的文件都会存到这个文件夹里。`,
   },
   {
     targets: ["doc-list"],

@@ -86,7 +86,7 @@ export function WelcomeDialog({
             {busy ? <Loader2 className="animate-spin" /> : <Sparkles />} 用示例试试
           </Button>
           <Button variant="outline" onClick={onImport} disabled={busy}>
-            导入我的文件
+            打开我的文件
           </Button>
           <Button variant="ghost" onClick={onTour} disabled={busy}>
             看看怎么用

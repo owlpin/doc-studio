@@ -20,7 +20,7 @@ const bridge: DocStudioBridge = {
   openExternal: (docId) => ipcRenderer.invoke("docs:openExternal", docId),
   revealOriginal: (docId) => ipcRenderer.invoke("docs:revealOriginal", docId),
   relocate: (docId) => ipcRenderer.invoke("docs:relocate", docId),
-  createBlank: (kind, name) => ipcRenderer.invoke("docs:createBlank", kind, name),
+  createBlank: (kind, name, dir) => ipcRenderer.invoke("docs:createBlank", kind, name, dir),
   clientApp: (docId) => ipcRenderer.invoke("docs:clientApp", docId),
   onExternalImported: (cb) => {
     const listener = (_e: unknown, info: ExternalImport) => cb(info);

@@ -718,7 +718,7 @@ export function ChatPanel({
                     </span>
                   </>
                 ) : (
-                  "先在左侧新建，或导入、拖入一个 Excel / CSV / Word 文件。"
+                  "先在左侧打开或新建一个文档，也可以把 Excel / CSV / Word 文件拖进窗口。"
                 )}
               </p>
               <div className="flex max-w-xl flex-wrap justify-center gap-2">

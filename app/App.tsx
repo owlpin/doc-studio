@@ -3,7 +3,7 @@ import { FileUp } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ChatPanel, type ChatPanelHandle } from "@/components/chat/ChatPanel";
 import { DocumentPanel } from "@/components/docs/DocumentPanel";
-import { type CompareRequest, PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
+import { PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import {
   ResizableHandle,
@@ -24,6 +24,9 @@ import { markOnboardingDone, shouldShowOnboarding } from "@/lib/onboarding";
 import { Tour } from "@/components/onboarding/Tour";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
 import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
+
+/** The key background activity is filed under for a document (its conversation group). */
+const activityKey = (doc: DocMeta) => doc.rootId;
 
 const LAST_DOC_KEY = "doc-studio.lastDoc";
 function readLastDoc(): string | null {
@@ -76,9 +79,14 @@ export function App() {
     if (!settingsOpen) refreshModelState();
   }, [settingsOpen, refreshModelState]);
   const activeDoc = docs.find((d) => d.id === activeId);
-  const [compareRequest, setCompareRequest] = useState<CompareRequest | null>(null);
   const activeBlank = isBlankDoc(activeDoc, activeDoc ? drafts[activeDoc.id] : null);
   const [newKind, setNewKind] = useState<BlankKind | null>(null);
+  /** The folder a new document goes to (undefined: the file folder's top). */
+  const newDir = useRef<string | undefined>(undefined);
+  const onNew = useCallback((kind: BlankKind, dir?: string) => {
+    newDir.current = dir;
+    setNewKind(kind);
+  }, []);
   const [selection, setSelection] = useState<PreviewSelection | null>(null);
   const current = selection && selection.docId === activeId ? selection : null;
   /** What the agent gets as `selection`, and the chip shown above the input. */
@@ -373,7 +381,7 @@ export function App() {
 
   async function createBlank(kind: BlankKind, name: string) {
     if (!bridge) return;
-    const meta = await bridge.createBlank(kind, name);
+    const meta = await bridge.createBlank(kind, name, newDir.current);
     setNewKind(null);
     await refreshDocs();
     // A new document is a group of its own: the panel mounting for it takes the focus.
@@ -397,10 +405,19 @@ export function App() {
     setSettingsTab("model");
     setSettingsOpen(true);
   }, []);
-  const onCompare = useCallback((doc: DocMeta, parentId: string) => {
-    setActiveId(doc.id);
-    setCompareRequest({ docId: doc.id, leftId: parentId, n: Date.now() });
-  }, []);
+  /** A file of the folder clicked in the sidebar: bound to a document on first open. */
+  const onOpenFile = useCallback(
+    (p: string) => {
+      bridge?.files.open(p).then(
+        (meta) => {
+          void refreshDocs();
+          setActiveId(meta.id);
+        },
+        (e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "")),
+      );
+    },
+    [refreshDocs, flash],
+  );
 
   async function onDrop(e: DragEvent) {
     e.preventDefault();
@@ -419,8 +436,8 @@ export function App() {
       !bridge ||
       !window.confirm(
         doc.link
-          ? `从列表移除「${doc.name}」？（不会删除电脑上的文件，之后可以重新导入）`
-          : `从工作区移除「${doc.name}」？（不会影响你电脑上的原始文件）`,
+          ? `从列表移除「${doc.name}」？（不会删除电脑上的文件，之后可以重新打开）`
+          : `移除「${doc.name}」？（这个文档只保存在 Doc Studio 中，移除后无法恢复）`,
       )
     )
       return;
@@ -490,12 +507,13 @@ export function App() {
                 drafts={drafts}
                 activeId={activeId}
                 onSelect={setActiveId}
-                onCompare={onCompare}
+                onOpenFile={onOpenFile}
                 onImport={onImport}
-                onNew={setNewKind}
+                onNew={onNew}
                 onRemove={onRemove}
                 onSettings={openSettings}
                 activity={activity}
+                activityKey={activityKey}
               />
             </ResizablePanel>
 
@@ -558,7 +576,6 @@ export function App() {
                   onAskAI={focusChat}
                   blank={activeBlank}
                   docs={allDocs}
-                  compareRequest={compareRequest}
                   aiBusy={aiBusy}
                   hasSelection={current !== null}
                   onPinSelection={pinCurrent}
@@ -572,7 +589,7 @@ export function App() {
           <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
             <div className="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-primary/50 px-16 py-12 text-sm">
               <FileUp className="size-8" />
-              松开以导入 Excel / CSV / Word
+              松开以打开 Excel / CSV / Word
             </div>
           </div>
         )}
