@@ -143,6 +143,8 @@ function PreviewPanelImpl({
   const pendingKey = useRef(0);
   /** Manual edits go to the draft one after another, in the order they were made. */
   const applyQueue = useRef<Promise<unknown>>(Promise.resolve());
+  /** Hands over the text typed in the Word preview's open editor now (set by DocxPreview). */
+  const wordCommit = useRef<(() => void) | null>(null);
 
   useEffect(() => setSheet(undefined), [doc?.id]);
   // Runs after the reset above: going to a selection on another sheet (or in a document just opened).
@@ -245,6 +247,8 @@ function PreviewPanelImpl({
   const mutate = useCallback(
     async (fn: () => Promise<unknown>, done?: string) => {
       const id = docId;
+      // Text typed in the Word editor and not handed over yet goes first (beginOp closes the editor only later).
+      wordCommit.current?.();
       if (id) beginOp(id, "edit");
       try {
         // Manual edits still on their way go first (undo must take back the latest of them, not race it).
@@ -330,8 +334,6 @@ function PreviewPanelImpl({
   const editable = Boolean(excel ?? word) && readOnlyReason === undefined;
   /** The Word content shown: the loaded preview with the manual edits still on their way. */
   const wordBlocks = useMemo(() => (word ? withPending(word.blocks, pendingWord, word.renames) : null), [word, pendingWord]);
-  const wordGenRef = useRef(0);
-  wordGenRef.current = word?.gen ?? 0;
 
   const undo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.undo(doc.id)), [doc, mutate]);
   const redo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.redo(doc.id)), [doc, mutate]);
@@ -360,7 +362,11 @@ function PreviewPanelImpl({
   /** Put the file on the computer (Save As dialog). Every change is already saved. */
   function exportDoc() {
     if (!doc) return;
-    onSave(doc.id, excel?.sheet);
+    const { id } = doc;
+    const sheet = excel?.sheet;
+    // The file must have what was just typed in the Word editor.
+    wordCommit.current?.();
+    void applyQueue.current.catch(() => {}).then(() => onSave(id, sheet));
   }
 
   /** The document whose 保存 found its original changed elsewhere (the conflict dialog is open). */
@@ -710,6 +716,7 @@ function PreviewPanelImpl({
                 onEdit={onWordEdit}
                 gen={word!.gen}
                 renames={word!.renames}
+                commitRef={wordCommit}
                 onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
                 onPin={hasSelection ? onPinSelection : undefined}
                 reveal={revealHere && "word" in revealHere.at ? { ...revealHere.at.word, n: revealHere.n } : null}
@@ -953,11 +960,15 @@ function withPending(blocks: WordBlock[], pending: PendingWordEdit[], renames: W
   if (!shown.length) return blocks;
   const state = [...blocks];
   for (const p of shown) {
+    const since = renames.slice(p.gen);
+    // A merge already in the draft may be in the save since: the id it removed may now be the next
+    // block's, which it would merge again. Wait for the reload.
+    if (p.op.kind === "edit" && p.op.merge?.length && p.after !== undefined && since.length) continue;
     // Made on the ids before a save renumbered the blocks: translate (or wait for the reload).
-    const op = renameWordOp(p.op, renames.slice(p.gen));
+    const op = renameWordOp(p.op, since);
     if (!op) continue;
     // Its new blocks are there already (or were, renamed by a save since): don't add them twice.
-    if ("prefix" in op && (hasPrefix(state, op.prefix) || renamedFrom(renames.slice(p.gen), op.prefix))) continue;
+    if ("prefix" in op && (hasPrefix(state, op.prefix) || renamedFrom(since, op.prefix))) continue;
     try {
       applyWordOps(state, [op]);
     } catch {

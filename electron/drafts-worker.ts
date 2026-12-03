@@ -65,18 +65,33 @@ function schedule(docId: string) {
   );
 }
 
+/**
+ * Per document, manual edits, saves of them and file replacements run one at a time: a Word save
+ * renumbers the blocks, so an edit must not translate its ids before a save and land after it.
+ */
+const locks = new Map<string, Promise<unknown>>();
+function serial<T>(docId: string, fn: () => Promise<T>): Promise<T> {
+  const run = (locks.get(docId) ?? Promise.resolve()).then(fn);
+  const tail = run.catch(() => {});
+  locks.set(docId, tail);
+  void tail.then(() => locks.get(docId) === tail && locks.delete(docId));
+  return run;
+}
+
 /** Write pending manual edits of `docId` now (a no-op when there are none). */
 async function flush(docId: string): Promise<void> {
   clearTimeout(timers.get(docId));
   timers.delete(docId);
-  const running = flushing.get(docId);
-  if (running) await running.catch(() => {});
-  const meta = await store.get(docId).catch(() => null);
-  const s = meta?.format === "excel" ? drafts : meta?.format === "word" ? word : null;
-  if (!s) return;
-  const d = await s.drafts.read(docId);
-  if (!d?.entries.length) return;
-  const p = s === word ? persistWord(docId) : s.persist(docId).then(() => {});
+  // Marked as saving at once (previews wait for it); runs after the manual edits already sent.
+  const p = serial(docId, async () => {
+    const meta = await store.get(docId).catch(() => null);
+    const s = meta?.format === "excel" ? drafts : meta?.format === "word" ? word : null;
+    if (!s) return;
+    const d = await s.drafts.read(docId);
+    if (!d?.entries.length) return;
+    if (s === word) await persistWord(docId);
+    else await s.persist(docId);
+  });
   flushing.set(docId, p);
   try {
     await p;
@@ -116,7 +131,12 @@ async function persistWord(docId: string): Promise<void> {
  */
 async function renumberWord<T>(docId: string, fn: () => Promise<T>): Promise<T> {
   if ((await store.get(docId).catch(() => null))?.format !== "word") return fn();
-  const p = fn();
+  const p = serial(docId, async () => {
+    const out = await fn();
+    // Only a replaced file is numbered again: null / a throw means nothing was replaced (e.g. it has a draft).
+    if (out != null) wordRenames.set(docId, [...(wordRenames.get(docId) ?? []), null]);
+    return out;
+  });
   const done = p.then(
     () => {},
     () => {},
@@ -125,7 +145,6 @@ async function renumberWord<T>(docId: string, fn: () => Promise<T>): Promise<T> 
   try {
     return await p;
   } finally {
-    wordRenames.set(docId, [...(wordRenames.get(docId) ?? []), null]);
     if (replacing.get(docId) === done) replacing.delete(docId);
   }
 }
@@ -155,17 +174,17 @@ const api = {
   suggestions: (docId: string, sheet?: string) => drafts.suggestions(docId, sheet),
   /** A manual edit from the spreadsheet or document preview; ops are validated here. Returns the entry id. */
   apply: async (docId: string, label: string, ops: unknown, gen?: number) => {
-    // A save in progress renames Word blocks: wait for it, then translate.
-    await flushing.get(docId)?.catch(() => {});
-    await replacing.get(docId);
-    const { entry } =
-      (await serviceFor(docId)) === word
-        ? await word.addEntry(
+    const s = await serviceFor(docId);
+    // In turn with saves (which rename Word blocks): the ids are translated with every rename before it.
+    const { entry } = await serial<{ entry: { id: string } }>(docId, () =>
+      s === word
+        ? word.addEntry(
             docId,
             { author: "user", label, ops: renameWordOps(docId, wordOpSchema.array().min(1).parse(ops), typeof gen === "number" ? gen : wordGen(docId)) },
             { persist: false },
           )
-        : await drafts.addEntry(docId, { author: "user", label, ops: draftOpSchema.array().min(1).parse(ops) }, { persist: false });
+        : drafts.addEntry(docId, { author: "user", label, ops: draftOpSchema.array().min(1).parse(ops) }, { persist: false }),
+    );
     schedule(docId);
     return entry.id;
   },

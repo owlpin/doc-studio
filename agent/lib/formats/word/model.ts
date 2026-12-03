@@ -67,6 +67,11 @@ export type Para = {
   list?: ListInfo;
   align?: Align;
   runs: Run[];
+  /**
+   * Formatting of the paragraph mark (`<w:pPr><w:rPr>`), with `t` always "": what text typed into the
+   * paragraph takes while it has none. Read for empty paragraphs; set by manual edits that leave one empty.
+   */
+  mark?: TextRun;
   /** Why the paragraph can't be edited (e.g. part of a field spanning paragraphs). */
   locked?: string;
   /** The original contains tracked changes (read as if accepted). */

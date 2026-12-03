@@ -1,5 +1,5 @@
 import { ImageOff, Plus, Trash2 } from "lucide-react";
-import { type CSSProperties, lazy, type MouseEvent as ReactMouseEvent, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, lazy, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import type { WordBlock, WordOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
@@ -71,6 +71,8 @@ export type DocxPreviewProps = {
   /** Saves of manual edits the block ids reflect, and the renames of each (see the Word preview's `gen`). */
   gen?: number;
   renames?: WordRenames[];
+  /** Set to a function that hands over the open editor's text now (before a save, undo…). */
+  commitRef?: MutableRefObject<(() => void) | null>;
 };
 
 /**
@@ -129,6 +131,7 @@ export default function DocxPreview({
   onEdit,
   gen = 0,
   renames = [],
+  commitRef,
 }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
   const canEdit = editable && !!onEdit && !print;
@@ -177,6 +180,13 @@ export default function DocxPreview({
   const onReady = useCallback((h: WordEditorHandle | null) => {
     handle.current = h;
   }, []);
+  useEffect(() => {
+    if (!commitRef) return;
+    commitRef.current = () => handle.current?.commit();
+    return () => {
+      commitRef.current = null;
+    };
+  }, [commitRef]);
   const [menu, setMenu] = useState<{ x: number; y: number; id: string; r: number } | null>(null);
   const seq = useRef(0);
   const open = useCallback(

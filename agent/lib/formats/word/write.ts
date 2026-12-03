@@ -282,6 +282,13 @@ class Writer {
     const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "p");
     let pPr = p.pPr ? this.fragEl(p.pPr) : undefined;
     if (p.propsChanged || p.o === undefined) pPr = this.patchPPr(p, pPr);
+    // The mark's formatting a manual edit chose for an empty paragraph (text typed into it in Word takes it too).
+    if (p.mark && (p.propsChanged || p.o === undefined)) {
+      pPr ??= wEl(this.dom, "pPr");
+      let rPr = p.mark.rPr ? this.fragEl(p.mark.rPr) : wEl(this.dom, "rPr");
+      if (p.mark.set) rPr = this.patchRPr(rPr, p.mark.set);
+      setOrdered(pPr, "rPr", elements(rPr).length ? rPr : null, PPR_ORDER);
+    }
     if (pPr && elements(pPr).length) el.appendChild(pPr);
     let link: string | undefined;
     let target: Element = el;

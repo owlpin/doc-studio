@@ -180,6 +180,9 @@ export function parsePara(ctx: Ctx, el: Element, id: string, o?: number): Para {
   const state = { revisions: false };
   walk(ctx, el, undefined, para.runs, state);
   mergeTextRuns(para.runs);
+  // An empty paragraph: text typed into it takes the formatting of its mark.
+  const markRPr = pPr ? wChild(pPr, "rPr") : undefined;
+  if (markRPr && !para.runs.some((r) => "t" in r && r.t)) para.mark = { t: "", m: parseMarks(markRPr), rPr: serialize(ctx.x, markRPr) };
   if (state.revisions) para.revisions = true;
   if (lockedAtStart || ctx.field) para.locked = "这段属于跨段落的域（如目录），不能修改";
   return para;

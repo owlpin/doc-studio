@@ -145,7 +145,8 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
   const a = content.map((c) => (c.k === "c" ? `c${c.s}` : `i${c.run.inline}`));
   const b = units.map((u) => (u.inline ? `i${u.s}` : `c${u.s}`));
   const steps = diffSeq(a, b);
-  const firstText = content.find((c): c is Extract<Item, { k: "c" }> => c.k === "c" && c.s !== SPLIT)?.run;
+  // A paragraph without text: what's typed takes the formatting of its mark.
+  const firstText = content.find((c): c is Extract<Item, { k: "c" }> => c.k === "c" && c.s !== SPLIT)?.run ?? (p.mark && asMark(p.mark));
   // Formatting of the next surviving character after each step, for text inserted at the start.
   const nextTpl: (TextRun | undefined)[] = new Array(steps.length + 1).fill(undefined);
   for (let k = steps.length - 1; k >= 0; k--) {
@@ -209,7 +210,11 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
  * keep their formatting even when they move to a neighbouring paragraph (Enter, Backspace).
  */
 function splitEdit(olds: Para[], parts: EditUnit[][]): Run[][] {
-  const joined: Para = { ...olds[0]!, runs: olds.flatMap((p, k) => (k ? [{ t: SPLIT, m: {} }, ...p.runs] : p.runs)) };
+  const joined: Para = {
+    ...olds[0]!,
+    runs: olds.flatMap((p, k) => (k ? [{ t: SPLIT, m: {} }, ...p.runs] : p.runs)),
+    mark: olds.find((p) => p.mark)?.mark,
+  };
   const units = parts.flatMap((u, k): Unit[] => (k ? [{ s: SPLIT, inline: false }, ...editUnitsToUnits(u)] : editUnitsToUnits(u)));
   const pieces: Run[][] = [[]];
   for (const r of rewritePara(joined, units, true).runs) {
@@ -245,13 +250,47 @@ const SECTION = /<w:sectPr\b[^>]*\/>|<w:sectPr\b[\s\S]*?<\/w:sectPr>/g;
 const hasSection = (p: Para) => !!p.pPr && new RegExp(SECTION.source).test(p.pPr);
 const stripSection = (pPr: string) => pPr.replace(SECTION, "");
 
-/** A new paragraph made from `from` by a manual edit: its style, without breaks, revisions or the file's position. */
-function splitOff(from: Para, id: string, runs: Run[], keepSection: boolean): Para {
-  const { o: _o, revisions: _r, pPr, ...rest } = from;
+/**
+ * A new paragraph made from `from` by a manual edit: its style, without breaks, revisions or the file's
+ * position. `sectionFrom`: the pPr whose section break it ends with.
+ */
+function splitOff(from: Para, id: string, runs: Run[], sectionFrom?: string): Para {
+  const { o: _o, revisions: _r, pPr, mark: _m, ...rest } = from;
   const next: Para = { ...rest, id, runs };
   if (pPr) next.pPr = stripParagraphBreaks(pPr);
-  if (keepSection && pPr) next.pPr = withSection(next.pPr, pPr);
+  if (sectionFrom) next.pPr = withSection(next.pPr, sectionFrom);
   return next;
+}
+
+/** A text run as the formatting of a paragraph mark, or the mark as the template of new text: no text, link or tracked changes. */
+function asMark(r: TextRun): TextRun {
+  return { t: "", m: { ...r.m }, ...(r.rPr ? { rPr: stripRevisionMarks(r.rPr) } : {}), ...(r.set ? { set: { ...r.set } } : {}) };
+}
+
+const textRuns = (p: Para) => p.runs.filter((r): r is TextRun => isText(r) && r.t !== "");
+
+/**
+ * Paragraphs a manual edit left without text (Enter at the end, all text deleted) keep the formatting of
+ * the text next to them, the text before first, for what's typed into them later (as Word does through
+ * the paragraph mark). `olds`: the paragraphs before the edit (left as they are); `skip`: an index to leave.
+ */
+function keepMarks(paras: Para[], olds: Para[], skip = -1): Para[] {
+  const texts = paras.map(textRuns);
+  const fallback = olds.flatMap(textRuns)[0];
+  return paras.map((p, k) => {
+    if (k === skip || p.mark || texts[k]!.length || olds.includes(p)) return p;
+    const tpl =
+      texts
+        .slice(0, k)
+        .reverse()
+        .find((t) => t.length)
+        ?.at(-1) ??
+      texts.slice(k + 1).find((t) => t.length)?.[0] ??
+      fallback;
+    if (!tpl) return p;
+    // An existing paragraph: the writer writes its mark with its other properties.
+    return { ...p, mark: asMark(tpl), ...(p.o !== undefined ? { propsChanged: true } : {}) };
+  });
 }
 
 // ---- helpers ----
@@ -371,11 +410,11 @@ function matchNeighbors(state: WordState, start: number, count: number) {
     const keepBold = texts.length > 0 && texts.every((r) => r.m.bold);
     const keepItalic = texts.length > 0 && texts.every((r) => r.m.italic);
     const rPr = main?.rPr ? stripRevisionMarks(stripRunEmphasis(main.rPr, !keepBold, !keepItalic)) : undefined;
+    const base: Marks = { ...main?.m };
+    if (!keepBold) delete base.bold;
+    if (!keepItalic) delete base.italic;
     const runs = p.runs.map((r) => {
       if (!isText(r) || !main || rPr === undefined) return r;
-      const base: Marks = { ...main.m };
-      if (!keepBold) delete base.bold;
-      if (!keepItalic) delete base.italic;
       const set: Marks = { ...r.set };
       if (keepBold && !r.m.bold) delete set.bold;
       if (keepItalic && !r.m.italic) delete set.italic;
@@ -383,7 +422,10 @@ function matchNeighbors(state: WordState, start: number, count: number) {
     });
     const list = p.list && model.list && model.list.ordered === p.list.ordered && model.list.numId ? { ...p.list, numId: model.list.numId } : p.list;
     const pPr = model.pPr ? stripParagraphBreaks(model.pPr) : undefined;
-    state[k] = { ...p, ...(pPr ? { pPr } : {}), ...(list ? { list } : {}), runs };
+    // An empty paragraph (inserted by hand): text typed into it takes the neighbour's formatting.
+    const mark: TextRun | undefined =
+      main && !textRuns(p).length ? { t: "", m: { ...base, ...(keepBold ? { bold: true } : {}), ...(keepItalic ? { italic: true } : {}) }, ...(rPr ? { rPr } : {}) } : undefined;
+    state[k] = { ...p, ...(pPr ? { pPr } : {}), ...(list ? { list } : {}), runs, ...(mark ? { mark } : {}) };
   }
 }
 
@@ -594,11 +636,14 @@ function applyEdit(state: WordState, op: Extract<WordOp, { kind: "edit" }>): str
     if (cell.locked) throw new Error(`${op.id} 第 ${r + 1} 行第 ${c + 1} 列${cell.locked}，不能修改。`);
     const old = cell.paras;
     const last = old.at(-1)!;
-    const paras = splitEdit(old, op.paras).map((runs, k): Para => {
-      const prev = old[k];
-      if (prev) return sameRuns(prev.runs, runs) ? prev : { ...withoutRevisions(prev), runs };
-      return splitOff(last, `${op.prefix}${k}`, runs, false);
-    });
+    const paras = keepMarks(
+      splitEdit(old, op.paras).map((runs, k): Para => {
+        const prev = old[k];
+        if (prev) return sameRuns(prev.runs, runs) ? prev : { ...withoutRevisions(prev), runs };
+        return splitOff(last, `${op.prefix}${k}`, runs);
+      }),
+      old,
+    );
     if (paras.length === old.length && paras.every((p, k) => p === old[k])) return `${op.id} 没有变化`;
     const cells = row.cells.map((x, k): TableCell => (k === c ? { ...x, paras } : x));
     state[i] = { ...t, rows: t.rows.map((x, k) => (k === r ? { ...x, cells } : x)) };
@@ -618,25 +663,37 @@ function applyEdit(state: WordState, op: Extract<WordOp, { kind: "edit" }>): str
   if (merged.length && [p, ...merged.slice(0, -1)].some(hasSection)) throw new Error("分节符处的两段不能合并。");
   const pieces = splitEdit([p, ...merged], op.paras);
   const n = pieces.length;
-  const paras = pieces.map((runs, k): Para => {
+  // Enter at the end of a heading starts body text, as in Word.
+  const toBody = n > 1 && !pieces[n - 1]!.length && p.role !== "p" && p.role !== "quote";
+  const made = pieces.map((runs, k): Para => {
     if (k === 0) {
       // A section break ends the last of the pieces (checked first: an unchanged first piece still loses it).
-      if (n > 1 && section) return { ...(sameRuns(p.runs, runs) ? p : withoutRevisions(p)), runs, pPr: stripSection(p.pPr!) };
+      if (n > 1 && section) {
+        const base = sameRuns(p.runs, runs) ? p : withoutRevisions(p);
+        return tail === p ? { ...base, runs, pPr: stripSection(p.pPr!) } : { ...base, runs };
+      }
       if (!merged.length && sameRuns(p.runs, runs)) return p;
       const first = { ...withoutRevisions(p), runs };
       return section && tail !== p ? { ...first, pPr: withSection(p.pPr, tail.pPr!) } : first;
     }
-    const next = splitOff(p, `${op.prefix}${k}`, runs, section && k === n - 1);
-    // Enter at the end of a heading starts body text, as in Word.
-    if (k === n - 1 && !runs.length && p.role !== "p" && p.role !== "quote") {
+    const next = splitOff(p, `${op.prefix}${k}`, runs, section && k === n - 1 ? tail.pPr : undefined);
+    if (k === n - 1 && toBody) {
       next.role = "p";
       next.propsChanged = true;
       delete next.list;
     }
     return next;
   });
+  // The body paragraph after a heading takes its formatting from body text nearby, not from the heading.
+  const paras = keepMarks(made, [p, ...merged], toBody ? n - 1 : -1);
   if (n === 1 && !merged.length && paras[0] === p) return `${op.id} 没有变化`;
   state.splice(i, 1 + merged.length, ...paras);
+  if (toBody) {
+    const j = i + n - 1;
+    matchNeighbors(state, j, 1);
+    const q = state[j] as Para;
+    if (section) state[j] = { ...q, pPr: withSection(q.pPr, tail.pPr!) };
+  }
   if (merged.length) return `编辑 ${op.id}，合并 ${merged.join("、")}`;
   return n > 1 ? `编辑 ${op.id}，分为 ${n} 段` : `编辑 ${op.id}`;
 }

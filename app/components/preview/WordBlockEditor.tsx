@@ -13,7 +13,7 @@ import { EditorContent, NodeViewWrapper, type NodeViewProps, ReactNodeViewRender
 import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { type InlineRun, isInline, type Para } from "../../../agent/lib/formats/word/model";
-import { EDIT_MARKS, type EditMarks, type EditUnit, paraUnits } from "../../../agent/lib/formats/word/text";
+import { EDIT_MARKS, editMarks, type EditMarks, type EditUnit, paraUnits } from "../../../agent/lib/formats/word/text";
 import { InlineView, listIndent, markStyle, paraClass } from "./DocxPreview";
 import { EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
 import { asLines } from "./wordPaste";
@@ -177,8 +177,17 @@ export default function WordBlockEditor({
     const id = requestAnimationFrame(() => {
       const pos = offset !== undefined ? Math.min(1 + offset, editor.state.doc.content.size - 1) : at ? editor.view.posAtCoords({ left: at.x, top: at.y })?.pos : undefined;
       editor.commands.focus(pos ?? "end");
+      // An empty paragraph: typing takes the formatting of its mark (e.g. the text before Enter), as in Word.
+      const { $from } = editor.state.selection;
+      const mark = paras[$from.index(0)]?.mark;
+      if (mark && !$from.parent.content.size) {
+        const { schema } = editor.state;
+        const stored = marksFor(editMarks(mark.m)).map((m) => schema.marks[m.type]!.create(m.attrs));
+        if (stored.length) editor.view.dispatch(editor.state.tr.setStoredMarks(stored));
+      }
       const typed = typedAhead?.();
-      if (typed) editor.commands.insertContent(typed);
+      // insertText keeps the stored marks (insertContent would drop them).
+      if (typed) editor.view.dispatch(editor.state.tr.insertText(typed));
     });
     return () => cancelAnimationFrame(id);
   }, [editor, at, offset]);

@@ -709,6 +709,42 @@ describe("manual edits", async () => {
     expect(() => applyWordOps(s, [{ kind: "edit", id: "b2", paras: [[{ t: "x" }]], prefix: "nx_" }])).toThrow(/目录/);
   });
 
+  it("text typed into a paragraph left empty keeps the formatting of the text before it, also after a save", async () => {
+    const s = state();
+    const [a, bold] = paraUnits(p(s[2]));
+    applyWordOps(s, [{ kind: "edit", id: "b2", paras: [[a!, bold!], []], prefix: "nx_" }]);
+    expect(p(s[3]).mark).toMatchObject({ t: "", m: { bold: true, color: "FF0000" } });
+    // Written as the paragraph mark's formatting, read back from it.
+    const out = await reread(await writeDocx({ base: sample, initial: doc, final: s }));
+    expect(p(out.blocks[3]).mark?.m).toMatchObject({ bold: true, color: "FF0000" });
+    // The editor starts with the mark's formatting: typed text gets the run properties.
+    const t = [...out.blocks];
+    applyWordOps(t, [{ kind: "edit", id: "b3", paras: [[{ t: "新", m: { bold: true, color: "FF0000" } }]], prefix: "ny_" }]);
+    expect(texts(t[3])[0]).toMatchObject({ t: "新", m: { bold: true, color: "FF0000" } });
+    expect(texts(t[3])[0]!.rPr).toContain("FF0000");
+  });
+
+  it("a paragraph emptied by hand keeps its text's formatting; Enter at the start too", () => {
+    const s = state();
+    applyWordOps(s, [{ kind: "edit", id: "b2", paras: [[{ inline: "⟦脚注1⟧" }]], prefix: "nx_" }]);
+    expect(p(s[2]).mark).toBeDefined();
+    const t = state();
+    applyWordOps(t, [{ kind: "edit", id: "b2", paras: [[], paraUnits(p(t[2]))], prefix: "nx_" }]);
+    expect(p(t[2])).toMatchObject({ runs: [], propsChanged: true, mark: { t: "" } });
+  });
+
+  it("merging into a paragraph and splitting it again keeps the merged one's section break", () => {
+    const sect = "<w:sectPr><w:pgSz w:w=\"11906\"/></w:sectPr>";
+    const s: Block[] = [
+      { type: "p", id: "b0", o: 0, role: "p", runs: [{ t: "甲", m: {} }] },
+      { type: "p", id: "b1", o: 1, role: "p", pPr: `<w:pPr>${sect}</w:pPr>`, runs: [{ t: "乙", m: {} }] },
+    ];
+    applyWordOps(s, [{ kind: "edit", id: "b0", paras: [[{ t: "甲" }], [{ t: "乙" }]], merge: ["b1"], prefix: "nx_" }]);
+    expect(s.map((b) => b.id)).toEqual(["b0", "nx_1"]);
+    expect(p(s[0]).pPr ?? "").not.toContain("sectPr");
+    expect(p(s[1]).pPr).toContain("pgSz");
+  });
+
   it("edits made on block ids from before a save are translated", async () => {
     const { renameWordOp, renameBlockId } = await import("../agent/lib/drafts/word-ops");
     const maps: import("../agent/lib/drafts/word-ops").WordRenames[] = [{ nx_1: "b10", b10: "b11" }, { b11: "b12" }];
