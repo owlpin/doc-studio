@@ -162,11 +162,13 @@ function PreviewPanelImpl({
   // The history: every change is saved as it is made, keeping the content it replaced. Newest first.
   const history = doc ? docs.filter((d) => d.backupOf === doc.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt)) : [];
   const [historyOpen, setHistoryOpenState] = useState(readHistoryOpen);
+  const [historySel, setHistorySel] = useState<HistorySelection | null>(null);
   const setHistoryOpen = useCallback((open: boolean) => {
     setHistoryOpenState(open);
     writeHistoryOpen(open);
+    // The comparison belongs to the history: closing it closes the comparison too.
+    if (!open) setHistorySel(null);
   }, []);
-  const [historySel, setHistorySel] = useState<HistorySelection | null>(null);
   useEffect(() => setHistorySel(null), [doc?.id]);
   const selIndex = historySel ? history.findIndex((h) => h.id === historySel.id) : -1;
   /** The entry looked at (gone once pruned or the document changed). */
