@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { constants as fsConstants, createReadStream } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { formatForPath, type DocFormat } from "./formats/registry";
@@ -168,6 +168,28 @@ export class DocumentStore {
     return null;
   }
 
+  /** The user's file folder (`folder.json`): where new documents are written as real files. Null until set. */
+  async filesFolder(): Promise<string | null> {
+    try {
+      const { path: dir } = JSON.parse(await readFile(path.join(this.root, "folder.json"), "utf8")) as { path?: unknown };
+      return typeof dir === "string" && path.isAbsolute(dir) ? dir : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async setFilesFolder(dir: string): Promise<void> {
+    if (!path.isAbsolute(dir)) throw new Error("文件夹路径必须是绝对路径");
+    await mkdir(dir, { recursive: true });
+    await mkdir(this.root, { recursive: true });
+    await writeJsonAtomic(path.join(this.root, "folder.json"), { path: path.resolve(dir) });
+  }
+
+  /** Open a file on the computer as a document bound to it (the same document when it already is). */
+  openFile(file: string): Promise<DocMeta> {
+    return this.importFile(file, { link: true });
+  }
+
   /**
    * Import a file: copied into the workspace. With `link`, the document is bound to the original
    * (see DocLink); importing an already bound file returns its document.
@@ -225,7 +247,11 @@ export class DocumentStore {
     return linkable ? this.get(id) : meta;
   }
 
-  /** Create a derived document. `write` receives the target file path to fill. */
+  /**
+   * Create a document. `write` receives the target file path to fill. With a file folder set (or `dir`),
+   * the document is also written there as a real file, named uniquely, and bound to it: next to its
+   * first parent when that one is in the folder, else at the folder's top.
+   */
   async create(opts: {
     name: string;
     ext: string;
@@ -233,6 +259,8 @@ export class DocumentStore {
     tool: string;
     summary: string;
     write: (filePath: string) => Promise<void>;
+    /** Folder for the real file (default: see above). */
+    dir?: string;
   }): Promise<DocMeta> {
     const { format } = formatForPath(`x.${opts.ext}`);
     const parents = await Promise.all(opts.parentIds.map((p) => this.get(p)));
@@ -240,8 +268,22 @@ export class DocumentStore {
     const dir = this.dirOf(id);
     await mkdir(dir, { recursive: true });
     const target = path.join(dir, `file.${opts.ext}`);
+    let real: string | null = null;
     try {
       await opts.write(target);
+      const outDir = opts.dir ?? (await this.outputDir(parents[0]));
+      if (outDir) {
+        real = await writeUnique(outDir, safeDocName(opts.name), target);
+        const st = await stat(real, { bigint: true });
+        await this.writeLink(id, {
+          path: real,
+          dev: String(st.dev),
+          ino: String(st.ino),
+          size: Number(st.size),
+          mtimeMs: Number(st.mtimeMs),
+          sig: await fileSignature(target),
+        });
+      }
       const meta: DocMeta = {
         id,
         name: safeDocName(opts.name),
@@ -254,11 +296,20 @@ export class DocumentStore {
       };
       // meta.json is written last, so list() never sees a half-written document.
       await writeJsonAtomic(path.join(dir, "meta.json"), meta);
-      return meta;
+      return real ? this.get(id) : meta;
     } catch (error) {
       await rm(dir, { recursive: true, force: true });
+      if (real) await rm(real, { force: true }).catch(() => {});
       throw error;
     }
+  }
+
+  /** Where `create` writes the real file for a document derived from `parent`; null without a file folder. */
+  private async outputDir(parent: DocMeta | undefined): Promise<string | null> {
+    const folder = await this.filesFolder();
+    if (!folder) return null;
+    const near = parent?.link && !parent.link.missing ? path.dirname(parent.link.path) : null;
+    return near && isInside(folder, near) ? near : folder;
   }
 
   /**
@@ -401,6 +452,35 @@ export async function fileSignature(file: string): Promise<string> {
     hash.update(chunk as Buffer);
   }
   return `${size}:${hash.digest("hex")}`;
+}
+
+/** Whether `dir` is `folder` or inside it. */
+export function isInside(folder: string, dir: string): boolean {
+  const rel = path.relative(path.resolve(folder), path.resolve(dir));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * Copy `source` into `dir` as `name`, or "名（2）.ext", "名（3）.ext"… when taken (never overwriting a
+ * file). Returns the path written.
+ */
+async function writeUnique(dir: string, name: string, source: string): Promise<string> {
+  await mkdir(dir, { recursive: true });
+  const ext = path.extname(name);
+  const stem = name.slice(0, name.length - ext.length);
+  for (let i = 1; i < 1000; i++) {
+    const file = path.join(dir, i === 1 ? name : `${stem}（${i}）${ext}`);
+    try {
+      await copyFile(source, file, fsConstants.COPYFILE_EXCL);
+      return file;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+        await rm(file, { force: true }).catch(() => {});
+        throw error;
+      }
+    }
+  }
+  throw new Error(`「${name}」重名的文件太多`);
 }
 
 /** A new change: it can be undone, and what was undone before can no longer be redone. */

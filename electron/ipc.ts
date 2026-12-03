@@ -82,7 +82,7 @@ export function registerIpc(opts: {
     linked.close();
   });
   const importLinked = async (p: string) => {
-    const meta = await store.importFile(p, { link: true });
+    const meta = await store.openFile(p);
     if (meta.link) await linked.track(meta.id).catch(() => {});
     return meta;
   };
@@ -291,8 +291,27 @@ export function registerIpc(opts: {
     await mkdir(store.docsDir, { recursive: true });
     await shell.openPath(store.root);
   });
+  handle("folder:reveal", async () => {
+    const dir = await store.filesFolder();
+    if (!dir) throw new Error("还没有设置文件夹");
+    await mkdir(dir, { recursive: true });
+    const error = await shell.openPath(dir);
+    if (error) throw new Error(error);
+  });
+  handle("folder:choose", async (e) => {
+    const win = BrowserWindow.fromWebContents(e.sender)!;
+    const res = await dialog.showOpenDialog(win, {
+      title: "选择文件夹",
+      defaultPath: (await store.filesFolder()) ?? undefined,
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    await store.setFilesFolder(res.filePaths[0]);
+    return store.filesFolder();
+  });
 
-  const view = () => settings.settingsView({ isDev: opts.isDev, workspace: store.root, appVersion: app.getVersion() });
+  const view = async () =>
+    settings.settingsView({ isDev: opts.isDev, workspace: store.root, filesFolder: await store.filesFolder(), appVersion: app.getVersion() });
   const openUrl = (url: string) => {
     if (/^https:\/\//.test(url)) void shell.openExternal(url);
   };
@@ -338,7 +357,8 @@ export function registerIpc(opts: {
   });
   return {
     /** A document's file was replaced (e.g. the agent's autosave): a bound original gets the new content. */
-    onDocSaved: (docId: string) => void linked.check(docId).catch((e) => broadcast("docs:externalError", (e as Error).message)),
+    // track, not just check: a document the agent just created is bound to a file in a folder not yet watched.
+    onDocSaved: (docId: string) => void linked.track(docId).catch((e) => broadcast("docs:externalError", (e as Error).message)),
   };
 }
 

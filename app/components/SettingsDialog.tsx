@@ -98,7 +98,7 @@ export function SettingsDialog({
                 ) : id === "model" ? (
                   <ModelPage view={view} balance={balance} onChanged={onChanged} />
                 ) : (
-                  <AboutPage view={view} />
+                  <AboutPage view={view} onChanged={onChanged} />
                 )}
               </div>
             </TabsContent>

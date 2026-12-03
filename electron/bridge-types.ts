@@ -148,7 +148,10 @@ export type SettingsView = {
   activeSummary?: string;
   activeError?: string;
   isDev: boolean;
+  /** App data: document snapshots and their history. */
   workspace: string;
+  /** The folder documents live in as real files (null until set). */
+  filesFolder: string | null;
   settingsPath: string;
   appVersion: string;
 };
@@ -241,6 +244,10 @@ export type DocStudioBridge = {
   /** App menu commands (⌘S save, ⌘O import, ⌘N new conversation…); each panel handles its own. */
   onMenuCommand(cb: (cmd: MenuCommand) => void): () => void;
   revealWorkspace(): Promise<void>;
+  /** Open the file folder in Finder / Explorer. */
+  revealFolder(): Promise<void>;
+  /** Pick another file folder; null when cancelled. */
+  chooseFolder(): Promise<string | null>;
   onDocsChanged(cb: () => void): () => void;
   /** Fired by the app menu (⌘, / Ctrl+,; 检查更新… opens the "about" page). */
   onOpenSettings(cb: (page?: "about") => void): () => void;

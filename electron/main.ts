@@ -207,6 +207,8 @@ app.whenReady().then(async () => {
   installPermissionHandlers();
   // Unpackaged, `eve dev` (started by Vite) finds the key broker through a file it writes.
   if (devUrl) void startKeyBroker().catch((error) => console.error("[doc-studio] key broker:", error));
+  // Where documents live as real files: ~/Documents/Doc Studio until the user picks another folder.
+  if (!(await store.filesFolder())) await store.setFilesFolder(path.join(app.getPath("documents"), "Doc Studio"));
   const ipc = registerIpc({
     store,
     isDev: Boolean(devUrl),
