@@ -7,6 +7,7 @@ import { APP_NAME } from "../agent/lib/paths";
 import { startKeyBroker } from "./api-keys";
 import { startEve, type EveServer } from "./eve-process";
 import { registerIpc, watchDocs } from "./ipc";
+import { migrateToFolder } from "./migrate-to-folder";
 import { installMenu } from "./menu";
 import { exportPdf } from "./pdf-export";
 import { RENDERER_CSP } from "./security-policy";
@@ -209,6 +210,10 @@ app.whenReady().then(async () => {
   if (devUrl) void startKeyBroker().catch((error) => console.error("[doc-studio] key broker:", error));
   // Where documents live as real files: ~/Documents/Doc Studio until the user picks another folder.
   if (!(await store.filesFolder())) await store.setFilesFolder(path.join(app.getPath("documents"), "Doc Studio"));
+  // Once: documents that lived only inside the app get a file in the folder (before files are watched).
+  await migrateToFolder(store)
+    .then((r) => r.failed.length && console.error("[doc-studio] migrating to the file folder:", r.failed.join("; ")))
+    .catch((e) => console.error("[doc-studio] migrating to the file folder:", e));
   const ipc = registerIpc({
     store,
     isDev: Boolean(devUrl),

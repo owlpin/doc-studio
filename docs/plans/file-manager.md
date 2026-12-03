@@ -120,6 +120,13 @@ AI 工具、草稿服务、历史、对比全都按 `docId` 工作，这一层�
 - 备份（`backupOf`）、历史不动。
 - 写入 `migrated: 1` 标记，防止重复执行；迁移前先把 `workspace/docs` 整体复制一份备份。
 
+**已完成。** 逻辑在 `electron/migrate-to-folder.ts`（测试见 `tests/migrate-to-folder.test.ts`），启动时在监听文件之前执行。和原计划的差别：
+
+- 备份只复制每个文档的 `meta.json` / `link.json`（放在 `workspace/migration-backup/`），不整体复制 `docs`：迁移不改动、不删除任何快照和历史，只是新写出文件、新增绑定，而整体复制可能有几个 GB。
+- 标记文件是 `workspace/migrated.json`，里面记了迁移数量和失败项。
+- 历史备份不迁移，仍只在应用里，跟着它所属的文档。
+- 用一份旧格式的 workspace 实际启动验证过：只存在应用里的文档进了「从旧版迁移」，关联外部文件的文档显示在「其他位置」。
+
 ## 验证
 
 - 每一步跑 `npm run typecheck` 和相关的 `vitest` 用例。

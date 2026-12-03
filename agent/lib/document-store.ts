@@ -325,6 +325,32 @@ export class DocumentStore {
     }
   }
 
+  /**
+   * Bind an unbound document to a new file in `dir` holding its current content (named after it,
+   * numbered when taken). Returns the document with its link.
+   */
+  async bindToNewFile(id: string, dir: string): Promise<DocMeta> {
+    const meta = await this.get(id);
+    if (meta.link) throw new Error(`「${meta.name}」已经关联了文件`);
+    const snapshot = this.filePath(meta);
+    const file = await writeUnique(dir, safeDocName(meta.name), snapshot);
+    try {
+      const st = await stat(file, { bigint: true });
+      await this.writeLink(id, {
+        path: file,
+        dev: String(st.dev),
+        ino: String(st.ino),
+        size: Number(st.size),
+        mtimeMs: Number(st.mtimeMs),
+        sig: await fileSignature(snapshot),
+      });
+    } catch (error) {
+      await rm(file, { force: true }).catch(() => {});
+      throw error;
+    }
+    return this.get(id);
+  }
+
   /** Where `create` writes the real file for a document derived from `parent`; null without a file folder. */
   private async outputDir(parent: DocMeta | undefined): Promise<string | null> {
     const folder = await this.filesFolder();
