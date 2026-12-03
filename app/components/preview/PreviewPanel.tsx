@@ -1,4 +1,5 @@
-import { AlertCircle, Check, Columns2, Download, FileSpreadsheet, History, Loader2, Redo2, Save, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Columns2, Download, Ellipsis, FileSpreadsheet, History, Loader2, Redo2, Save, Sparkles, Undo2, X } from "lucide-react";
+import { DropdownMenu } from "radix-ui";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -453,43 +454,75 @@ function PreviewPanelImpl({
           >
             <ClientAppIcon app={clientApp} />
           </IconButton>
-          {doc.link && (
+          {/* 保存 writes back to the file on the computer. A file only in the app (a derived one) is saved
+              automatically and has just 另存为; a linked file keeps 另存为 in the ⋯ menu. */}
+          {doc.link ? (
+            <>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span>
+                    <Button
+                      size="xs"
+                      className="ml-1"
+                      disabled={!doc.link.unsaved || doc.link.missing || mode === "review" || busy || aiBusy}
+                      onClick={() => saveOriginal()}
+                    >
+                      <Save /> 保存
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>
+                  {doc.link.missing
+                    ? "找不到电脑上的原文件，请先重新定位"
+                    : !doc.link.unsaved
+                      ? "已和电脑上的原文件一致"
+                      : mode === "review"
+                        ? "先接受或拒绝 AI 提议的修改，再保存"
+                        : aiBusy
+                          ? AI_BUSY
+                          : `把修改写入电脑上的原文件（${SAVE_KEY}）`}
+                </TooltipContent>
+              </Tooltip>
+              <DropdownMenu.Root>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <DropdownMenu.Trigger asChild>
+                      <Button variant="ghost" size="icon-sm" aria-label="更多">
+                        <Ellipsis />
+                      </Button>
+                    </DropdownMenu.Trigger>
+                  </TooltipTrigger>
+                  <TooltipContent>更多</TooltipContent>
+                </Tooltip>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-40 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+                    <DropdownMenu.Item
+                      disabled={mode === "review"}
+                      onSelect={exportDoc}
+                      className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent [&_svg]:size-4 [&_svg]:text-muted-foreground"
+                    >
+                      <Download />
+                      <span className="flex-1">另存为…</span>
+                      <span className="text-xs text-muted-foreground">{SAVE_AS_KEY}</span>
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+            </>
+          ) : (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span>
-                  <Button
-                    size="xs"
-                    className="ml-1"
-                    disabled={!doc.link.unsaved || doc.link.missing || mode === "review" || busy || aiBusy}
-                    onClick={() => saveOriginal()}
-                  >
-                    <Save /> 保存
+                  <Button variant="outline" size="xs" className="ml-1" disabled={mode === "review"} onClick={exportDoc}>
+                    <Download /> 另存为
                   </Button>
                 </span>
               </TooltipTrigger>
               <TooltipContent>
-                {doc.link.missing
-                  ? "找不到电脑上的原文件，请先重新定位"
-                  : !doc.link.unsaved
-                    ? "已和电脑上的原文件一致"
-                    : mode === "review"
-                      ? "先接受或拒绝 AI 提议的修改，再保存"
-                      : aiBusy
-                        ? AI_BUSY
-                        : `把修改写入电脑上的原文件（${SAVE_KEY}）`}
+                {mode === "review" ? "先接受或拒绝 AI 提议的修改，再另存为" : `修改已自动保存在应用里；把文件存到电脑上…（${SAVE_AS_KEY}）`}
               </TooltipContent>
             </Tooltip>
           )}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span>
-                <Button variant="outline" size="xs" className="ml-1" disabled={mode === "review"} onClick={exportDoc}>
-                  <Download /> 另存为
-                </Button>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>{mode === "review" ? "先接受或拒绝 AI 提议的修改，再另存为" : `把文件存到电脑上…（${SAVE_AS_KEY}）`}</TooltipContent>
-          </Tooltip>
         </div>
       </div>
 

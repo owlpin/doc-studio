@@ -36,7 +36,7 @@ const STEPS: Step[] = [
     targets: ["preview-toolbar", "preview"],
     side: "bottom",
     title: "查看 AI 的修改",
-    body: `AI 的修改直接生效，不满意按撤销（${MOD}Z）。点「变更记录」能看到每次改了什么；满意了点右上角「保存」（${MOD}S）写回电脑上的原文件，或「另存为」存成新文件。也能用 Excel / WPS / Word 打开继续编辑。`,
+    body: `AI 的修改直接生效，不满意按撤销（${MOD}Z）。点「变更记录」能看到每次改了什么；满意了点右上角「保存」（${MOD}S）写回电脑上的原文件，要另存一份在旁边的「…」里选「另存为」；AI 新写的文件在右上角点「另存为」存到电脑上。也能用 Excel / WPS / Word 打开继续编辑。`,
   },
   {
     targets: ["settings"],
