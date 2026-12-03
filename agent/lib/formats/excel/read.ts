@@ -26,8 +26,11 @@ export type SheetGrid = {
   fileStyles?: (Record<number, FileStyle> | undefined)[];
 };
 
-/** Formatting read from the file: a solid fill (6-digit hex) and a number format other than General. */
-export type FileStyle = { fill?: string; numFmt?: string };
+/**
+ * Formatting read from the file: a solid fill and an explicit font color (6-digit hex), a number
+ * format other than General, horizontal alignment, bold and italic.
+ */
+export type FileStyle = { fill?: string; numFmt?: string; align?: "left" | "center" | "right"; bold?: boolean; italic?: boolean; color?: string };
 
 export type WorkbookGrid = {
   sheets: SheetGrid[];
@@ -39,7 +42,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 4;
+const GRID_FORMAT = 5;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -114,6 +117,8 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
     ? XLSX.read(decodeText(buf), { ...opts, type: "string" })
     : XLSX.read(buf, { ...opts, type: "buffer" });
 
+  // SheetJS keeps only a cell's fill: alignment and font come from the cell's style index.
+  const xfStyles = csv ? undefined : xfIndexStyles(XLSX, buf, wb);
   const hiddenFlags = wb.Workbook?.Sheets ?? [];
   // Older Mac workbooks count days from 1904: serial 0 is 1904-01-01, not 1900-01-00.
   const date1904 = Boolean((wb.Workbook?.WBProps as { date1904?: boolean } | undefined)?.date1904);
@@ -163,6 +168,11 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         }
         rows.push(row);
       }
+      xfStyles?.(i, (r, c, style) => {
+        if (r >= rowCount || c >= colCount) return;
+        const row = (fileStyles[r] ??= {});
+        row[c] = { ...row[c], ...style };
+      });
       const merges = ((ws["!merges"] ?? []) as { s: { r: number; c: number }; e: { r: number; c: number } }[]).map(
         (m) => `${colLetter(m.s.c)}${m.s.r + 1}:${colLetter(m.e.c)}${m.e.r + 1}`,
       );
@@ -215,6 +225,77 @@ function fileStyle(cell: XlsxCell): FileStyle | undefined {
   return { ...(fill ? { fill } : {}), ...(numFmt ? { numFmt } : {}) };
 }
 type Ssf = typeof import("xlsx").SSF;
+
+type Xf = { fontId?: number; alignment?: { horizontal?: string } };
+type Font = { bold?: boolean | number; italic?: boolean | number; color?: { rgb?: string; theme?: number; index?: number; auto?: boolean } };
+
+/** Alignment, bold, italic and an explicit color from a cell style (the default font is ignored). */
+function xfStyle(xf: Xf, fonts: Font[]): FileStyle | undefined {
+  const o: FileStyle = {};
+  const h = xf.alignment?.horizontal;
+  if (h === "left" || h === "center" || h === "right") o.align = h;
+  const font = xf.fontId ? fonts[xf.fontId] : undefined;
+  if (font?.bold) o.bold = true;
+  if (font?.italic) o.italic = true;
+  const col = font?.color;
+  // Theme and indexed colors are left out: only a color picked as RGB is shown.
+  if (col?.rgb && col.theme === undefined && col.index === undefined && !col.auto && /^[0-9A-Fa-f]{6}$/.test(col.rgb)) o.color = col.rgb.toUpperCase();
+  return Object.keys(o).length ? o : undefined;
+}
+
+/**
+ * For an .xlsx whose styles set alignment or fonts, a function that calls `each` with that
+ * formatting for every styled cell of sheet `i` (in workbook order). Read from the sheet XML's
+ * style indexes, which SheetJS doesn't keep on cells. Undefined when no style needs it.
+ */
+function xfIndexStyles(XLSX: typeof import("xlsx"), buf: Buffer, wb: import("xlsx").WorkBook) {
+  const styles = (wb as { Styles?: { CellXf?: Xf[]; Fonts?: Font[] } }).Styles;
+  const byXf = (styles?.CellXf ?? []).map((xf) => xfStyle(xf, styles?.Fonts ?? []));
+  if (!byXf.some(Boolean) || buf[0] !== 0x50 || buf[1] !== 0x4b) return undefined; // nothing to add, or not a zip
+  try {
+    const CFB = (XLSX as unknown as { CFB: { read: (b: Buffer, o: { type: string }) => unknown; find: (c: unknown, p: string) => { content?: Uint8Array } | null } }).CFB;
+    const zip = CFB.read(buf, { type: "buffer" });
+    const text = (p: string) => {
+      const e = CFB.find(zip, `/${p}`);
+      return e?.content ? new TextDecoder().decode(e.content) : "";
+    };
+    const targets = new Map<string, string>();
+    for (const m of text("xl/_rels/workbook.xml.rels").matchAll(/<Relationship\b[^>]*>/g)) {
+      const id = /\bId="([^"]+)"/.exec(m[0])?.[1];
+      const target = /\bTarget="([^"]+)"/.exec(m[0])?.[1];
+      if (id && target) targets.set(id, target.startsWith("/") ? target.slice(1) : `xl/${target}`);
+    }
+    const paths = [...text("xl/workbook.xml").matchAll(/<(?:\w+:)?sheet\b[^>]*>/g)].map((m) => {
+      const id = /\s(?:\w+:)?id="([^"]+)"/.exec(m[0])?.[1];
+      return id ? targets.get(id) : undefined;
+    });
+    return (i: number, each: (r: number, c: number, style: FileStyle) => void) => {
+      const p = paths[i];
+      if (!p) return;
+      let r = -1;
+      let c = -1;
+      for (const m of text(p).matchAll(/<(row|c)\b([^>]*)>/g)) {
+        const attrs = m[2]!;
+        const ref = /\br="([^"]+)"/.exec(attrs)?.[1];
+        if (m[1] === "row") {
+          r = ref ? Number(ref) - 1 : r + 1;
+          c = -1;
+          continue;
+        }
+        if (ref) {
+          const a = XLSX.utils.decode_cell(ref);
+          r = a.r;
+          c = a.c;
+        } else c++;
+        const s = /\bs="(\d+)"/.exec(attrs)?.[1];
+        const style = s ? byXf[Number(s)] : undefined;
+        if (style) each(r, c, style);
+      }
+    };
+  } catch {
+    return undefined;
+  }
+}
 
 function cellValue(cell: XlsxCell, SSF: Ssf, date1904 = false): Cell {
   switch (cell.t) {

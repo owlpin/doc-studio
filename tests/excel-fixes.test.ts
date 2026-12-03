@@ -276,7 +276,28 @@ describe("the file's own fill and number format", () => {
     expect((cell.fill as any)?.pattern ?? "none").toBe("none");
     expect(cell.font?.color).toBeUndefined();
     expect(cell.font?.bold).toBe(true);
-    expect(styleAt(await drafts().preview(docId, "S"), 0, 0)).toBeUndefined();
+    expect(styleAt(await drafts().preview(docId, "S"), 0, 0)).toEqual({ bold: true });
+  });
+
+  it("alignment, bold, italic and font color still show after the edit is saved", async () => {
+    const docId = await importWorkbook((wb) => wb.addWorksheet("S").addRows([["名称", "数量"], ["a", 2000], ["b", 10]]));
+    await add(docId, [
+      { kind: "format", sheet: "S", r0: 1, r1: 2, c0: 0, c1: 1, style: { align: "center" } },
+      { kind: "format", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 1, style: { bold: true, italic: true, color: "C00000" } },
+    ]);
+    await saved(docId);
+    expect((await drafts().drafts.read(docId))?.entries.length ?? 0).toBe(0); // read back from the file
+    let p = await drafts().preview(docId, "S");
+    expect(styleAt(p, 1, 1)).toEqual({ align: "center" });
+    expect(styleAt(p, 2, 0)).toEqual({ align: "center" });
+    expect(styleAt(p, 0, 0)).toEqual({ bold: true, italic: true, color: "C00000" });
+    // Clicking 居中 again (general) removes the saved alignment.
+    await add(docId, [{ kind: "format", sheet: "S", r0: 1, r1: 1, c0: 1, c1: 1, style: { align: "general" } }]);
+    await saved(docId);
+    p = await drafts().preview(docId, "S");
+    expect(styleAt(p, 1, 1)).toBeUndefined();
+    expect(styleAt(p, 2, 1)).toEqual({ align: "center" });
+    expect((await openDoc(docId)).getWorksheet("S")!.getCell("B2").alignment?.horizontal).toBeUndefined();
   });
 
   it("a range picked by hand (grow) formats empty cells past the data; otherwise only existing cells", async () => {

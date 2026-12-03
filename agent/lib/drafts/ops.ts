@@ -19,7 +19,7 @@ export const cellStyleSchema = z.object({
   italic: z.boolean().nullable().optional(),
   color: z.union([hex, z.literal("auto")]).nullable().optional().describe("文字颜色；auto 表示去掉文字颜色（自动）"),
   fill: z.union([hex, z.literal("none")]).nullable().optional().describe("填充色；none 表示无填充"),
-  align: z.enum(["left", "center", "right"]).nullable().optional(),
+  align: z.enum(["left", "center", "right", "general"]).nullable().optional().describe("水平对齐；general 表示常规（去掉对齐，数字靠右、文字靠左）"),
   numFmt: z.string().max(64).nullable().optional().describe("数字格式，如 #,##0.00、0.0%、yyyy-mm-dd"),
 });
 export type CellStyle = Omit<z.infer<typeof cellStyleSchema>, "clear"> & { clear?: true };

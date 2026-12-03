@@ -220,7 +220,7 @@ export default function SheetSideBySide({
         displayData: shown,
         allowOverlay: false,
         readonly: true,
-        contentAlign: style?.align ?? (typeof v === "number" ? "right" : undefined),
+        contentAlign: style?.align && style.align !== "general" ? style.align : typeof v === "number" ? "right" : undefined,
         themeOverride: Object.keys(theme).length ? theme : undefined,
       };
     };

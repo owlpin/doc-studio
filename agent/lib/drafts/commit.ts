@@ -212,7 +212,10 @@ function applyStyles(ws: Worksheet, fs: SheetState) {
       }
       if (st.fill === "none") cell.fill = { type: "pattern", pattern: "none" };
       else if (st.fill) cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: `FF${st.fill.toUpperCase()}` } };
-      if (st.align) cell.alignment = { ...(st.clear ? {} : cell.alignment), horizontal: st.align };
+      if (st.align === "general") {
+        const { horizontal: _, ...rest } = (st.clear ? {} : cell.alignment) ?? {};
+        cell.alignment = rest;
+      } else if (st.align) cell.alignment = { ...(st.clear ? {} : cell.alignment), horizontal: st.align };
       if (st.numFmt) cell.numFmt = st.numFmt;
     }
   });

@@ -230,7 +230,7 @@ export default function SheetPreview({
         displayData: shown,
         allowOverlay: editable,
         readonly: !editable,
-        contentAlign: style?.align ?? (typeof v === "number" ? "right" : undefined),
+        contentAlign: style?.align && style.align !== "general" ? style.align : typeof v === "number" ? "right" : undefined,
         themeOverride: Object.keys(theme).length ? theme : undefined,
       };
     },
@@ -831,7 +831,8 @@ function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: 
           title={label}
           disabled={disabled}
           className={btn(style?.align === a)}
-          onClick={() => onApply({ align: style?.align === a ? null : a }, label)}
+          // Clicking the active alignment goes back to general, removing a saved alignment too.
+          onClick={() => onApply({ align: style?.align === a ? "general" : a }, style?.align === a ? `取消${label}` : label)}
         >
           <Icon />
         </button>
