@@ -280,7 +280,7 @@ function DraftResult({ docId, name, status, changes }: { docId: string; name: st
 function DocResult({ docId, name, extra }: { docId: string; name: string; extra?: string }) {
   const { openDoc, saveDoc } = useDocActions();
   return (
-    <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1.5">
+    <div data-doc-result={docId} className="flex items-center gap-2 rounded-md border bg-background px-2 py-1.5 transition-shadow">
       <span className="truncate font-medium">{name}</span>
       {extra && <span className="shrink-0 text-muted-foreground">{extra}</span>}
       <Button variant="ghost" size="xs" className="ml-auto" onClick={() => openDoc(docId)}>

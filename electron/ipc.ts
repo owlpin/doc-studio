@@ -278,6 +278,9 @@ export function registerIpc(opts: {
       await writeFile(res.filePath, await drafts.call("sheetCsv", docId, sheet), "utf8");
     } else {
       await copyFile(src, res.filePath);
+      // Saved in its own type: the document now lives in that file too (saves go there, edits outside come back).
+      if (!meta.link && !meta.backupOf && path.extname(res.filePath).slice(1).toLowerCase() === meta.ext)
+        await linked.bind(docId, path.resolve(res.filePath)).catch((e) => console.error("[doc-studio] binding the saved file:", e));
     }
     return res.filePath;
   });

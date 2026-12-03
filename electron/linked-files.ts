@@ -122,6 +122,23 @@ export class LinkedFiles {
     });
   }
 
+  /**
+   * Bind a document that lives only in the app (e.g. a file the AI made) to `file`, which holds the same
+   * content (just saved there): from now on it is kept in step with that file, like an import.
+   */
+  bind(docId: string, file: string): Promise<DocMeta> {
+    return this.serial(docId, async () => {
+      const meta = await this.deps.store.get(docId);
+      if (meta.link || meta.backupOf || meta.external) return meta;
+      const other = await this.deps.store.findLinked(file);
+      if (other && other.id !== docId) return meta; // that file already belongs to another document
+      const st = await stat(file, { bigint: true });
+      await this.deps.store.writeLink(docId, { ...stampOf(file, st), sig: await fileSignature(file) });
+      this.rewatch((await this.deps.store.list()).flatMap((d) => (d.link ? [d.link] : [])));
+      return this.deps.store.get(docId);
+    });
+  }
+
   close(): void {
     this.closed = true;
     for (const w of this.watchers.values()) w.close();

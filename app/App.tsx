@@ -2,7 +2,7 @@ import { useDefaultLayout } from "react-resizable-panels";
 import { FileUp } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { ChatPanel, type ChatPanelHandle } from "@/components/chat/ChatPanel";
-import { DocumentPanel } from "@/components/docs/DocumentPanel";
+import { DocumentPanel, type RowActions } from "@/components/docs/DocumentPanel";
 import { type CompareRequest, PreviewPanel, type PreviewSelection } from "@/components/preview/PreviewPanel";
 import { SettingsDialog, type SettingsTab } from "@/components/SettingsDialog";
 import {
@@ -424,16 +424,71 @@ export function App() {
       )
     )
       return;
-    await bridge.removeDoc(doc.id);
-    // The group's last document: forget its conversations (they stay on the server).
-    if (!docs.some((d) => d.id !== doc.id && d.rootId === doc.rootId)) {
+    // A file with derived files: they go with it, or each becomes a file of its own (with its own conversation).
+    const children = doc.rootId === doc.id ? docs.filter((d) => d.rootId === doc.id && d.id !== doc.id) : [];
+    const withChildren =
+      children.length > 0 &&
+      window.confirm(`同时移除「${doc.name}」下面的 ${children.length} 个衍生文件？\n\n选「取消」则保留它们，各自成为独立的文件。`);
+    const removed = [doc, ...(withChildren ? children : [])];
+    for (const d of removed) await bridge.removeDoc(d.id);
+    if (!withChildren) for (const c of children) await bridge.detachDoc(c.id);
+    // The group has no document left: forget its conversations (they stay on the server).
+    const gone = new Set(removed.map((d) => d.id));
+    if (children.length > 0 || !docs.some((d) => !gone.has(d.id) && d.rootId === doc.rootId)) {
       droppedGroups.current.add(doc.rootId);
       dropGroup(doc.rootId);
       for (const w of Object.values(watched)) if (w.groupKey === doc.rootId) stopWatching(w.sessionId);
     }
-    setActiveId((cur) => (cur === doc.id ? null : cur));
+    setActiveId((cur) => (cur && gone.has(cur) ? null : cur));
   }, [docs, watched, stopWatching]);
   const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);
+
+  /** Show the tool result that made `docId` in the conversation on screen (it may still be loading). */
+  const locateInChat = useCallback(
+    (docId: string) => {
+      let tries = 0;
+      const find = () => {
+        const hits = document.querySelectorAll<HTMLElement>(`[data-doc-result="${CSS.escape(docId)}"]`);
+        const el = hits[hits.length - 1];
+        if (!el) {
+          if (++tries < 20) return void setTimeout(find, 150);
+          return flash("在当前对话里没有找到生成它的消息，可能在这个文件的历史对话里");
+        }
+        for (let p = el.parentElement; p; p = p.parentElement) if (p instanceof HTMLDetailsElement) p.open = true;
+        el.scrollIntoView({ block: "center", behavior: "smooth" });
+        el.classList.add("ring-2", "ring-primary/60");
+        setTimeout(() => el.classList.remove("ring-2", "ring-primary/60"), 1600);
+      };
+      find();
+    },
+    [flash],
+  );
+  const rowActions = useMemo<RowActions>(() => {
+    const fail = (e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    return {
+      saveAs: (d) => actions.saveDoc(d.id),
+      duplicate: (d) =>
+        void bridge?.drafts
+          .duplicate(d.id)
+          .then(({ meta }) => {
+            setActiveId(meta.id);
+            flash(`已创建副本「${meta.name}」，它有自己的对话`);
+          })
+          .catch(fail),
+      detach: (d) =>
+        void bridge
+          ?.detachDoc(d.id)
+          .then(() => {
+            setActiveId(d.id);
+            flash(`「${d.name}」已独立为文件，之后的对话和它单独进行`);
+          })
+          .catch(fail),
+      locate: (d) => {
+        setActiveId(d.id);
+        locateInChat(d.id);
+      },
+    };
+  }, [actions, flash, locateInChat]);
 
   // First launch on an empty workspace: the welcome dialog, then the tour; again from 帮助 → 功能导览.
   const [onboarding, setOnboarding] = useState<"welcome" | "tour" | null>(null);
@@ -496,6 +551,7 @@ export function App() {
                 onRemove={onRemove}
                 onSettings={openSettings}
                 activity={activity}
+                actions={rowActions}
               />
             </ResizablePanel>
 

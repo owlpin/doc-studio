@@ -1,4 +1,4 @@
-import { ChevronRight, FileInput, FileQuestion, FolderSearch, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
+import { ChevronRight, Download, FileInput, FileQuestion, FolderSearch, FileSpreadsheet, FileType2, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -6,7 +6,7 @@ import type { DraftSummary } from "@/hooks/useDocs";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { isMac, MOD } from "@/lib/keys";
 import { cn } from "@/lib/utils";
-import { DropdownMenu } from "radix-ui";
+import { ContextMenu, DropdownMenu } from "radix-ui";
 import type { Activity } from "@/lib/background-sessions";
 import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { UpdateButton } from "@/components/update/UpdateButton";
@@ -54,10 +54,48 @@ type Props = {
   onCompare?: (doc: DocMeta, parentId: string) => void;
   /** Document groups (by rootId) whose conversation works, or waits on the user, off screen. */
   activity?: Record<string, Activity>;
+  /** Right-click actions on a file. */
+  actions?: RowActions;
 };
 
-/** Imported originals with the files AI derived from them nested underneath (lineage via rootId). */
-function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, onCompare, activity }: Props) {
+/** What a file's right-click menu (and its hover buttons) can do. */
+export type RowActions = {
+  saveAs: (doc: DocMeta) => void;
+  duplicate: (doc: DocMeta) => void;
+  /** 独立为文件: a derived file becomes a file of its own, with its own conversation. */
+  detach: (doc: DocMeta) => void;
+  /** Show the message of this conversation that made the derived file. */
+  locate: (doc: DocMeta) => void;
+};
+
+/** What kind of derived file it is, from the tool that made it (a short tag in the list). */
+export function derivedKind(doc: DocMeta): string | undefined {
+  if (doc.source.kind !== "derived") return undefined;
+  switch (doc.source.tool) {
+    case "report_generate":
+      return "报告";
+    case "excel_write":
+      return /^按「/.test(doc.source.summary) ? "拆分" : "表格";
+    case "word_create":
+      return "文档";
+    case "excel_chart":
+      return "图表";
+    case "version":
+      return "版本副本";
+    case "copy":
+      return "副本";
+    case "draft":
+      return "编辑";
+    default:
+      return undefined;
+  }
+}
+
+/** Derived files made by the AI in a conversation (what 定位到对话 can find). */
+const AI_TOOLS = new Set(["report_generate", "excel_write", "word_create", "excel_chart"]);
+
+/** Files, each with the files its conversation made nested underneath (by rootId). */
+function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, onCompare, activity, actions }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -178,6 +216,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                 activity={activity?.[root.rootId]}
                 onSelect={onSelect}
                 onRemove={onRemove}
+                actions={actions}
                 fold={children.length > 0 ? { open, count: children.length, toggle: () => setGroupOpen(root.id, !open) } : null}
               />
               {open && (
@@ -190,6 +229,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
                       active={d.id === activeId}
                       onSelect={onSelect}
                       onRemove={onRemove}
+                      actions={actions}
                       onCompare={onCompare && compareParent(d, docs) ? () => onCompare(d, compareParent(d, docs)!) : undefined}
                       child
                     />
@@ -220,13 +260,53 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
   );
 }
 
-function DocRow({
+function DocRow(props: Parameters<typeof DocRowBody>[0] & { actions?: RowActions }) {
+  const { doc, child, actions, onRemove } = props;
+  if (!actions || doc.backupOf) return <DocRowBody {...props} />;
+  const canCopy = doc.format === "word" || doc.format === "excel" || doc.format === "report";
+  const madeByAI = doc.source.kind === "derived" && AI_TOOLS.has(doc.source.tool);
+  return (
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild>
+        <div>
+          <DocRowBody {...props} onSaveAs={doc.link ? undefined : () => actions.saveAs(doc)} />
+        </div>
+      </ContextMenu.Trigger>
+      <ContextMenu.Portal>
+        <ContextMenu.Content className="z-50 min-w-44 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
+          {child && madeByAI && <RowItem label="定位到对话" hint="生成它的那条消息" onSelect={() => actions.locate(doc)} />}
+          {child && <RowItem label="独立为文件" hint="有自己的对话" onSelect={() => actions.detach(doc)} />}
+          {child && <ContextMenu.Separator className="my-1 h-px bg-border" />}
+          <RowItem label={doc.link ? "另存为…" : "保存到电脑…"} onSelect={() => actions.saveAs(doc)} />
+          {canCopy && <RowItem label="创建副本" onSelect={() => actions.duplicate(doc)} />}
+          <ContextMenu.Separator className="my-1 h-px bg-border" />
+          <RowItem label="从列表移除" danger onSelect={() => onRemove(doc)} />
+        </ContextMenu.Content>
+      </ContextMenu.Portal>
+    </ContextMenu.Root>
+  );
+}
+
+function RowItem({ label, hint, danger, onSelect }: { label: string; hint?: string; danger?: boolean; onSelect: () => void }) {
+  return (
+    <ContextMenu.Item
+      onSelect={onSelect}
+      className={cn("flex cursor-default items-center gap-3 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent", danger && "text-destructive")}
+    >
+      <span className="flex-1">{label}</span>
+      {hint && <span className="text-xs text-muted-foreground">{hint}</span>}
+    </ContextMenu.Item>
+  );
+}
+
+function DocRowBody({
   doc,
   active,
   child,
   onSelect,
   onRemove,
   onCompare,
+  onSaveAs,
   draft,
   activity,
   fold,
@@ -240,11 +320,14 @@ function DocRow({
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
   onCompare?: () => void;
+  /** 保存到电脑 (a file that lives only in the app). */
+  onSaveAs?: () => void;
   /** Root rows only: null when it has no derived files to fold, so the icon still lines up. */
   fold?: { open: boolean; count: number; toggle: () => void } | null;
 }) {
   const { Icon, color } = docIcon(doc.format);
   const summary = doc.source.kind === "derived" ? doc.source.summary : undefined;
+  const kind = child ? derivedKind(doc) : undefined;
   const missing = Boolean(doc.link?.missing);
   const fail = (e: Error) => window.alert(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
   return (
@@ -316,7 +399,12 @@ function DocRow({
             </span>
           )}
         </div>
-        {summary && <div className="line-clamp-1 text-[11px] text-muted-foreground">{summary}</div>}
+        {(summary || kind) && (
+          <div className="flex min-w-0 items-center gap-1 text-[11px] text-muted-foreground">
+            {kind && <span className="shrink-0 rounded bg-foreground/[0.06] px-1 leading-4">{kind}</span>}
+            {summary && <span className="truncate">{summary}</span>}
+          </div>
+        )}
       </div>
       {doc.link && (
         <button
@@ -331,6 +419,20 @@ function DocRow({
           className={cn("shrink-0 rounded p-0.5 text-muted-foreground hover:text-foreground", missing ? "text-amber-600" : "invisible group-hover:visible")}
         >
           <FolderSearch className="size-3.5" />
+        </button>
+      )}
+      {onSaveAs && (
+        <button
+          type="button"
+          aria-label="保存到电脑"
+          title="只在 Doc Studio 里，保存到电脑上…"
+          onClick={(e) => {
+            e.stopPropagation();
+            onSaveAs();
+          }}
+          className="invisible shrink-0 rounded p-0.5 text-muted-foreground group-hover:visible hover:text-foreground"
+        >
+          <Download className="size-3.5" />
         </button>
       )}
       {onCompare && (

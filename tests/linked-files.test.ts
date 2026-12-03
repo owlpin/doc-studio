@@ -52,6 +52,27 @@ async function original(content = "a,b\n1,2\n") {
 const snapshot = async (id: string) => readFile(store.filePath(await store.get(id)), "utf8");
 
 describe("documents bound to their original file", () => {
+  it("a file made in the app is bound to where it is first saved: later saves go there", async () => {
+    const parent = await store.importFile(await original());
+    const made = await store.create({ name: "汇总.csv", ext: "csv", parentIds: [parent.id], tool: "excel_write", summary: "", write: (out) => writeFile(out, "x\n1\n") });
+    const folder = path.join(dir, `saved${++n}`);
+    await mkdir(folder, { recursive: true });
+    const saved = path.join(folder, "汇总-导出.csv");
+    await writeFile(saved, await snapshot(made.id));
+    const lf = linkedFiles();
+    const bound = await lf.bind(made.id, saved);
+    expect(bound.link?.path).toBe(saved);
+    expect(bound.name).toBe("汇总-导出.csv");
+    // Still under the file it came from.
+    expect(bound.rootId).toBe(parent.id);
+    const next = path.join(folder, "next.csv");
+    await writeFile(next, "x\n2\n");
+    await store.overwrite(made.id, next);
+    await lf.pushOut(made.id);
+    expect(await readFile(saved, "utf8")).toBe("x\n2\n");
+    lf.close();
+  });
+
   it("binds on import; importing the same file again returns the same document", async () => {
     const file = await original();
     const a = await store.importFile(file, { link: true });
