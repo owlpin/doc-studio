@@ -617,10 +617,10 @@ function applyEdit(state: WordState, op: Extract<WordOp, { kind: "edit" }>): str
   const n = pieces.length;
   const paras = pieces.map((runs, k): Para => {
     if (k === 0) {
+      // A section break ends the last of the pieces (checked first: an unchanged first piece still loses it).
+      if (n > 1 && section) return { ...(sameRuns(p.runs, runs) ? p : withoutRevisions(p)), runs, pPr: stripSection(p.pPr!) };
       if (!merged.length && sameRuns(p.runs, runs)) return p;
       const first = { ...withoutRevisions(p), runs };
-      // A section break ends the last of the pieces.
-      if (n > 1 && section) return { ...first, pPr: stripSection(p.pPr!) };
       return section && tail !== p ? { ...first, pPr: withSection(p.pPr, tail.pPr!) } : first;
     }
     const next = splitOff(p, `${op.prefix}${k}`, runs, section && k === n - 1);

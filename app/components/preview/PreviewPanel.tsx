@@ -246,6 +246,8 @@ function PreviewPanelImpl({
       const id = docId;
       if (id) beginOp(id, "edit");
       try {
+        // Manual edits still on their way go first (undo must take back the latest of them, not race it).
+        await applyQueue.current.catch(() => {});
         await fn();
         if (done) flash(done);
       } catch (e) {
@@ -282,12 +284,11 @@ function PreviewPanelImpl({
   );
   /** A manual edit in the Word preview: shown at once (on top of the loaded content), then saved in the draft. */
   const onWordEdit = useCallback(
-    (op: WordOp, label: string) => {
+    // `gen`: the block ids it was made on (saving earlier edits may renumber them: the worker translates).
+    function send(op: WordOp, label: string, gen: number, fallback?: WordOp) {
       if (!doc || !bridge) return;
       const id = doc.id;
       const key = ++pendingKey.current;
-      // The block ids it was made on (saving earlier edits may renumber them: the worker translates).
-      const gen = wordGenRef.current;
       setPendingWord((ps) => [...ps, { op, key, gen }]);
       const run = applyQueue.current.then(async () => {
         try {
@@ -299,6 +300,8 @@ function PreviewPanelImpl({
         } catch (e) {
           setPendingWord((ps) => ps.filter((x) => x.key !== key));
           flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+          // E.g. a merge across a section break: keep the text that was typed, unmerged.
+          if (fallback && shownId.current === id) return send(fallback, "编辑文字", gen);
           if (shownId.current === id) await loadRef.current();
         }
       });
@@ -951,7 +954,8 @@ function withPending(blocks: WordBlock[], pending: PendingWordEdit[], renames: W
     // Made on the ids before a save renumbered the blocks: translate (or wait for the reload).
     const op = renameWordOp(p.op, renames.slice(p.gen));
     if (!op) continue;
-    if ("prefix" in op && hasPrefix(state, op.prefix)) continue;
+    // Its new blocks are there already (or were, renamed by a save since): don't add them twice.
+    if ("prefix" in op && (hasPrefix(state, op.prefix) || renamedFrom(renames.slice(p.gen), op.prefix))) continue;
     try {
       applyWordOps(state, [op]);
     } catch {
@@ -959,6 +963,11 @@ function withPending(blocks: WordBlock[], pending: PendingWordEdit[], renames: W
     }
   }
   return state;
+}
+
+/** Whether a save renamed blocks with ids starting with `prefix` (so they were saved). */
+function renamedFrom(renames: WordRenames[], prefix: string): boolean {
+  return renames.some((m) => !!m && Object.keys(m).some((id) => id.startsWith(prefix)));
 }
 
 function hasPrefix(blocks: WordBlock[], prefix: string): boolean {

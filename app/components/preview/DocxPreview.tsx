@@ -62,7 +62,12 @@ export type DocxPreviewProps = {
   /** Why it can't be edited now (shown in place of the toolbar). */
   readOnlyReason?: string;
   /** A manual edit (shown at once by the caller, then saved). */
-  onEdit?: (op: WordOp, label: string) => void;
+  /**
+   * `gen`: the generation the op's block ids come from (this render's: an editor closing hands over
+   * its text with the ids it was showing). `fallback`: sent instead if the op is refused (a merge
+   * the document doesn't allow), so the typed text isn't lost.
+   */
+  onEdit?: (op: WordOp, label: string, gen: number, fallback?: WordOp) => void;
   /** Saves of manual edits the block ids reflect, and the renames of each (see the Word preview's `gen`). */
   gen?: number;
   renames?: WordRenames[];
@@ -196,7 +201,8 @@ export default function DocxPreview({
     typed.current = "";
     if (!editingState) return;
     const onKey = (e: KeyboardEvent) => {
-      if (inEditor(document.activeElement)) return;
+      // Only while the editor is starting: once it's there, keys elsewhere are the page's.
+      if (handle.current || inEditor(document.activeElement)) return;
       if (e.key.length !== 1 || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
       const el = document.activeElement as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
@@ -229,7 +235,7 @@ export default function DocxPreview({
     };
   }, [menu]);
 
-  const edit = (op: WordOp, label: string) => onEdit?.(op, label);
+  const edit = (op: WordOp, label: string, fallback?: WordOp) => onEdit?.(op, label, gen, fallback);
   const indexOf = (id: string) => blocks.findIndex((b) => b.id === id);
   const editablePara = (b: WordBlock | undefined): b is Para => b?.type === "p" && !b.locked;
 
@@ -303,7 +309,12 @@ export default function DocxPreview({
             editablePara(prev)
               ? (units) => {
                   const head = paraUnits(prev);
-                  edit({ kind: "edit", id: prev.id, paras: [[...head, ...units]], merge: [b.id], prefix: newPrefix() }, "合并段落");
+                  edit({ kind: "edit", id: prev.id, paras: [[...head, ...units]], merge: [b.id], prefix: newPrefix() }, "合并段落", {
+                    kind: "edit",
+                    id: b.id,
+                    paras: [units],
+                    prefix: newPrefix(),
+                  });
                   open({ id: prev.id, offset: unitLength(head) });
                 }
               : undefined
@@ -311,7 +322,12 @@ export default function DocxPreview({
           onMergeForward={
             editablePara(next)
               ? (units) => {
-                  edit({ kind: "edit", id: b.id, paras: [[...units, ...paraUnits(next)]], merge: [next.id], prefix: newPrefix() }, "合并段落");
+                  edit({ kind: "edit", id: b.id, paras: [[...units, ...paraUnits(next)]], merge: [next.id], prefix: newPrefix() }, "合并段落", {
+                    kind: "edit",
+                    id: b.id,
+                    paras: [units],
+                    prefix: newPrefix(),
+                  });
                   open({ id: b.id, offset: unitLength(units) });
                 }
               : undefined
@@ -333,7 +349,11 @@ export default function DocxPreview({
   };
   const remove = (id: string) => {
     const b = blocks.find((x) => x.id === id);
-    if (editing?.id === id) setEditing(null);
+    if (editing?.id === id) {
+      // Its text goes with it: the editor mustn't hand it over (to a block that's gone) when it closes.
+      handle.current?.discard();
+      setEditing(null);
+    }
     edit({ kind: "delete", ids: [id] }, b?.type === "table" ? "删除表格" : "删除段落");
   };
   const articleRef = useRef<HTMLElement>(null);
@@ -453,8 +473,13 @@ export default function DocxPreview({
                 const t = blocks.find((b) => b.id === menu.id);
                 setMenu(null);
                 if (t?.type !== "table") return;
-                if (editing?.id === t.id) setEditing(null);
                 if (key === "table") return remove(t.id);
+                // A cell being edited hands its text over first: rows moving would put it in another cell.
+                if (editing?.id === t.id) {
+                  handle.current?.commit();
+                  handle.current?.discard();
+                  setEditing(null);
+                }
                 if (key === "delete") return edit({ kind: "deleteRows", id: t.id, rows: [menu.r] }, "删除表格行");
                 const cols = t.rows[menu.r]?.cells.length ?? 1;
                 edit({ kind: "addRows", id: t.id, at: key === "above" ? menu.r : menu.r + 1, rows: [Array<string>(cols).fill("")], prefix: newPrefix() }, "插入表格行");

@@ -22,6 +22,10 @@ export type WordEditorHandle = {
   toggle(mark: "bold" | "italic" | "underline" | "strike"): void;
   /** Set (a value) or clear (null) the color, highlight or size of the selection. */
   setStyle(attrs: { color?: string | null; highlight?: string | null; size?: number | null }): void;
+  /** Drop what hasn't been handed over (the block is being deleted). */
+  discard(): void;
+  /** Hand the text over now. */
+  commit(): void;
 };
 
 /** How long typing pauses before the text is handed over (the file is written later, see drafts-worker). */
@@ -180,6 +184,11 @@ export default function WordBlockEditor({
     onReady({
       toggle: (mark) => editor.chain().focus().toggleMark(mark).run(),
       setStyle: (attrs) => editor.chain().focus().setMark("wordStyle", attrs).run(),
+      commit: () => commitRef.current(),
+      discard: () => {
+        clearTimeout(timer.current);
+        done.current = true;
+      },
     });
     return () => onReady(null);
   }, [editor, onReady]);

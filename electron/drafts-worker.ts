@@ -104,6 +104,29 @@ async function persistWord(docId: string): Promise<void> {
   wordRenames.set(docId, [...(wordRenames.get(docId) ?? []), map]);
 }
 
+/**
+ * Run `fn`, which replaces a Word document's file another way (undo, redo, restore, an edit saved in
+ * Word): its blocks are numbered again with no known renames, so edits made on the ids from before
+ * are refused instead of landing on another block. Previews wait for it (see wordPreview).
+ */
+async function renumberWord<T>(docId: string, fn: () => Promise<T>): Promise<T> {
+  if ((await store.get(docId).catch(() => null))?.format !== "word") return fn();
+  const p = fn();
+  const done = p.then(
+    () => {},
+    () => {},
+  );
+  replacing.set(docId, done);
+  try {
+    return await p;
+  } finally {
+    wordRenames.set(docId, [...(wordRenames.get(docId) ?? []), null]);
+    if (replacing.get(docId) === done) replacing.delete(docId);
+  }
+}
+/** Word documents whose file is being replaced by renumberWord. */
+const replacing = new Map<string, Promise<void>>();
+
 /** `ops` with the block ids of generation `gen` translated to today's. */
 function renameWordOps(docId: string, ops: WordOp[], gen: number): WordOp[] {
   const maps = (wordRenames.get(docId) ?? []).slice(gen);
@@ -129,6 +152,7 @@ const api = {
   apply: async (docId: string, label: string, ops: unknown, gen?: number) => {
     // A save in progress renames Word blocks: wait for it, then translate.
     await flushing.get(docId)?.catch(() => {});
+    await replacing.get(docId);
     const { entry } =
       (await serviceFor(docId)) === word
         ? await word.addEntry(
@@ -146,12 +170,12 @@ const api = {
   undo: async (docId: string) => {
     await flush(docId);
     const s = await serviceFor(docId);
-    return s === word ? undoHistory(store, word.drafts, docId) : undoHistory(store, drafts.drafts, docId);
+    return s === word ? renumberWord(docId, () => undoHistory(store, word.drafts, docId)) : undoHistory(store, drafts.drafts, docId);
   },
   redo: async (docId: string) => {
     await flush(docId);
     const s = await serviceFor(docId);
-    return s === word ? redoHistory(store, word.drafts, docId) : redoHistory(store, drafts.drafts, docId);
+    return s === word ? renumberWord(docId, () => redoHistory(store, word.drafts, docId)) : redoHistory(store, drafts.drafts, docId);
   },
   /** Delete the draft with its history (the document is being removed). */
   drop: async (docId: string) => {
@@ -163,15 +187,21 @@ const api = {
   restoreBackup: async (docId: string, backupId: string) => {
     await flush(docId);
     const s = await serviceFor(docId);
-    return s === word ? restoreBackup(store, word.drafts, docId, backupId) : restoreBackup(store, drafts.drafts, docId, backupId);
+    return s === word
+      ? renumberWord(docId, () => restoreBackup(store, word.drafts, docId, backupId))
+      : restoreBackup(store, drafts.drafts, docId, backupId);
   },
   summary: () => drafts.drafts.summary(),
   /** `gen`: the block ids it shows are those after this many saves of manual edits (see wordRenames). */
   wordPreview: async (docId: string) => {
     for (;;) {
+      // A save or file replacement in progress may already show in the file before its renames are
+      // recorded: wait for it, and read again when one ran meanwhile.
+      await flushing.get(docId)?.catch(() => {});
+      await replacing.get(docId);
       const gen = wordGen(docId);
       const preview = await word.preview(docId);
-      if (gen === wordGen(docId)) return { ...preview, gen, renames: wordRenames.get(docId) ?? [] };
+      if (gen === wordGen(docId) && !flushing.has(docId) && !replacing.has(docId)) return { ...preview, gen, renames: wordRenames.get(docId) ?? [] };
     }
   },
   /** Side-by-side comparison (Word: whole document; Excel: one sheet). */
@@ -196,7 +226,7 @@ const api = {
     await flush(docId);
     const s = await serviceFor(docId);
     return s === word
-      ? overwriteIfNoDraft(word.drafts, docId, sourcePath, change, ext, ifSig)
+      ? renumberWord(docId, () => overwriteIfNoDraft(word.drafts, docId, sourcePath, change, ext, ifSig))
       : overwriteIfNoDraft(drafts.drafts, docId, sourcePath, change, ext, ifSig);
   },
   /** Throws if the file at `filePath` isn't a readable document of its type (e.g. still being written). */

@@ -720,6 +720,17 @@ describe("manual edits", async () => {
     expect(renameWordOp({ kind: "delete", ids: ["b10"] }, [null])).toBeNull();
   });
 
+  it("Enter at the end of a paragraph that ends a section moves the section break to the new paragraph", () => {
+    const s = state();
+    const sect = '<w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/></w:sectPr>';
+    s[3] = { ...p(s[3]), pPr: `<w:pPr><w:jc w:val="left"/>${sect}</w:pPr>` };
+    applyWordOps(s, [{ kind: "edit", id: "b3", paras: [paraUnits(p(s[3])), []], prefix: "nx_" }]);
+    expect(p(s[3]).pPr).not.toContain("sectPr");
+    expect(p(s[3]).runs).toEqual(p(doc.blocks[3]).runs);
+    expect(p(s[4]).id).toBe("nx_1");
+    expect(p(s[4]).pPr?.match(/<w:sectPr/g)).toHaveLength(1);
+  });
+
   it("an empty insert adds one empty paragraph", () => {
     const s = state();
     applyWordOps(s, [{ kind: "insert", after: "b2", markdown: "", prefix: "nx_" }]);
