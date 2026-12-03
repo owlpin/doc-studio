@@ -391,13 +391,11 @@ describe("word drafts and edit tools", async () => {
     const fmt = await run(formatTool, { docId, role: "h1", paragraph: { role: "h2" } });
     expect(fmt.out.status).toBe("applied");
 
-    const saved = await wordDrafts().duplicate(docId);
-    expect(saved.meta.name).toBe("报告（副本）.docx");
-    // Changes not yet written are saved to the document first; the copy is a file of its own.
+    // Changes not yet written are saved to the document itself.
+    await wordDrafts().persist(docId);
     expect(await wordDrafts().drafts.read(docId)).toBeNull();
     expect((await fs.readFile(s.filePath(await s.get(docId)))).equals(original)).toBe(false);
-    expect(await s.get(saved.meta.id)).toMatchObject({ rootId: saved.meta.id, source: { kind: "derived", parentIds: [docId], tool: "copy" } });
-    const doc = await readDocx(s.filePath(await s.get(saved.meta.id)));
+    const doc = await readDocx(s.filePath(await s.get(docId)));
     const texts = doc.blocks.filter((b) => b.type === "p").map((b) => paraText(p(b)));
     expect(texts).toContain("本季度收入大幅增长 20%，详见官网⟦脚注1⟧。");
     expect(texts).toContain("收入结构持续优化。");

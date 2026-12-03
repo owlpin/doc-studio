@@ -62,7 +62,6 @@ type Props = {
 /** What a file's right-click menu (and its hover buttons) can do. */
 export type RowActions = {
   saveAs: (doc: DocMeta) => void;
-  duplicate: (doc: DocMeta) => void;
   /** 独立为文件: a derived file becomes a file of its own, with its own conversation. */
   detach: (doc: DocMeta) => void;
   /** Show the message of this conversation that made the derived file. */
@@ -248,7 +247,6 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
 function DocRow(props: Parameters<typeof DocRowBody>[0] & { actions?: RowActions }) {
   const { doc, child, actions, onRemove } = props;
   if (!actions || doc.backupOf) return <DocRowBody {...props} />;
-  const canCopy = doc.format === "word" || doc.format === "excel" || doc.format === "report";
   const madeByAI = doc.source.kind === "derived" && AI_TOOLS.has(doc.source.tool);
   return (
     <ContextMenu.Root>
@@ -263,7 +261,6 @@ function DocRow(props: Parameters<typeof DocRowBody>[0] & { actions?: RowActions
           {child && <RowItem label="独立为文件" hint="有自己的对话" onSelect={() => actions.detach(doc)} />}
           {child && <ContextMenu.Separator className="my-1 h-px bg-border" />}
           <RowItem label={doc.link ? "另存为…" : "保存到电脑…"} onSelect={() => actions.saveAs(doc)} />
-          {canCopy && <RowItem label="创建副本" onSelect={() => actions.duplicate(doc)} />}
           <ContextMenu.Separator className="my-1 h-px bg-border" />
           <RowItem label="从列表移除" danger onSelect={() => onRemove(doc)} />
         </ContextMenu.Content>

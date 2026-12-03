@@ -1,4 +1,4 @@
-import { Bookmark, BookmarkPlus, GitCompare, History, X } from "lucide-react";
+import { Bookmark, GitCompare, History, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DocMeta } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
@@ -35,7 +35,7 @@ export function changeTime(entry: DocMeta): string {
   return new Date(entry.change?.at ?? entry.createdAt).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
-/** A named snapshot (标记此刻), not a change. */
+/** A named snapshot (made by the former 标记此刻), not a change. */
 export const isMark = (entry: DocMeta) => entry.change?.kind === "mark";
 
 /** What the change did, in a few words. */
@@ -52,15 +52,12 @@ export function HistoryPanel({
   entries,
   selected,
   onSelect,
-  onMark,
   onClose,
 }: {
   /** The document's backups, newest first. */
   entries: DocMeta[];
   selected: HistorySelection | null;
   onSelect: (sel: HistorySelection | null) => void;
-  /** 标记此刻 (absent while it can't be done). */
-  onMark?: () => void;
   onClose: () => void;
 }) {
   return (
@@ -68,9 +65,6 @@ export function HistoryPanel({
       <div className="flex h-9 shrink-0 items-center gap-1.5 border-b pr-1 pl-3 text-xs font-medium">
         <History className="size-3.5 text-muted-foreground" />
         <span className="flex-1">变更记录</span>
-        <Button variant="ghost" size="icon-xs" aria-label="标记此刻" title="标记此刻：给当前内容起个名字，一直保留" disabled={!onMark} onClick={onMark}>
-          <BookmarkPlus />
-        </Button>
         <Button variant="ghost" size="icon-xs" aria-label="关闭变更记录" onClick={onClose}>
           <X />
         </Button>
@@ -86,7 +80,7 @@ export function HistoryPanel({
         </button>
         {entries.length === 0 && (
           <p className="px-2 py-3 text-xs leading-relaxed text-muted-foreground">
-            还没有修改记录。每次修改都会自动保存，并在这里记一条，点开可以看到改了什么。想留住某个时刻的内容，点上方的「标记此刻」。
+            还没有修改记录。每次修改都会自动保存，并在这里记一条，点开可以看到改了什么，也可以恢复到其中任意一条。
           </p>
         )}
         {entries.map((e) => {

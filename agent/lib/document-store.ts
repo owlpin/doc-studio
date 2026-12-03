@@ -41,7 +41,7 @@ export type DocLink = {
 /**
  * One recorded change of a document (see DocumentStore.overwrite): kept on the backup of the content
  * it replaced, so a backup and the next one (or the document itself) are that change's before and after.
- * A "mark" is no change: a named snapshot of the content at that moment (标记此刻, see markHistory),
+ * A "mark" is no change: a named snapshot of the content at that moment (made by the former 标记此刻),
  * kept however many changes follow.
  */
 export type DocChange = {
@@ -319,54 +319,6 @@ export class DocumentStore {
     for (const old of dropped) await this.remove(old);
     await this.writeHistory(id, { undo: stacked.undo.filter((b) => !dropped.has(b)), redo: stacked.redo.filter((b) => !dropped.has(b)) });
     return next;
-  }
-
-  /**
-   * 创建副本: copy the document as it is now into a new file of its own (top level, its own
-   * conversation and history). `name` defaults to "原名（副本）".
-   */
-  async duplicate(id: string, name?: string): Promise<DocMeta> {
-    const meta = await this.get(id);
-    const stem = name?.trim() || derivedName(meta.name, "副本", meta.ext).replace(/\.[^.]+$/, "");
-    return this.create({
-      name: stem.toLowerCase().endsWith(`.${meta.ext}`) ? stem : `${stem}.${meta.ext}`,
-      ext: meta.ext,
-      parentIds: [id],
-      owner: null,
-      tool: "copy",
-      summary: `「${meta.name}」的副本`,
-      write: (target) => copyFile(this.filePath(meta), target),
-    });
-  }
-
-  /**
-   * 标记此刻: keep the content as it is now in the history under `label` (a "mark" entry: not a
-   * change, so undo skips it, and never pruned). Restoring it brings this content back.
-   */
-  async markHistory(id: string, label: string): Promise<DocMeta> {
-    const meta = { ...(await this.rawMeta(id)), name: (await this.get(id)).name };
-    const markId = newId();
-    const dir = this.dirOf(markId);
-    await mkdir(dir, { recursive: true });
-    const at = new Date().toISOString();
-    try {
-      await copyFile(this.filePath(meta), path.join(dir, `file.${meta.ext}`));
-      const mark: DocMeta = {
-        ...meta,
-        id: markId,
-        name: derivedName(meta.name, label, meta.ext),
-        createdAt: at,
-        backupOf: id,
-        change: { kind: "mark", summary: label, at },
-        source: meta.source.kind === "derived" ? meta.source : { kind: "derived", parentIds: [], tool: "backup", summary: "标记" },
-      };
-      delete mark.savedAt;
-      await writeJsonAtomic(path.join(dir, "meta.json"), mark);
-      return mark;
-    } catch (error) {
-      await rm(dir, { recursive: true, force: true });
-      throw error;
-    }
   }
 
   /** 独立为文件: a derived file leaves the file it hangs under and becomes a file of its own (its own conversation). */

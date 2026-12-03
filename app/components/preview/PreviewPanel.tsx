@@ -1,5 +1,4 @@
-import { AlertCircle, Check, Columns2, Download, FileSpreadsheet, History, Loader2, MoreHorizontal, Redo2, Sparkles, Undo2, X } from "lucide-react";
-import { DropdownMenu } from "radix-ui";
+import { AlertCircle, Check, Columns2, Download, FileSpreadsheet, History, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -10,7 +9,6 @@ import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientAp
 import { BACKSPACE_KEY, ENTER_KEY, isMac, MOD, modOnly, openLayer, typingText } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
 import { changeSummary, changeTime, HistoryPanel, isMark, type HistorySelection } from "./HistoryPanel";
-import { MarkDialog } from "./MarkDialog";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -61,8 +59,8 @@ const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
 const AI_BUSY = "有 AI 对话正在修改文档，完成后再试";
 
-/** An operation running on a document: an edit (accept/reject/undo/restore…), 创建副本 or 标记此刻. */
-type Op = "edit" | "copy" | "mark";
+/** An operation running on a document: an edit (accept/reject/undo/restore…). */
+type Op = "edit";
 
 /** Right-hand panel: the active document by format. Spreadsheets are edited through a draft. */
 function PreviewPanelImpl({
@@ -285,44 +283,6 @@ function PreviewPanelImpl({
     onSave(doc.id, excel?.sheet);
   }
 
-  /** 创建副本: the document as it is now, as a new file of its own (own conversation), opened right away. */
-  async function duplicate() {
-    if (!doc || !bridge) return;
-    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再创建副本");
-    const id = doc.id;
-    beginOp(id, "copy");
-    try {
-      const { meta, warnings } = await bridge.drafts.duplicate(id);
-      flash(`已创建副本「${meta.name}」${warnings.length ? `（${warnings.join("；")}）` : ""}`);
-      onOpenDoc(meta.id);
-    } catch (e) {
-      flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-    } finally {
-      endOp(id);
-    }
-  }
-
-  /** 标记此刻: asks for a name, then keeps the content as it is now in the history. */
-  const [markAsk, setMarkAsk] = useState<string | null>(null);
-  function askMark() {
-    if (!doc || !bridge) return;
-    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再标记");
-    setMarkAsk(doc.id);
-  }
-  async function mark(label: string) {
-    if (!markAsk || !bridge) return;
-    const id = markAsk;
-    beginOp(id, "mark");
-    try {
-      const { warnings } = await bridge.drafts.mark(id, label);
-      setMarkAsk(null);
-      if (shownId.current === id) setHistoryOpen(true);
-      flash(`已标记「${label}」，在变更记录里${warnings.length ? `（${warnings.join("；")}）` : ""}`);
-    } finally {
-      endOp(id);
-    }
-  }
-
   const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
   // Only what the user sees: a proposal the AI added meanwhile makes the backend refuse (shown as a notice).
   const accept = () => {
@@ -356,9 +316,7 @@ function PreviewPanelImpl({
   shortcuts.current = {
     menu: (cmd) => {
       if (!doc) return;
-      if (cmd === "duplicate") {
-        if (!busy) void duplicate();
-      } else if (cmd === "saveAs") {
+      if (cmd === "saveAs") {
         exportDoc();
       } else if (cmd === "openExternal") {
         onOpenExternal(doc.id);
@@ -456,7 +414,6 @@ function PreviewPanelImpl({
             </TooltipTrigger>
             <TooltipContent>{mode === "review" ? "先接受或拒绝 AI 提议的修改，再另存为" : `把文件存到电脑上…（${SAVE_AS_KEY}）`}</TooltipContent>
           </Tooltip>
-          <MoreMenu disabled={busy || mode === "review"} onMark={doc.format === "word" || doc.format === "excel" ? askMark : undefined} onDuplicate={() => void duplicate()} />
         </div>
       </div>
 
@@ -605,52 +562,11 @@ function PreviewPanelImpl({
             entries={history}
             selected={picked ? historySel : null}
             onSelect={setHistorySel}
-            onMark={busy || mode === "review" ? undefined : askMark}
             onClose={() => setHistoryOpen(false)}
           />
         )}
       </div>
-      <MarkDialog open={markAsk === doc.id} defaultName={defaultMarkName()} onClose={() => setMarkAsk(null)} onSave={mark} />
     </div>
-  );
-}
-
-/** "标记 12/3 14:20": the name 标记此刻 suggests. */
-function defaultMarkName(): string {
-  return `标记 ${new Date().toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}`;
-}
-
-const menuItem = "flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none data-disabled:opacity-50 data-highlighted:bg-accent";
-
-/** Header "⋯" menu: the less frequent actions (标记此刻, 创建副本). */
-function MoreMenu({ disabled, onMark, onDuplicate }: { disabled: boolean; onMark?: () => void; onDuplicate: () => void }) {
-  return (
-    <DropdownMenu.Root>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <DropdownMenu.Trigger asChild>
-            <Button variant="ghost" size="icon-sm" aria-label="更多">
-              <MoreHorizontal />
-            </Button>
-          </DropdownMenu.Trigger>
-        </TooltipTrigger>
-        <TooltipContent>更多</TooltipContent>
-      </Tooltip>
-      <DropdownMenu.Portal>
-        <DropdownMenu.Content align="end" sideOffset={4} className="z-50 min-w-48 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
-          {onMark && (
-            <DropdownMenu.Item disabled={disabled} onSelect={onMark} className={menuItem}>
-              <span className="flex-1">标记此刻…</span>
-              <span className="text-xs text-muted-foreground">记进变更记录，一直保留</span>
-            </DropdownMenu.Item>
-          )}
-          <DropdownMenu.Item disabled={disabled} onSelect={onDuplicate} className={menuItem}>
-            <span className="flex-1">创建副本</span>
-            <span className="text-xs text-muted-foreground">独立的文件和对话</span>
-          </DropdownMenu.Item>
-        </DropdownMenu.Content>
-      </DropdownMenu.Portal>
-    </DropdownMenu.Root>
   );
 }
 

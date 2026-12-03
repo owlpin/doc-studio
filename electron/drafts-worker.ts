@@ -62,14 +62,6 @@ const api = {
   },
   /** Delete the draft with its history (the document is being removed). */
   drop: async (docId: string) => (await serviceFor(docId)).drop(docId),
-  /** 创建副本: the document as it is now, as a new file of its own. */
-  duplicate: async (docId: string, name?: string) => {
-    const meta = await store.get(docId);
-    if (meta.format !== "word" && meta.format !== "excel") return { meta: await store.duplicate(docId, name), warnings: [] as string[] };
-    return (await serviceFor(docId)).duplicate(docId, name);
-  },
-  /** 标记此刻: the content as it is now, kept in the history under `label`. */
-  mark: async (docId: string, label: string) => (await serviceFor(docId)).mark(docId, label),
   restoreBackup: async (docId: string, backupId: string) => {
     const s = await serviceFor(docId);
     return s === word ? restoreBackup(store, word.drafts, docId, backupId) : restoreBackup(store, drafts.drafts, docId, backupId);

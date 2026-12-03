@@ -307,19 +307,6 @@ export class WordDraftService {
     return [];
   }
 
-  /** 创建副本: the document as it is now (changes not yet written are saved first), as a new file of its own. */
-  async duplicate(docId: string, name?: string): Promise<{ meta: DocMeta; warnings: string[] }> {
-    const warnings = await this.persist(docId);
-    return { meta: await this.docs.duplicate(docId, name), warnings };
-  }
-
-  /** 标记此刻: the content as it is now (changes not yet written are saved first), kept in the history under `label`. */
-  async mark(docId: string, label: string): Promise<{ meta: DocMeta; warnings: string[] }> {
-    const warnings = await this.persist(docId);
-    if ((await this.drafts.read(docId))?.entries.length) throw new Error("还有待确认或没写入文件的修改，请稍后再标记");
-    return { meta: await this.docs.markHistory(docId, label.trim() || "标记"), warnings };
-  }
-
   /** Everything the preview needs: the current content, highlights and the draft's state. */
   async preview(docId: string) {
     const m = await this.load(docId);

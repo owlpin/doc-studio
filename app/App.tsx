@@ -460,14 +460,6 @@ export function App() {
     const fail = (e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
     return {
       saveAs: (d) => actions.saveDoc(d.id),
-      duplicate: (d) =>
-        void bridge?.drafts
-          .duplicate(d.id)
-          .then(({ meta }) => {
-            setActiveId(meta.id);
-            flash(`已创建副本「${meta.name}」，它有自己的对话`);
-          })
-          .catch(fail),
       detach: (d) =>
         void bridge
           ?.detachDoc(d.id)
