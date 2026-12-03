@@ -58,17 +58,29 @@ export async function writeReplacingSheet(basePath: string, outPath: string, she
   await wb.xlsx.writeFile(outPath);
 }
 
-/** Add sheets to a copy of an existing .xlsx (e.g. a report sheet). */
-export async function writeAppendingSheets(basePath: string, outPath: string, sheets: SheetOut[]) {
+/** Add sheets to a copy of an existing .xlsx (e.g. a report sheet). Resolves to warnings about charts that couldn't be kept. */
+export async function writeAppendingSheets(basePath: string, outPath: string, sheets: SheetOut[]): Promise<string[]> {
   const ExcelJS = await loadExcelJS();
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.readFile(basePath);
+  const kept = wb.worksheets.map((w) => w.name);
   for (const s of sheets) {
     const ws = wb.addWorksheet(uniqueSheetName(s.name, wb.worksheets.map((w) => w.name)));
     if ("table" in s) fillTable(ws, s.table);
     else fillGrid(ws, s.grid);
   }
   await wb.xlsx.writeFile(outPath);
+  // ExcelJS drops charts: carry the workbook's own over from the base file.
+  const { readFile, writeFile } = await import("node:fs/promises");
+  const { carryOverCharts } = await import("./carry-charts");
+  const written = await readFile(outPath);
+  const carried = await carryOverCharts({
+    base: await readFile(basePath),
+    out: written,
+    sheets: kept.map((name) => ({ from: name, to: name, restructured: false })),
+  });
+  if (carried.out !== written) await writeFile(outPath, carried.out);
+  return carried.warnings;
 }
 
 function findHeaderRow(ws: Worksheet): number {

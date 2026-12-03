@@ -123,6 +123,7 @@ export default defineTool({
     });
 
     let workbook: { id: string; name: string } | undefined;
+    let chartWarnings: string[] = [];
     if (appendBase) {
       const base = appendBase;
       const sheetName = uniqueSheetName("报告", (await loadExcelDoc(base.id)).wb.sheets.map((x) => x.name));
@@ -140,7 +141,9 @@ export default defineTool({
       const meta = await drafts()
         .replaceWith(
           base.id,
-          (out) => writeAppendingSheets(s.filePath(base), out, [{ name: sheetName, grid }]),
+          async (out) => {
+            chartWarnings = await writeAppendingSheets(s.filePath(base), out, [{ name: sheetName, grid }]);
+          },
           { kind: "edit", author: "agent", summary: `追加报告工作表：${title}` },
           { what: "把报告追加进工作簿" },
         )
@@ -161,6 +164,7 @@ export default defineTool({
       charts: charts.filter((c): c is ChartData => c !== null),
       workbookDocId: workbook?.id,
       workbookName: workbook?.name,
+      chartWarnings,
     };
   },
   toModelOutput(out) {
@@ -168,7 +172,8 @@ export default defineTool({
       type: "text",
       value:
         `报告「${out.name}」已保存（docId ${out.docId}），已在界面中展示，含 ${out.charts.length} 张图表。` +
-        (out.workbookDocId ? `已在「${out.workbookName}」（docId ${out.workbookDocId}）末尾追加「报告」工作表，已记入变更记录，用户可以撤销。` : ""),
+        (out.workbookDocId ? `已在「${out.workbookName}」（docId ${out.workbookDocId}）末尾追加「报告」工作表，已记入变更记录，用户可以撤销。` : "") +
+        out.chartWarnings.map((w) => `\n注意：${w}，请告诉用户。`).join(""),
     };
   },
 });

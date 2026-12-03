@@ -4,7 +4,7 @@ import { describeWordChanges, summarizeWordDiff } from "../lib/drafts/word-engin
 import { marksSchema, type WordOp } from "../lib/drafts/word-ops";
 import { ROLE_LABEL } from "../lib/formats/word/model";
 import { docIdSchema } from "../lib/schemas";
-import { loadWordDoc, wordDrafts, wordOutcome } from "../lib/word-context";
+import { loadWordDoc, renumberNote, wordDrafts, wordOutcome } from "../lib/word-context";
 import { store } from "../lib/context";
 
 const roleSchema = z.enum(["p", "title", "h1", "h2", "h3", "h4", "h5", "h6", "quote"]);
@@ -49,12 +49,21 @@ export default defineTool({
     }
     if (marks && Object.keys(marks).length) ops.push({ kind: "format", ids: targets, ...(find ? { find } : {}), marks });
     if (!ops.length) throw new Error("没有指定要设置的格式（paragraph 或 marks）。");
-    const { entry, logs, diff } = await wordDrafts().addEntry(docId, { author: "agent", label: formatLabel(ops), ops });
+    const { entry, logs, diff, renames } = await wordDrafts().addEntry(docId, { author: "agent", label: formatLabel(ops), ops });
     const changes = summarizeWordDiff(diff);
-    return { docId, name: meta.name, entryId: entry.id, label: entry.label, log: logs, changes, summary: describeWordChanges(changes, logs) };
+    return {
+      docId,
+      name: meta.name,
+      entryId: entry.id,
+      label: entry.label,
+      log: logs,
+      changes,
+      summary: describeWordChanges(changes, logs),
+      renumbered: renumberNote(renames),
+    };
   },
   toModelOutput(out) {
-    return { type: "text", value: [wordOutcome(out), ...out.log.map((l) => `- ${l}`)].join("\n") };
+    return { type: "text", value: [wordOutcome(out), ...out.log.map((l) => `- ${l}`), ...(out.renumbered ? [out.renumbered] : [])].join("\n") };
   },
 });
 

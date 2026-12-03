@@ -38,23 +38,25 @@ export default defineTool({
     };
     // .xls and CSV can't hold a chart: the workbook becomes an .xlsx.
     const patching = doc.meta.ext === "xlsx" || doc.meta.ext === "xlsm";
+    const warnings: string[] = [];
     const meta = await drafts().replaceWith(
       docId,
       async (out) => {
-        if (patching) await writeAppendingSheets(doc.path, out, [{ name: chartSheet, grid: sheetGrid }]);
+        warnings.length = 0;
+        if (patching) warnings.push(...(await writeAppendingSheets(doc.path, out, [{ name: chartSheet, grid: sheetGrid }])));
         else await writeNewWorkbook(out, [...doc.wb.sheets.map((g) => ({ name: g.name, grid: g })), { name: chartSheet, grid: sheetGrid }]);
         await writeFile(out, await addNativeCharts(await readFile(out), [laid.chart]));
       },
       { kind: "edit", author: "agent", summary: `插入图表：${chart.title}` },
       { ext: patching ? doc.meta.ext : "xlsx", what: "把图表放进工作簿" },
     );
-    return { docId, sheet: grid.name, chart, name: meta.name, chartSheet, converted: !patching };
+    return { docId, sheet: grid.name, chart, name: meta.name, chartSheet, converted: !patching, warnings };
   },
   toModelOutput(out) {
     const t = chartToTable(out.chart);
     const saved =
       "chartSheet" in out && out.chartSheet
-        ? `\n已把图表放进「${out.name}」（docId ${out.docId}）的新工作表「${out.chartSheet}」，已记入变更记录，用户可以撤销。${out.converted ? "原文件不能存图表，已转为 .xlsx。" : ""}`
+        ? `\n已把图表放进「${out.name}」（docId ${out.docId}）的新工作表「${out.chartSheet}」，已记入变更记录，用户可以撤销。${out.converted ? "原文件不能存图表，已转为 .xlsx。" : ""}${out.warnings.map((w) => `\n注意：${w}，请告诉用户。`).join("")}`
         : "";
     return {
       type: "text",

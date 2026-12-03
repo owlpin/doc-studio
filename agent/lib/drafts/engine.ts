@@ -730,6 +730,19 @@ function shiftSpan(a: number, b: number, at: number, delta: number): [number, nu
 
 type Ref = { sheet: string | undefined; a: { c: number; r: number }; b: { c: number; r: number } | null; abs: [boolean, boolean, boolean, boolean] };
 
+/**
+ * Where the quoted sheet name starting at `i` ends (`''` is a quote inside it): a name like 'Q1' or
+ * 'FY24 Q1' in front of a reference of another kind (`'Q1'!A:A`) must not be read as cell Q1.
+ */
+function quotedEnd(f: string, i: number): number {
+  for (let j = i + 1; j < f.length; j++) {
+    if (f[j] !== "'") continue;
+    if (f[j + 1] === "'") j++;
+    else return j + 1;
+  }
+  return i + 1;
+}
+
 /** Rewrite every A1 reference in a formula (string literals and function names are left alone). */
 function rewriteRefs(f: string, fn: (ref: Ref, text: string) => string): string {
   let out = "";
@@ -745,11 +758,12 @@ function rewriteRefs(f: string, fn: (ref: Ref, text: string) => string): string 
     }
     const prev = i > 0 ? f[i - 1]! : "";
     REF_RE.lastIndex = i;
-    const m = /[\w.$]/.test(prev) ? null : REF_RE.exec(f);
-    // Skip function names like LOG10( and things glued to letters/digits.
-    if (!m || /[\w(]/.test(f[REF_RE.lastIndex] ?? "")) {
-      out += ch;
-      i++;
+    const m = /[\w.$!]/.test(prev) ? null : REF_RE.exec(f);
+    // Skip function names like LOG10(, sheet names like Q1!A:A and things glued to letters/digits.
+    if (!m || /[\w(!]/.test(f[REF_RE.lastIndex] ?? "")) {
+      const stop = ch === "'" ? quotedEnd(f, i) : i + 1;
+      out += f.slice(i, stop);
+      i = stop;
       continue;
     }
     const [text, prefix, d1, c1, d2, r1, d3, c2, d4, r2] = m;
@@ -785,10 +799,11 @@ function rewriteWholeRefs(f: string, fn: (ref: WholeRef, text: string) => string
     }
     const prev = i > 0 ? f[i - 1]! : "";
     WHOLE_RE.lastIndex = i;
-    const m = /[\w.$:]/.test(prev) ? null : WHOLE_RE.exec(f);
+    const m = /[\w.$:!]/.test(prev) ? null : WHOLE_RE.exec(f);
     if (!m || /[\w(:!]/.test(f[WHOLE_RE.lastIndex] ?? "")) {
-      out += ch;
-      i++;
+      const stop = ch === "'" ? quotedEnd(f, i) : i + 1;
+      out += f.slice(i, stop);
+      i = stop;
       continue;
     }
     const [text, prefix, d1, c1, d2, c2, d3, r1, d4, r2] = m;

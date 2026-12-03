@@ -194,7 +194,7 @@ export function docStats(doc: WordDoc) {
 /** Index of a block id (top-level), or throw a model-friendly error. */
 export function indexOfBlock(blocks: Block[], id: string): number {
   const i = blocks.findIndex((b) => b.id === id);
-  if (i < 0) throw new Error(`找不到块 ${id}。块 id 来自 word_inspect / word_read 的输出（如 b12）；修改后 id 不变，新插入的块 id 以 n 开头。`);
+  if (i < 0) throw new Error(`找不到块 ${id}。块 id 来自 word_inspect / word_read 的输出（如 b12）；块 id 按位置编号，插入、删除、移动块之后会变：以最近一次工具返回的 id 为准，不确定时重新读取。`);
   return i;
 }
 

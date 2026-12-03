@@ -10,7 +10,7 @@ import type { DraftMode } from "./service";
 import { outsideChangeNote, saveInPlace } from "./save-in-place";
 import { DraftStore } from "./store";
 import { applyWordOps, diffBlocks, type WordDiff } from "./word-engine";
-import type { WordOp } from "./word-ops";
+import { blockRenames, type WordOp, type WordRenames } from "./word-ops";
 
 export type WordMaterialized = {
   meta: DocMeta;
@@ -22,7 +22,18 @@ export type WordMaterialized = {
   current: Block[];
 };
 
-export type WordEntryResult = { entry: DraftEntry<WordOp>; logs: string[]; diff: WordDiff; after: Block[]; warnings: string[] };
+export type WordEntryResult = {
+  entry: DraftEntry<WordOp>;
+  logs: string[];
+  diff: WordDiff;
+  after: Block[];
+  warnings: string[];
+  /**
+   * Set when saving the change renumbered blocks (the file read back numbers them by position):
+   * old id -> new id, or null when they aren't known. `diff` and `after` keep the ids from before.
+   */
+  renames?: WordRenames;
+};
 
 const KEEP_DOCS = 4;
 
@@ -94,11 +105,16 @@ export class WordDraftService {
       };
       draft.entries.push(entry);
       startOver(draft);
-      return { entry, logs, diff, after, warnings: [] as string[] };
+      return { entry, logs, diff, after, warnings: [] as string[] } as WordEntryResult;
     });
     if (this.opts.autosave && opts.persist !== false) {
       result.warnings = await this.persist(docId);
       result.logs.push(...result.warnings.map((w) => `注意：${w}`));
+      const renames = blockRenames(
+        result.after.map((b) => b.id),
+        (await this.load(docId)).current.map((b) => b.id),
+      );
+      if (renames !== undefined) result.renames = renames;
     }
     return result;
   }

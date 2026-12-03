@@ -1,5 +1,5 @@
 import { type KeyboardEvent, type MouseEvent, useMemo, useRef } from "react";
-import type { ChartData } from "../../agent/lib/chart-spec";
+import { type ChartData, isChartData } from "../../agent/lib/chart-spec";
 import { LazyChart } from "@/components/chart/LazyChart";
 import { type CellRef, markCellRefs, parseCellRef } from "@/lib/cell-ref";
 import { renderMarkdown } from "@/lib/sanitize-markdown";
@@ -35,11 +35,14 @@ export function Markdown({ text, className, onCellRef }: { text: string; classNa
       const src = m[1]!;
       out.push(
         seg(`chart:${src}`, () => {
+          // Anything can be written in the block: only a chart of the right shape is drawn.
           try {
-            return { kind: "chart", chart: JSON.parse(src) as ChartData };
+            const chart: unknown = JSON.parse(src);
+            if (isChartData(chart)) return { kind: "chart", chart };
           } catch {
-            return { kind: "code", text: src };
+            // Not JSON (or still streaming): shown as text.
           }
+          return { kind: "code", text: src };
         }),
       );
       last = m.index + m[0].length;
@@ -71,7 +74,10 @@ export function Markdown({ text, className, onCellRef }: { text: string; classNa
             <LazyChart chart={s.chart} />
           </div>
         ) : (
-          <pre key={i}>{s.text}</pre>
+          // The print view waits for every chart block: one shown as text is ready as it is.
+          <pre key={i} data-chart-ready="">
+            {s.text}
+          </pre>
         ),
       )}
     </div>

@@ -103,3 +103,36 @@ export function renameWordOp(op: WordOp, maps: WordRenames[]): WordOp | null {
   for (const k of ["ids", "merge"]) if (Array.isArray(o[k])) o[k] = (o[k] as string[]).map(to);
   return o as WordOp;
 }
+
+/**
+ * The renames a save made: `before` are the block ids of the draft, `after` those of the file read
+ * back (numbered by position). Undefined when no id changed, null when the blocks don't line up.
+ */
+export function blockRenames(before: string[], after: string[]): WordRenames | undefined {
+  if (after.length !== before.length) return null;
+  const changed = before.map((id, i) => [id, after[i]!] as const).filter(([a, b]) => a !== b);
+  return changed.length ? Object.fromEntries(changed) : undefined;
+}
+
+/**
+ * Renames as text for the model, runs of numbered blocks moved by the same amount as one range
+ * (`b3–b40 → b4–b41`). Null when there are too many pieces to list.
+ */
+export function describeRenames(renames: Record<string, string>, max = 12): string | null {
+  const num = (id: string) => (/^b\d+$/.test(id) ? Number(id.slice(1)) : null);
+  const groups: { from: [string, string]; to: [string, string] }[] = [];
+  let prev: { a: number; b: number } | null = null;
+  for (const [from, to] of Object.entries(renames)) {
+    const a = num(from);
+    const b = num(to);
+    const g = groups.at(-1);
+    if (g && prev && a !== null && b !== null && a === prev.a + 1 && b === prev.b + 1) {
+      g.from[1] = from;
+      g.to[1] = to;
+    } else groups.push({ from: [from, from], to: [to, to] });
+    prev = a !== null && b !== null ? { a, b } : null;
+  }
+  if (groups.length > max) return null;
+  const span = ([x, y]: [string, string]) => (x === y ? x : `${x}–${y}`);
+  return groups.map((g) => `${span(g.from)} → ${span(g.to)}`).join("，");
+}
