@@ -219,12 +219,12 @@ function createWindow(dir: string, docId?: string) {
   return win;
 }
 
-/** 打开文件夹…: pick a folder and show it in a window of its own. */
-async function openFolderDialog() {
+/** 打开文件夹… (this window shows it) / 在新窗口中打开文件夹…: pick a folder. */
+async function openFolderDialog(newWindow: boolean) {
   const focused = BrowserWindow.getFocusedWindow();
   const current = focused ? windowFolders.get(focused.webContents.id) : undefined;
-  const dir = await pickFolder(focused, "打开文件夹", current);
-  if (dir) openFolder(dir);
+  const dir = await pickFolder(focused, newWindow ? "在新窗口中打开文件夹" : "打开文件夹", current);
+  if (dir) openFolder(dir, newWindow || !focused ? {} : { replace: focused.webContents });
 }
 
 // From inside the renderer: health, create a session, read the stream until the
@@ -294,7 +294,7 @@ app.whenReady().then(async () => {
     // First-launch samples: shipped as extraResources (electron-builder.yml), read from the repo in development.
     samplesDir: app.isPackaged ? path.join(process.resourcesPath, "samples") : path.join(projectRoot, "resources", "samples"),
   });
-  installMenu({ isDev: Boolean(devUrl), openFolder: () => void openFolderDialog() });
+  installMenu({ isDev: Boolean(devUrl), openFolder: (newWindow) => void openFolderDialog(newWindow) });
   // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
   initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(updateUrlOverride())) && !devEnv("DOC_STUDIO_EXPORT_PDF") });
   await watchDocs(store, ipc.onDocSaved);

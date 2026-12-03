@@ -1,4 +1,7 @@
 import {
+  AppWindow,
+  Check,
+  ChevronDown,
   ChevronRight,
   FileInput,
   FileQuestion,
@@ -32,6 +35,8 @@ import type { BlankKind } from "./NewDocDialog";
 const EXPANDED_KEY = "doc-studio.expandedFolders";
 /** A file of the tree being dragged (its path): dropped on a folder, it moves there. */
 const FILE_DRAG_TYPE = "application/x-doc-studio-file";
+/** 最近 rows shown before 显示全部. */
+const RECENT_SHOWN = 8;
 
 function readExpanded(): Set<string> {
   try {
@@ -72,6 +77,10 @@ type Props = {
   onNew: (kind: BlankKind, dir?: string) => void;
   /** Remove a document: its file goes to the trash when in the folder, else it only leaves the app. */
   onRemove: (doc: DocMeta) => void;
+  /** 最近: ids of the documents used lately, newest first. */
+  recent: string[];
+  /** Take a document off 最近 (its file stays). */
+  onRemoveRecent: (id: string) => void;
   onSettings: () => void;
   /** Conversations working, or waiting on the user, off screen; by the key `activityKey` gives. */
   activity?: Record<string, Activity>;
@@ -79,7 +88,7 @@ type Props = {
 };
 
 /** The sidebar: the file folder as a tree, then documents kept from other places. */
-function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImport, onNew, onRemove, onSettings, activity, activityKey }: Props) {
+function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImport, onNew, onRemove, recent, onRemoveRecent, onSettings, activity, activityKey }: Props) {
   const [tree, setTree] = useState<FileTree | null>(null);
   const load = useCallback(async () => {
     if (bridge) setTree(await bridge.files.tree().catch(() => null));
@@ -91,14 +100,14 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
   const root = tree?.root ?? null;
 
   const byPath = useMemo(() => new Map(docs.flatMap((d) => (d.link && !d.link.missing ? [[d.link.path, d] as const] : []))), [docs]);
-  // Files opened on their own (outside this window's folder, and in no other open window's folder),
-  // and documents whose file can't be found or that never had one: the tree can't show them.
-  const others = useMemo(() => {
-    const elsewhere = (tree?.open ?? []).filter((f) => f !== root);
-    return docs
-      .filter((d) => !d.link || d.link.missing || !((root && within(root, d.link.path)) || elsewhere.some((f) => within(f, d.link!.path))))
-      .reverse();
-  }, [docs, root, tree?.open]);
+  // 最近: wherever the files are (most come from Downloads, the desktop or a chat app, not the folder).
+  const recentDocs = useMemo(() => {
+    const byId = new Map(docs.map((d) => [d.id, d]));
+    return recent.flatMap((id) => byId.get(id) ?? []);
+  }, [docs, recent]);
+  const [showAllRecent, setShowAllRecent] = useState(false);
+  const shownRecent = showAllRecent ? recentDocs : recentDocs.slice(0, RECENT_SHOWN);
+  const [folderList, setFolderList] = useState<string[]>([]);
   const active = docs.find((d) => d.id === activeId);
   const activePath = active?.link && !active.link.missing ? active.link.path : null;
 
@@ -185,7 +194,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
     move,
   };
 
-  const empty = tree !== null && tree.nodes.length === 0 && others.length === 0;
+  const empty = tree !== null && tree.nodes.length === 0 && recentDocs.length === 0;
   return (
     <aside className="flex min-w-0 flex-1 flex-col bg-muted/60">
       {/* Top row is the window title bar on macOS: traffic lights sit at its left, the row drags the window. */}
@@ -216,7 +225,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                 <MenuItem icon={<FileSpreadsheet className="text-green-600" />} label="新建 Excel 表格" onSelect={() => onNew("excel", targetDir)} />
                 {targetDir && <MenuItem icon={<FolderPlus />} label="新建文件夹" onSelect={() => void newFolder(targetDir)} />}
                 <DropdownMenu.Separator className="my-1 h-px bg-border" />
-                <MenuItem icon={<FolderOpen />} label="打开文件夹…" onSelect={() => void bridge?.openFolder().catch(fail)} />
+                <MenuItem icon={<FolderOpen />} label="打开文件夹…" onSelect={() => void bridge?.chooseFolder().catch(fail)} />
               </DropdownMenu.Content>
             </DropdownMenu.Portal>
           </DropdownMenu.Root>
@@ -226,16 +235,74 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
       <div className="px-4 pt-1 pb-4 text-base font-semibold">Doc Studio</div>
 
       <div data-tour="doc-list" className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
+        {recentDocs.length > 0 && (
+          <>
+            <div className="px-2 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground">最近</div>
+            {shownRecent.map((d) => (
+              <RecentRow
+                key={d.id}
+                doc={d}
+                root={root}
+                draft={drafts[d.id]}
+                active={d.id === activeId}
+                activity={activity?.[activityKey(d)]}
+                onSelect={onSelect}
+                onRemoveRecent={onRemoveRecent}
+                onRemove={onRemove}
+              />
+            ))}
+            {recentDocs.length > RECENT_SHOWN && (
+              <button
+                type="button"
+                onClick={() => setShowAllRecent(!showAllRecent)}
+                className="px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground"
+              >
+                {showAllRecent ? "收起" : `显示全部 ${recentDocs.length} 个`}
+              </button>
+            )}
+          </>
+        )}
+
         {root && (
           <ContextMenu.Root>
             <ContextMenu.Trigger asChild>
               <div
-                className="group flex items-center gap-1 px-2 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground"
+                className={cn("group flex items-center gap-1 px-2 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground", recentDocs.length > 0 && "mt-3")}
                 title={root}
                 onClick={() => setSelectedDir(root)}
                 {...dropTarget(root, move)}
               >
-                <span className="min-w-0 flex-1 truncate">{basename(root)}</span>
+                <DropdownMenu.Root onOpenChange={(open) => open && void bridge?.recentFolders().then(setFolderList, () => setFolderList([]))}>
+                  <DropdownMenu.Trigger asChild>
+                    <button
+                      type="button"
+                      onClick={(e) => e.stopPropagation()}
+                      className="flex min-w-0 flex-1 items-center gap-1 rounded px-0 text-left hover:text-foreground"
+                      title={`文件夹：${root}（点击切换）`}
+                    >
+                      <Folder className="size-3.5 shrink-0" />
+                      <span className="truncate">{basename(root)}</span>
+                      <ChevronDown className="size-3 shrink-0" />
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content align="start" sideOffset={4} className={cn(MENU_CLASS, "max-w-80")}>
+                      <DropdownMenu.Label className="px-2 py-1 text-[11px] text-muted-foreground">最近的文件夹</DropdownMenu.Label>
+                      {folderList.map((f) => (
+                        <MenuItem
+                          key={f}
+                          icon={f === root ? <Check /> : <span className="size-4" />}
+                          label={basename(f)}
+                          title={f}
+                          onSelect={() => f !== root && void bridge?.switchFolder(f).catch(fail)}
+                        />
+                      ))}
+                      <DropdownMenu.Separator className="my-1 h-px bg-border" />
+                      <MenuItem icon={<FolderOpen />} label="打开文件夹…" onSelect={() => void bridge?.chooseFolder().catch(fail)} />
+                      <MenuItem icon={<AppWindow />} label="在新窗口中打开文件夹…" onSelect={() => void bridge?.openFolder().catch(fail)} />
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
                 <IconButton label="新建文件夹" onClick={() => void newFolder(root)}>
                   <FolderPlus className="size-3.5" />
                 </IconButton>
@@ -252,8 +319,8 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                 <ContextMenu.Separator className="my-1 h-px bg-border" />
                 <CtxItem label="在文件夹中显示" onSelect={() => void bridge?.revealFolder().catch(fail)} />
                 <ContextMenu.Separator className="my-1 h-px bg-border" />
+                <CtxItem label="打开其他文件夹…" onSelect={() => void bridge?.chooseFolder().catch(fail)} />
                 <CtxItem label="在新窗口中打开文件夹…" onSelect={() => void bridge?.openFolder().catch(fail)} />
-                <CtxItem label="在这个窗口中换成其他文件夹…" onSelect={() => void bridge?.chooseFolder().catch(fail)} />
               </ContextMenu.Content>
             </ContextMenu.Portal>
           </ContextMenu.Root>
@@ -266,7 +333,7 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
                 [<FileType2 key="w" className="size-4 text-blue-600" />, "新建 Word 文档", () => onNew("word", targetDir)],
                 [<FileSpreadsheet key="x" className="size-4 text-green-600" />, "新建 Excel 表格", () => onNew("excel", targetDir)],
                 [<FileInput key="i" className="size-4" />, "打开 Excel / CSV / Word", onImport],
-                [<FolderOpen key="f" className="size-4" />, "打开文件夹", () => void bridge?.openFolder().catch(fail)],
+                [<FolderOpen key="f" className="size-4" />, "打开文件夹", () => void bridge?.chooseFolder().catch(fail)],
               ] as const
             ).map(([icon, label, run]) => (
               <button
@@ -286,27 +353,6 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
         {tree?.nodes.map((n) => <TreeNode key={n.path} node={n} depth={0} ctx={ctx} />)}
         {tree?.truncated && <div className="px-2 py-1 text-[11px] text-muted-foreground">文件太多，只显示了一部分</div>}
 
-        {others.length > 0 && (
-          <>
-            <div
-              className="mt-3 px-2 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground"
-              title="不在这个文件夹里、单独打开的文件：改动同样写回原文件。从列表移除不会删除文件"
-            >
-              单独打开的文件
-            </div>
-            {others.map((d) => (
-              <OtherRow
-                key={d.id}
-                doc={d}
-                draft={drafts[d.id]}
-                active={d.id === activeId}
-                activity={activity?.[activityKey(d)]}
-                onSelect={onSelect}
-                onRemove={onRemove}
-              />
-            ))}
-          </>
-        )}
       </div>
 
       <UpdateButton />
@@ -491,24 +537,30 @@ function RenameInput({ name, dir, onDone }: { name: string; dir: boolean; onDone
   );
 }
 
-/** A file opened on its own (outside the folder), or one whose file can't be found / that has none. */
-function OtherRow({
+/** A row of 最近: the file's name, and where it is (the folder it sits in). */
+function RecentRow({
   doc,
+  root,
   draft,
   active,
   activity,
   onSelect,
+  onRemoveRecent,
   onRemove,
 }: {
   doc: DocMeta;
+  root: string | null;
   draft?: { changes: number; pending: number };
   active: boolean;
   activity?: Activity;
   onSelect: (id: string) => void;
+  onRemoveRecent: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
 }) {
   const { Icon, color } = docIcon(doc.format);
   const missing = Boolean(doc.link?.missing);
+  // The folder it sits in: enough to tell 下载 from 桌面 (the full path is in the tooltip).
+  const where = !doc.link ? "只在 Doc Studio 中" : doc.link.path === root ? "" : basename(dirname(doc.link.path));
   return (
     <div
       role="button"
@@ -526,7 +578,10 @@ function OtherRow({
     >
       <span className="-ml-1 size-4 shrink-0" />
       <Icon className={cn("size-4 shrink-0", color)} />
-      <span className={cn("min-w-0 flex-1 truncate", missing && "text-muted-foreground line-through")}>{doc.name}</span>
+      <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+        <span className={cn("min-w-0 truncate", missing && "text-muted-foreground line-through")}>{doc.name}</span>
+        {where && <span className="max-w-[45%] shrink-0 truncate text-[11px] text-muted-foreground">{where}</span>}
+      </span>
       {missing && (
         <span className="flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1 text-[10px] leading-4 text-amber-700 dark:text-amber-400">
           <FileQuestion className="size-3" />
@@ -549,7 +604,8 @@ function OtherRow({
           <FolderSearch className="size-3.5" />
         </IconButton>
       )}
-      <IconButton label="从列表移除" onClick={() => onRemove(doc)}>
+      {/* A document with no file left can only be removed altogether; any other just leaves 最近. */}
+      <IconButton label={doc.link && !missing ? "从最近移除（不会删除文件）" : "从 Doc Studio 中移除"} onClick={() => (doc.link && !missing ? onRemoveRecent(doc.id) : onRemove(doc))}>
         <X className="size-3.5" />
       </IconButton>
     </div>
@@ -591,10 +647,11 @@ function IconButton({ label, onClick, className, children }: { label: string; on
 
 const MENU_CLASS = "z-50 min-w-44 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md";
 
-function MenuItem({ icon, label, onSelect }: { icon: React.ReactNode; label: string; onSelect: () => void }) {
+function MenuItem({ icon, label, title, onSelect }: { icon: React.ReactNode; label: string; title?: string; onSelect: () => void }) {
   return (
     <DropdownMenu.Item
       onSelect={onSelect}
+      title={title}
       className="flex cursor-default items-center gap-2 rounded-sm px-2 py-1.5 outline-none select-none data-[highlighted]:bg-accent [&_svg]:size-4"
     >
       {icon}

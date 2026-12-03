@@ -253,8 +253,9 @@ export function registerIpc(opts: {
         errors.push(`${String(p)}：不是有效的文件路径`);
         continue;
       }
+      // A folder dropped on the window: this window shows it.
       if ((await stat(p).catch(() => null))?.isDirectory()) {
-        opts.openFolder(p);
+        opts.openFolder(p, { replace: e.sender });
         opened.push(p);
         continue;
       }
@@ -417,14 +418,25 @@ export function registerIpc(opts: {
     const error = await shell.openPath(dir);
     if (error) throw new Error(error);
   });
-  // 更换文件夹: this window shows another folder (or switches to the window already showing it).
+  // 打开文件夹 / 更换文件夹: this window shows another folder (or switches to the window already showing it).
   handle("folder:choose", async (e) => {
-    const dir = await pickFolder(BrowserWindow.fromWebContents(e.sender), "更换文件夹", await folderOf(e).catch(() => undefined));
+    const dir = await pickFolder(BrowserWindow.fromWebContents(e.sender), "打开文件夹", await folderOf(e).catch(() => undefined));
     if (!dir) return null;
     opts.openFolder(dir, { replace: e.sender });
     return dir;
   });
-  // 打开文件夹: in a window of its own.
+  handle("folder:recent", async () => {
+    const all = await store.knownFolders();
+    const exists = await Promise.all(all.map(async (d) => (await stat(d).catch(() => null))?.isDirectory() ?? false));
+    return all.filter((_d, i) => exists[i]).slice(0, 12);
+  });
+  // Only a folder opened before: the renderer can't make this window show an arbitrary path.
+  handle("folder:switch", async (e, dir: unknown) => {
+    const known = await store.knownFolders();
+    if (typeof dir !== "string" || !known.includes(path.resolve(dir))) throw new Error("没有打开过这个文件夹");
+    opts.openFolder(dir, { replace: e.sender });
+  });
+  // 在新窗口中打开文件夹: in a window of its own.
   handle("folder:open", async (e) => {
     const dir = await pickFolder(BrowserWindow.fromWebContents(e.sender), "打开文件夹", await folderOf(e).catch(() => undefined));
     if (dir) opts.openFolder(dir);

@@ -267,6 +267,10 @@ export type DocStudioBridge = {
   chooseFolder(): Promise<string | null>;
   /** Pick a folder and open it in a window of its own; null when cancelled. */
   openFolder(): Promise<string | null>;
+  /** The folders opened so far that still exist, the current one first. */
+  recentFolders(): Promise<string[]>;
+  /** Show one of recentFolders() in this window. */
+  switchFolder(dir: string): Promise<void>;
   onDocsChanged(cb: () => void): () => void;
   /** Another window sent a document of this window's folder here to be opened. */
   onRevealDoc(cb: (docId: string) => void): () => void;

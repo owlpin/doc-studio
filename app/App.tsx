@@ -21,6 +21,7 @@ import { type ContextSelection, type PinnedSelection, pinSelection, toContextSel
 import { type BlankKind, NewDocDialog } from "@/components/docs/NewDocDialog";
 import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
 import { markOnboardingDone, shouldShowOnboarding } from "@/lib/onboarding";
+import { readRecent, removeRecent, touchRecent } from "@/lib/recent";
 import { Tour } from "@/components/onboarding/Tour";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
 import { bindGroup, dropGroup, GENERAL_GROUP, loadGroupSession, migrateGroupsPerDoc, migrateLegacySession, removeGroupSession, selectGroupSession } from "@/lib/saved-session";
@@ -58,6 +59,15 @@ export function App() {
   const [restoredId] = useState(() => (/doc=d_/.test(location.hash) ? null : readLastDoc()));
   const [activeId, setActiveId] = useState<string | null>(() => /doc=(d_[a-z0-9]+)/.exec(location.hash)?.[1] ?? restoredId);
   useEffect(() => writeLastDoc(activeId), [activeId]);
+  // 最近: the documents used lately, wherever they are (the sidebar's main list).
+  const [recent, setRecent] = useState<string[]>([]);
+  useEffect(() => {
+    if (docsLoaded) setRecent((cur) => (cur.length ? cur : readRecent(allDocs.filter((d) => !d.backupOf && !d.external))));
+  }, [docsLoaded, allDocs]);
+  useEffect(() => {
+    if (activeId && allDocs.some((d) => d.id === activeId)) setRecent(touchRecent(activeId));
+  }, [activeId, allDocs]);
+  const onRemoveRecent = useCallback((id: string) => setRecent(removeRecent(id)), []);
   const [notice, setNotice] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(() =>
@@ -442,7 +452,7 @@ export function App() {
       ...e.dataTransfer.files,
     ]);
     if (imported.length) setActiveId(imported[imported.length - 1]!.id);
-    const opened = folders.length ? `已在新窗口打开文件夹：${folders.map((f) => f.split(/[\\/]/).pop()).join("、")}` : "";
+    const opened = folders.length ? `已打开文件夹：${folders.map((f) => f.split(/[\\/]/).pop()).join("、")}` : "";
     const away = elsewhere.length ? `${elsewhere.join("、")} 在另一个窗口的文件夹里，已在那个窗口打开` : "";
     const notes = [conversionNotes(imported), opened, away, ...errors].filter(Boolean);
     if (notes.length) flash(notes.join("；"));
@@ -524,6 +534,8 @@ export function App() {
                 activeId={activeId}
                 onSelect={setActiveId}
                 onOpenFile={onOpenFile}
+                recent={recent}
+                onRemoveRecent={onRemoveRecent}
                 onImport={onImport}
                 onNew={onNew}
                 onRemove={onRemove}
