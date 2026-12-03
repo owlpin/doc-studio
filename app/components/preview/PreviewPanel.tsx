@@ -204,6 +204,7 @@ function PreviewPanelImpl({
       if (n === seq.current) {
         setPreview(p);
         setError(null);
+        if (p.kind === "word" && p.notices?.length) flash(`注意：${p.notices.join("；")}（可在「变更记录」中找回原文）`);
         setPendingWord((ps) => (ps.some((x) => x.after !== undefined && x.after < n) ? ps.filter((x) => x.after === undefined || x.after >= n) : ps));
       }
     } catch (e) {
@@ -211,7 +212,7 @@ function PreviewPanelImpl({
     } finally {
       if (n === seq.current) setLoading(false);
     }
-  }, [docId, sheet]);
+  }, [docId, sheet, flash]);
 
   useEffect(() => {
     setPreview((p) => (p && p.docId === docId ? p : null));
@@ -347,7 +348,8 @@ function PreviewPanelImpl({
         const wordEditor = el?.closest(`[${EDITOR_ATTR}]`);
         if (wordEditor) return void wordEditor.dispatchEvent(new CustomEvent(EDIT_COMMAND_EVENT, { detail: cmd }));
         const textual = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-        if (textual && !inGrid) return void document.execCommand(cmd);
+        // The formula bar sits with the grid but is a text field: it undoes its own typing.
+        if (textual && (!inGrid || el.hasAttribute("data-formula-bar"))) return void document.execCommand(cmd);
         if (!drafted) return;
         if (cmd === "undo" && drafted.draft.canUndo) undo();
         else if (cmd === "redo" && drafted.draft.canRedo) redo();

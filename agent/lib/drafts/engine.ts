@@ -245,7 +245,10 @@ export function applyOp(state: DraftState, op: DraftOp): string {
         growCols(s, cell.c + 1);
         growRows(s, cell.r + 1);
         rowW(s, cell.r)[cell.c] = cell.v === "" ? null : cell.v;
-        if (cell.f) formulasW(s, cell.r, true)![cell.c] = normalizeFormula(cell.f.replace(/^=/, ""));
+        if (cell.f) {
+          const f = normalizeFormula(cell.f.replace(/^=/, ""));
+          formulasW(s, cell.r, true)![cell.c] = cell.from ? translateFormula(f, cell.r - cell.from.r, cell.c - cell.from.c) : f;
+        }
         else if (s.formulas[cell.r]?.[cell.c] !== undefined) delete formulasW(s, cell.r, false)![cell.c];
       }
       recount(s);
@@ -389,6 +392,8 @@ export function quoteSheet(name: string): string {
 /** Point references at sheet `from` to `to` (null: the sheet was deleted -> #REF!). */
 function retargetSheetRefs(state: DraftState, from: string, to: string | null) {
   const lower = from.toLowerCase();
+  // As written in a formula: a quote in the name is doubled ('Bob''s'!A1).
+  const written = lower.replace(/'/g, "''");
   const retarget = (f: string) => {
     // Whole columns / rows (明细!A:A, 明细!2:5) first, then A1 references.
     const whole = rewriteWholeRefs(f, (w, text) => {
@@ -398,14 +403,14 @@ function retargetSheetRefs(state: DraftState, from: string, to: string | null) {
     return rewriteRefs(whole, (r, text) => (r.sheet?.toLowerCase() === lower ? (to === null ? "#REF!" : formatRef(quoteSheet(to), r)) : text));
   };
   // Defined names (shared between states: replace the array, never mutate it).
-  if (state.definedNames.some((n) => n.ref.toLowerCase().includes(lower)))
+  if (state.definedNames.some((n) => n.ref.toLowerCase().includes(written)))
     state.definedNames = state.definedNames.flatMap((n) => {
       const ref = retarget(n.ref);
       if (ref === n.ref) return [n];
       return to === null && ref.includes("#REF!") ? [] : [{ ...n, ref, from: n.from ?? n.ref }];
     });
   state.sheets.forEach((s0, idx) => {
-    if (!s0.formulas.some((row) => row && Object.values(row).some((f) => f.toLowerCase().includes(lower)))) return;
+    if (!s0.formulas.some((row) => row && Object.values(row).some((f) => f.toLowerCase().includes(written)))) return;
     const s = own(state, idx);
     for (let r = 0; r < s.formulas.length; r++) {
       const rec = s.formulas[r];
@@ -958,7 +963,8 @@ function shiftConditional(s: SheetState, axis: "row" | "col", at: number, delta:
 }
 
 function shiftAllFormulas(state: DraftState, target: string, axis: "row" | "col", at: number, delta: number) {
-  const needle = target.toLowerCase();
+  // As written in a formula: a quote in the name is doubled ('Bob''s'!A1).
+  const needle = target.toLowerCase().replace(/'/g, "''");
   // Defined names on the target sheet follow too (a name whose whole range was deleted goes away).
   const namesTouch = (f: string) => f.toLowerCase().includes(`${needle}!`) || f.toLowerCase().includes(`${needle}'!`);
   if (state.definedNames.some((n) => namesTouch(n.ref)))

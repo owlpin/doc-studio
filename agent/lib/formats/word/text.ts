@@ -79,7 +79,9 @@ export function blockTag(b: Block): string {
     return `表格 ${b.rows.length}行×${Math.max(0, ...b.rows.map((r) => r.cells.length))}列${b.locked ? " · 只读" : lockedCells ? " · 部分单元格只读" : ""}`;
   }
   if (b.type === "opaque") return `${b.label} · 只读`;
-  const parts: string[] = [b.list ? (b.list.ordered ? "编号列表" : "项目符号") : ROLE_LABEL[b.role]];
+  // A numbered heading is a heading first (word_format selects it by that role).
+  const listLabel = b.list ? (b.list.ordered ? "编号列表" : "项目符号") : undefined;
+  const parts: string[] = b.list && b.role !== "p" ? [ROLE_LABEL[b.role], listLabel!] : [listLabel ?? ROLE_LABEL[b.role]];
   if (b.list && b.list.level > 0) parts.push(`${b.list.level + 1}级`);
   if (b.align && b.align !== "left") parts.push({ center: "居中", right: "右对齐", justify: "两端对齐", left: "" }[b.align]);
   if (b.locked) parts.push("只读");

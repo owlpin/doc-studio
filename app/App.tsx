@@ -349,7 +349,11 @@ export function App() {
   useEffect(() => {
     if (!bridge) return;
     const offImported = bridge.onExternalImported((e) => {
-      flash(`已导入客户端中的修改：${e.name}（可在「变更记录」中对比或撤销）`);
+      flash(
+        e.replacedNewer
+          ? `已导入客户端中的修改：${e.name}。客户端里打开的是较早的内容，这之后在 Doc Studio 里做的修改已被替换，可在「变更记录」中找回`
+          : `已导入客户端中的修改：${e.name}（可在「变更记录」中对比或撤销）`,
+      );
     });
     const offError = bridge.onExternalError(flash);
     return () => {
@@ -512,7 +516,9 @@ export function App() {
             setDragging(true);
           }
         }}
-        onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+        // Left for good only when the pointer goes outside (or the drag is cancelled): moving between the
+        // panels inside also fires dragleave, with the element entered as relatedTarget.
+        onDragLeave={(e) => !(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) && setDragging(false)}
         onDrop={onDrop}
       >
         {/* Documents | chat | preview, each reaching the window top (its top row is the title bar);

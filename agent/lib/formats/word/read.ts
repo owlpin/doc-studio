@@ -142,12 +142,15 @@ function parseTable(ctx: Ctx, tbl: Element, id: string, o: number): TableBlock {
           const tcPr = wChild(tc, "tcPr");
           const span = Number((tcPr && wAttr(wChild(tcPr, "gridSpan"), "val")) ?? 1);
           const vm = tcPr ? wChild(tcPr, "vMerge") : undefined;
+          const paras = wChildren(tc, "p").map((p, k) => parsePara(ctx, p, `${id}.${r}.${c}.${k}`, k));
+          // A field that spans paragraphs: rewriting one of them would leave the field without its start or end.
+          const field = paras.some((p) => p.locked);
           return {
             o: c,
-            paras: wChildren(tc, "p").map((p, k) => parsePara(ctx, p, `${id}.${r}.${c}.${k}`, k)),
+            paras,
             ...(span > 1 ? { span } : {}),
             ...(vm ? { vMerge: wAttr(vm, "val") === "restart" ? ("restart" as const) : ("continue" as const) } : {}),
-            ...(nested ? { locked: "单元格中有嵌套表格" } : special ? { locked: "单元格中有内容控件等特殊结构" } : {}),
+            ...(nested ? { locked: "单元格中有嵌套表格" } : special ? { locked: "单元格中有内容控件等特殊结构" } : field ? { locked: "单元格中有跨段落的域（如目录、邮件合并）" } : {}),
           };
         }),
       };

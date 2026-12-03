@@ -14,6 +14,8 @@ export type ExternalImport = {
   /** The document that was opened, now holding the client's edits. */
   docId: string;
   name: string;
+  /** The document had changed in the app since the client's copy was made: that change was replaced too (it is in the history). */
+  replacedNewer?: boolean;
 };
 
 export type ExternalEditorDeps = {
@@ -245,6 +247,9 @@ export class ExternalEditor {
     if (!this.current(s)) return;
     // Like an edit made here: the replaced content stays in the history. Only while the document has no
     // draft (checked under the draft's lock): a draft was made against the old file.
+    // The copy was made from the document as it was then: when the document changed here since (an AI
+    // edit saved meanwhile), the import replaces that change too. It stays in the history; say so.
+    const replacedNewer = s.draftVersion === null && (await signature(store.filePath(source)).catch(() => s.sig)) !== s.sig;
     const change = { kind: "client", summary: "在客户端中修改" } as const;
     // A copy written with a draft can be of another type than the document (an .xls rendered as .xlsx).
     const ext = path.extname(s.copyPath).slice(1).toLowerCase();
@@ -258,7 +263,7 @@ export class ExternalEditor {
     s.stamp = stamp;
     s.draftVersion = null;
     await this.persist();
-    this.deps.onImported({ docId: meta.id, name: meta.name });
+    this.deps.onImported({ docId: meta.id, name: meta.name, ...(replacedNewer ? { replacedNewer: true } : {}) });
   }
 
   private registry() {

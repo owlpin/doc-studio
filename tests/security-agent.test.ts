@@ -37,12 +37,17 @@ async function importDocx(name: string) {
 
 describe("safe regex", () => {
   it("accepts ordinary patterns", () => {
-    for (const p of ["\\d+", "第[一二三四五六七八九十]+章", "(\\d{4})-(\\d{2})", "(?:ab|cd)+", "(\\d|,)+", "^\\s*$x", "[(+*]+", "a{2,5}b", "(a+)?", "(?<year>\\d{4})", "colou?r"])
+    for (const p of ["\\d+", "第[一二三四五六七八九十]+章", "(\\d{4})-(\\d{2})", "(?:ab|cd)+", "(\\d|,)+", "^\\s*$x", "[(+*]+", "a{2,5}b", "(a+)?", "(?<year>\\d{4})", "colou?r",
+      // Amounts, IP addresses, times: counts of fixed or small size inside a group repeated a few times.
+      "\\d{1,3}(,\\d{3})*(\\.\\d+)?", "^(\\d{1,3}\\.){3}\\d{1,3}$", "(\\d{2}:){2}\\d{2}", ".*a.*b", "(北京|北海)+", "[^]+x"])
       expect(regexProblem(p), p).toBeUndefined();
   });
 
   it("rejects catastrophic shapes and backreferences", () => {
-    for (const p of ["(a+)+", "(a*)*", "(a|a)+", "(.*a){20}", "(a|aa)*$", "((ab)*)+", "(x+x+)+y", "(.|\\s)*", "(\\w+\\s?)*$", "(a)\\1", "(?<n>a)\\k<n>", "(a?){3,}"])
+    for (const p of ["(a+)+", "(a*)*", "(a|a)+", "(.*a){20}", "(a|aa)*$", "((ab)*)+", "(x+x+)+y", "(.|\\s)*", "(\\w+\\s?)*$", "(a)\\1", "(?<n>a)\\k<n>", "(a?){3,}",
+      // Alternatives that overlap without being spelled alike, [^] (any character, not an open class),
+      // wildcards side by side, many repeats of a bounded group.
+      "(\\w|\\d)+$", "(a|A)+$", "([a-z]|[a-m])+$", "(\\s| )+$", "[^](a+)+b]", ".*.*.*x", "(a{1,9}){10}", "(.*a){3}"])
       expect(regexProblem(p), p).toMatch(/正则过于复杂/);
   });
 

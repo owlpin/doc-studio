@@ -7,7 +7,7 @@
 import { watch, type BigIntStats, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileSignature, type DocChange, type DocLink, type DocMeta, type DocumentStore } from "../agent/lib/document-store";
+import { dataSignature as signatureOf, fileSignature, type DocChange, type DocLink, type DocMeta, type DocumentStore } from "../agent/lib/document-store";
 
 export type LinkedFilesDeps = {
   store: DocumentStore;
@@ -130,7 +130,7 @@ export class LinkedFiles {
         throw new Error(`没能在原文件旁边保存「${path.basename(target)}」（${(e as Error).message}）`);
       }
       const st = await stat(target, { bigint: true });
-      await store.writeLink(docId, { ...stampOf(target, st), sig: await fileSignature(copy) });
+      await store.writeLink(docId, { ...stampOf(target, st), sig: signatureOf(data) });
       this.rewatch((await store.list()).flatMap((d) => (d.link ? [d.link] : [])));
       return store.get(docId);
     }
@@ -163,7 +163,7 @@ export class LinkedFiles {
       throw failed(e);
     }
     const st = await stat(link.path, { bigint: true });
-    await store.writeLink(docId, { ...stampOf(link.path, st), sig: await fileSignature(copy) });
+    await store.writeLink(docId, { ...stampOf(link.path, st), sig: signatureOf(data) });
     await rm(pending, { force: true });
     return store.get(docId);
   }

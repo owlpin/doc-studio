@@ -242,37 +242,58 @@ export default function SheetPreview({
   // Copy needs every selected row, including ones never scrolled into view.
   const getCellsForSelection = useCallback(
     (rect: Rectangle): GetCellsThunk => async () => {
-      if (rect.height > 0) await store.ensure(rect.y, rect.y + rect.height - 1);
-      return Array.from({ length: rect.height }, (_, i) =>
-        Array.from({ length: rect.width }, (_, j) => getCellContent([rect.x + j, rect.y + i])),
-      );
+      if (rect.height <= 0) return [];
+      // Held: a selection larger than the row cache would lose its first rows while its last load.
+      const release = store.hold(rect.y, rect.y + rect.height - 1);
+      try {
+        await store.ensure(rect.y, rect.y + rect.height - 1);
+        return Array.from({ length: rect.height }, (_, i) =>
+          Array.from({ length: rect.width }, (_, j) => getCellContent([rect.x + j, rect.y + i])),
+        );
+      } finally {
+        release();
+      }
     },
-    [store.ensure, getCellContent],
+    [store.ensure, store.hold, getCellContent],
   );
 
   // ---- editing: typing, the overlay editor, paste, fill handle and Delete all arrive here
   const commitCells = useCallback(
     (cells: CellEdit[]) => {
       if (!cells.length || !onEdit) return;
-      const span = {
-        r0: Math.min(...cells.map((x) => x.r)),
-        r1: Math.max(...cells.map((x) => x.r)),
-        c0: Math.min(...cells.map((x) => x.c)),
-        c1: Math.max(...cells.map((x) => x.c)),
-      };
+      // A loop: spreading a large paste into Math.min overflows the call stack.
+      const span = { r0: Infinity, r1: -Infinity, c0: Infinity, c1: -Infinity };
+      for (const x of cells) {
+        span.r0 = Math.min(span.r0, x.r);
+        span.r1 = Math.max(span.r1, x.r);
+        span.c0 = Math.min(span.c0, x.c);
+        span.c1 = Math.max(span.c1, x.c);
+      }
       store.patch(cells);
       onEdit([{ kind: "setCells", cells }], cells.length === 1 ? `编辑 ${rangeLabel(span)}` : `编辑 ${rangeLabel(span)}（${cells.length} 格）`);
     },
     [store.patch, onEdit],
   );
+  // The fill handle hands every filled cell a copy of its pattern cell (see onFillPattern below): a
+  // formula is sent with the cell it came from, so the draft moves its relative references.
+  const filling = useRef<{ src: Rectangle; dst: Rectangle; at: number } | null>(null);
   const onCellsEdited = useCallback(
     (items: readonly EditListItem[]) => {
+      const fill = filling.current && Date.now() - filling.current.at < 5000 ? filling.current : null;
+      filling.current = null;
       const cells: CellEdit[] = [];
       for (const { location, value } of items) {
         const [col, r] = location;
         if (col === 0) continue;
         const text = value.kind === GridCellKind.Text ? value.data : String((value as { data?: unknown }).data ?? "");
         const parsed = parseInput(text);
+        const inFill = fill && col >= fill.dst.x && col < fill.dst.x + fill.dst.width && r >= fill.dst.y && r < fill.dst.y + fill.dst.height;
+        if (parsed.f && inFill) {
+          // As the grid picks the pattern cell: tiled from the destination's corner.
+          const from = { r: fill.src.y + ((r - fill.dst.y) % fill.src.height), c: fill.src.x + ((col - fill.dst.x) % fill.src.width) - 1 };
+          cells.push({ r, c: col - 1, ...parsed, from });
+          continue;
+        }
         const cur = cell(r, col - 1);
         if (cur.loaded && parsed.v === cur.v && parsed.f === cur.f) continue; // unchanged
         cells.push({ r, c: col - 1, ...parsed });
@@ -553,6 +574,7 @@ export default function SheetPreview({
             return false;
           }}
           fillHandle={editable}
+          onFillPattern={(e) => (filling.current = { src: e.patternSource, dst: e.fillDestination, at: Date.now() })}
           onKeyDown={onGridKeyDown}
           onColumnResize={(col, size) => setWidths((w) => ({ ...w, [col.id ?? ""]: size }))}
           onHeaderContextMenu={(col, e) => {

@@ -205,3 +205,75 @@ describe("pasting paragraphs into a one-paragraph Word editor", () => {
     expect(asLines(inline, schema.nodes.hardBreak)).toBe(inline);
   });
 });
+
+describe("second round: medium-priority findings", () => {
+  const { applyOps, cloneState, initialState } = engine;
+  async function workbook(name: string, sheets: Record<string, unknown[][]>, setup?: (wb: any) => void) {
+    const wb = new ExcelJS.Workbook();
+    for (const [sheet, rows] of Object.entries(sheets)) {
+      const ws = wb.addWorksheet(sheet);
+      for (const r of rows) ws.addRow(r);
+    }
+    setup?.(wb);
+    const file = path.join(dir, name);
+    await wb.xlsx.writeFile(file);
+    return file;
+  }
+
+  it("a formula filled from another cell moves its relative references", async () => {
+    const st = cloneState(initialState(await readWorkbook(await workbook("fill.xlsx", { S: [["a", "b", "c"], [1, 2, { formula: "A2*$B$2", result: 2 }], [3, 4, null]] }))));
+    applyOps(st, [{ kind: "setCells", sheet: "S", cells: [{ r: 2, c: 2, v: null, f: "A2*$B$2", from: { r: 1, c: 2 } }, { r: 3, c: 2, v: null, f: "=a2*$b$2" }] }] as any);
+    expect((st.sheets[0] as any).formulas[2][2]).toBe("A3*$B$2");
+    // Typed, not filled: as written.
+    expect((st.sheets[0] as any).formulas[3][2]).toBe("A2*$B$2");
+  });
+
+  it("a sheet name with a quote: other sheets' formulas follow inserts and renames", async () => {
+    const file = await workbook("quote.xlsx", { "Bob's": [["k", "v"], ["a", 1], ["b", 2]], T: [[{ formula: "'Bob''s'!B3", result: 2 }]] });
+    const base = initialState(await readWorkbook(file));
+    const inserted = cloneState(base);
+    applyOps(inserted, [{ kind: "insertRows", sheet: "Bob's", at: 1, count: 1 }] as any);
+    expect((inserted.sheets[1] as any).formulas[0][0]).toBe("'Bob''s'!B4");
+    const renamed = cloneState(base);
+    applyOps(renamed, [{ kind: "renameSheet", sheet: "Bob's", name: "Bobs" }] as any);
+    expect((renamed.sheets[1] as any).formulas[0][0]).toBe("Bobs!B3");
+  });
+
+  it("pivot formulas agree with the values written beside them", async () => {
+    const pivot = (await import("../agent/tools/excel_pivot")).default as any;
+    const rows = [["部门", "姓名", "金额"], ["销售", "a", 10], ["销售", "b", 20], ["研发", "c", 30], ["研发", "d", 40], ["合计", null, { formula: "SUM(C2:C5)", result: 100 }]];
+    // A total row under the data: left out of the ranges.
+    const plain = (await store.importFile(await workbook("pivot.xlsx", { S: rows }))).id;
+    await run(pivot, { docId: plain, rows: ["部门"], value: { fn: "avg", column: "金额" } });
+    const { loadExcelDoc } = await import("../agent/lib/excel-context");
+    const sheet = (await loadExcelDoc(plain)).wb.sheets.at(-1)!;
+    const formulas = (sheet.formulas ?? []).flatMap((f) => Object.values(f ?? {}));
+    expect(formulas.length).toBeGreaterThan(0);
+    for (const f of formulas) expect(f).not.toContain("$C$6");
+    // Grouping column merged down its rows: only the first cell holds the value, so no formulas.
+    const mergedRows = [rows[0]!, ["销售", "a", 10], [null, "b", 20], ["研发", "c", 30], [null, "d", 40]];
+    const merged = (await store.importFile(await workbook("pivot-merged.xlsx", { S: mergedRows }, (wb) => (wb.worksheets[0].mergeCells("A2:A3"), wb.worksheets[0].mergeCells("A4:A5"))))).id;
+    const out = await run(pivot, { docId: merged, rows: ["部门"], value: { fn: "sum", column: "金额" } });
+    expect(out.out.formulas).toBe(false);
+    expect(out.text).toContain("纵向合并");
+  });
+
+  it("the signature of saved data is that of a file holding it", async () => {
+    const { dataSignature, fileSignature } = await import("../agent/lib/document-store");
+    const file = path.join(dir, "sig.bin");
+    const data = Buffer.from("内容".repeat(1000));
+    await writeFile(file, data);
+    expect(dataSignature(data)).toBe(await fileSignature(file));
+  });
+
+  it("Word: a paragraph numbered next to a numbered list joins it", async () => {
+    const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+    const p = (id: string, list?: object) => ({ type: "p", id, role: "p", runs: [{ t: id, m: {} }], ...(list ? { list } : {}) });
+    const state: any[] = [p("b0", { ordered: true, level: 0, numId: "7" }), p("b1"), p("b2")];
+    applyWordOps(state, [{ kind: "style", ids: ["b1"], list: "number" }]);
+    expect(state[1].list).toEqual({ ordered: true, level: 0, numId: "7" });
+    // Not next to one: a list of its own.
+    applyWordOps(state, [{ kind: "style", ids: ["b2"], list: "bullet" }]);
+    expect(state[2].list).toEqual({ ordered: false, level: 0 });
+  });
+});

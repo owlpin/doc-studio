@@ -61,6 +61,8 @@ export type DocPreview =
       gen: number;
       /** The renames of each of those saves, oldest first (renames[g]: from generation g to g + 1). */
       renames: WordRenames[];
+      /** What saving the user's edits did that they should know (e.g. tracked changes accepted): shown once. */
+      notices?: string[];
     }
   | { kind: "report"; docId: string; markdown: string };
 

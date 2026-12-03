@@ -418,6 +418,11 @@ function linkedName(original: string, ext: string): string {
 }
 
 /** size:sha1, streamed so a large workbook is neither held in memory nor hashed in one block. */
+/** fileSignature of a file holding `data`. */
+export function dataSignature(data: Buffer): string {
+  return `${data.length}:${createHash("sha1").update(data).digest("hex")}`;
+}
+
 export async function fileSignature(file: string): Promise<string> {
   const hash = createHash("sha1");
   let size = 0;

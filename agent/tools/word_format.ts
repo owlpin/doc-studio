@@ -33,7 +33,9 @@ export default defineTool({
   async execute({ docId, ids, role, paragraph, marks, find }, ctx) {
     const { meta, doc } = await loadWordDoc(docId);
     if (!ids?.length && !role) throw new Error("请用 ids 或 role 指定要设置格式的段落。");
-    const targets = ids?.length ? ids : doc.blocks.filter((b) => b.type === "p" && b.role === role && !b.locked && !b.list).map((b) => b.id);
+    // By role: list items (body paragraphs with a list on them) aren't "the body paragraphs"; a heading
+    // numbered by its style is still a heading.
+    const targets = ids?.length ? ids : doc.blocks.filter((b) => b.type === "p" && b.role === role && !b.locked && !(b.list && b.role === "p")).map((b) => b.id);
     if (!targets.length) throw new Error(`文档中没有「${ROLE_LABEL[role!]}」样式的段落。`);
     const ops: WordOp[] = [];
     if (paragraph && Object.values(paragraph).some((v) => v !== undefined)) {

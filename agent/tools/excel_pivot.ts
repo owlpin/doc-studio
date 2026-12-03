@@ -139,12 +139,17 @@ export default defineTool({
     };
     const fieldKeys = rcs.map((_, i) => [...new Set(rowList.map(([, rk]) => rk[i] ?? null))]);
     if (fieldKeys.some(collides) || (cc !== undefined && collides(colList.map(([, v]) => v)))) why.push("分组值只有大小写或数字/文本之差");
+    // The groups are counted on the read view; the formulas see the cells of the file. Where the two
+    // differ, formulas would recalculate to other numbers than the values written with them.
+    const usedCols = new Set([...rcs, ...(cc === undefined ? [] : [cc]), ...(vc === undefined ? [] : [vc]), ...filterCrit.map((f) => f.col)].map(colLetter));
+    if (src.view.filledMerges.some((m) => usedCols.has(/^[A-Z]+/.exec(m)?.[0] ?? ""))) why.push("用到的列有纵向合并单元格");
+    if (src.view.summaryRows.some((r) => r.row < src.view.dataEnd)) why.push("数据中间有小计行");
     const formulas = wantFormulas && !why.length;
 
     // Lay out the new sheet.
     const h = src.headerRow; // 1-based header row in the source
     const srcName = quoteSheet(src.grid.name);
-    const range = (c: number) => `${srcName}!$${colLetter(c)}$${h + 1}:$${colLetter(c)}$${src.grid.rows.length}`;
+    const range = (c: number) => `${srcName}!$${colLetter(c)}$${h + 1}:$${colLetter(c)}$${src.view.dataEnd}`;
     const nRowFields = rcs.length;
     const valueLabel = `${FN_LABEL[value.fn]}${vc !== undefined ? `(${t.columns[vc]})` : ""}`;
     const header: Cell[] = [...rowFields.map((n) => t.columns[resolveColumn(t, n)]!), ...(cc === undefined ? [valueLabel] : [...colList.map(([, v]) => v), "合计"])];

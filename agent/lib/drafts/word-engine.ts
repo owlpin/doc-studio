@@ -455,7 +455,10 @@ function applyOp(state: WordState, op: WordOp): string {
         else if (op.list) {
           const ordered = op.list === "number";
           const level = op.level ?? p.list?.level ?? 0;
-          next.list = p.list && p.list.ordered === ordered ? { ...p.list, level } : { ordered, level };
+          // A paragraph made a list item next to a list of that kind joins it (as Word does): on its
+          // own it would be a new list, numbered from 1 again.
+          const beside = [state[i - 1], state[i + 1]].find((b): b is Para => b?.type === "p" && !!b.list?.numId && b.list.ordered === ordered);
+          next.list = p.list && p.list.ordered === ordered ? { ...p.list, level } : { ordered, level, ...(beside ? { numId: beside.list!.numId } : {}) };
         } else if (op.level !== undefined) {
           if (!p.list) throw new Error(`${id} 不是列表项，不能设置列表级别。`);
           next.list = { ...p.list, level: op.level };

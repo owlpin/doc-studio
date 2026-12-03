@@ -64,7 +64,7 @@ export function formatValue(v: Cell, numFmt?: string): string {
 export const hexOf = (c: string | null | undefined): string | undefined => (c && c !== "none" && c !== "auto" ? c : undefined);
 
 /** A typed cell: value, or formula (without "=") whose value the draft computes. */
-export type CellEdit = { r: number; c: number; v: Cell; f?: string };
+export type CellEdit = { r: number; c: number; v: Cell; f?: string; /** The cell `f` was filled from (see the setCells op). */ from?: { r: number; c: number } };
 
 /** Typed text -> cell, the way Excel reads input. */
 export function parseInput(text: string): { v: Cell; f?: string } {
@@ -126,6 +126,8 @@ export type RowStoreParams = {
 export function useRowStore(p: RowStoreParams) {
   const chunks = useRef(new Map<number, Chunk>());
   const inflight = useRef(new Map<string, Promise<void>>());
+  /** Chunk ranges being read as a whole (a copy): not evicted while they are (see hold). */
+  const held = useRef<[number, number][]>([]);
   const [tick, setTick] = useState(0);
   const latest = useRef(p);
   latest.current = p;
@@ -157,7 +159,8 @@ export function useRowStore(p: RowStoreParams) {
         if (got.rev !== current && chunks.current.get(idx)?.rev === current) return;
         chunks.current.set(idx, got);
         if (chunks.current.size > MAX_CHUNKS) {
-          const far = [...chunks.current.keys()].sort((a, b) => Math.abs(b - idx) - Math.abs(a - idx));
+          const isHeld = (k: number) => held.current.some(([a, b]) => k >= a && k <= b);
+          const far = [...chunks.current.keys()].filter((k) => !isHeld(k)).sort((a, b) => Math.abs(b - idx) - Math.abs(a - idx));
           for (const k of far.slice(0, chunks.current.size - MAX_CHUNKS)) chunks.current.delete(k);
         }
         setTick((t) => t + 1);
@@ -186,6 +189,18 @@ export function useRowStore(p: RowStoreParams) {
     [fetchChunk],
   );
 
+  /**
+   * Keep rows [r0, r1] loaded until the returned function is called: a copy of more rows than the cache
+   * holds reads them all after ensure(), which would otherwise evict the first while fetching the last.
+   */
+  const hold = useCallback((r0: number, r1: number) => {
+    const range: [number, number] = [Math.floor(Math.max(0, r0) / CHUNK), Math.floor(Math.max(0, r1) / CHUNK)];
+    held.current.push(range);
+    return () => {
+      held.current = held.current.filter((x) => x !== range);
+    };
+  }, []);
+
   const cell = useCallback((r: number, c: number): CellInfo => {
     const idx = Math.floor(r / CHUNK);
     const ch = chunks.current.get(idx);
@@ -212,6 +227,6 @@ export function useRowStore(p: RowStoreParams) {
     setTick((t) => t + 1);
   }, []);
 
-  return { cell, ensure, patch, tick };
+  return { cell, ensure, hold, patch, tick };
 }
 

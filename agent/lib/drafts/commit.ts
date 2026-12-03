@@ -61,7 +61,9 @@ export async function writeDraft(opts: {
   else wb.creator = "Doc Studio";
   let wroteFormula = false;
 
+  let wroteCell = false;
   const writeValue = (cell: ExcelCell, v: Cell, f: string | undefined, numFmt: string | undefined) => {
+    wroteCell = true;
     if (f) {
       wroteFormula = true;
       cell.value = { formula: withFuturePrefixes(f), result: isExcelError(v) ? { error: v } : (v ?? undefined) } as never;
@@ -85,16 +87,26 @@ export async function writeDraft(opts: {
   const placed: { ws: Worksheet; name: string }[] = [];
   const fates: SheetFate[] = [];
   let tmp = 0;
+  const baseOf = (fs: DraftState["sheets"][number], kept: boolean) => base.sheets.find((s) => s.name === (kept ? fs.sheetOrigin : fs.copiedFrom));
+  // Copies first, while their source worksheets are still as in the file: the loop below changes
+  // those in place, and a copy is the source as it was (then patched with the copy's own changes).
+  const copies = new Map<DraftState["sheets"][number], Worksheet>();
+  for (const fs of final.sheets) {
+    if (fs.sheetOrigin && source.has(fs.sheetOrigin) && baseOf(fs, true)) continue;
+    const from = fs.copiedFrom && !(fs.sheetOrigin && source.get(fs.sheetOrigin)) ? source.get(fs.copiedFrom) : undefined;
+    if (!from || !baseOf(fs, false)) continue;
+    const ws = wb.addWorksheet(`__ds_tmp_${tmp++}`);
+    copyWorksheet(from, ws);
+    copies.set(fs, ws);
+  }
   for (const fs of final.sheets) {
     const origin = fs.sheetOrigin ? source.get(fs.sheetOrigin) : undefined;
-    const from = !origin && fs.copiedFrom ? source.get(fs.copiedFrom) : undefined;
-    const bs = base.sheets.find((s) => s.name === (origin ? fs.sheetOrigin : fs.copiedFrom));
+    const copy = copies.get(fs);
+    const bs = baseOf(fs, !!origin);
     let ws: Worksheet;
     if (origin && bs) ws = origin;
-    else if (from && bs) {
-      ws = wb.addWorksheet(`__ds_tmp_${tmp++}`);
-      copyWorksheet(from, ws);
-    } else {
+    else if (copy && bs) ws = copy;
+    else {
       ws = wb.addWorksheet(`__ds_tmp_${tmp++}`);
       placed.push({ ws, name: fs.name });
       used.add(ws);
@@ -133,7 +145,9 @@ export async function writeDraft(opts: {
     ws.name = safeSheetName(name);
     (ws as unknown as { orderNo: number }).orderNo = i;
   });
-  if (wroteFormula) wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
+  // Also when only values changed in a workbook with formulas: those the draft can't compute (TEXT,
+  // SUBTOTAL, XLOOKUP…) keep the value they had, which the changed cells may have made stale.
+  if (wroteFormula || (wroteCell && final.sheets.some((s) => s.formulaCount > 0))) wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
   await wb.xlsx.writeFile(outPath);
   if (patching) {
     // ExcelJS drops charts: carry them over from the base file.

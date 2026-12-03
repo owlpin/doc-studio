@@ -67,7 +67,16 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     kind: z.literal("setCells"),
     sheet: z.string(),
     /** f: formula without the leading "=" (the value is then only a cached result). */
-    cells: z.array(z.object({ r: z.number().int().min(0), c: z.number().int().min(0), v: cellValue, f: z.string().optional() })),
+    cells: z.array(
+      z.object({
+        r: z.number().int().min(0),
+        c: z.number().int().min(0),
+        v: cellValue,
+        f: z.string().optional(),
+        /** `f` was copied from this cell (the fill handle): its relative references move with it, as in Excel. */
+        from: z.object({ r: z.number().int().min(0), c: z.number().int().min(0) }).optional(),
+      }),
+    ),
   }),
   /** Clear values and formulas in a rectangle (inclusive), without listing every cell. */
   z.object({

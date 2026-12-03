@@ -95,9 +95,14 @@ async function flush(docId: string): Promise<void> {
 const wordRenames = new Map<string, WordRenames[]>();
 const wordGen = (docId: string) => wordRenames.get(docId)?.length ?? 0;
 
+/** Warnings of saves of manual edits, until a preview takes them (see wordPreview). */
+const wordNotices = new Map<string, string[]>();
+
 async function persistWord(docId: string): Promise<void> {
   const before = (await word.load(docId)).current.map((b) => b.id);
-  await word.persist(docId);
+  // What the save did that the user should know (tracked changes accepted): shown with the next preview.
+  const warnings = await word.persist(docId);
+  if (warnings.length) wordNotices.set(docId, [...new Set([...(wordNotices.get(docId) ?? []), ...warnings])]);
   const after = (await word.load(docId)).current.map((b) => b.id);
   if (after.length === before.length && before.every((id, i) => id === after[i])) return;
   const map = after.length === before.length ? Object.fromEntries(before.map((id, i) => [id, after[i]!] as const).filter(([a, b]) => a !== b)) : null;
@@ -201,7 +206,10 @@ const api = {
       await replacing.get(docId);
       const gen = wordGen(docId);
       const preview = await word.preview(docId);
-      if (gen === wordGen(docId) && !flushing.has(docId) && !replacing.has(docId)) return { ...preview, gen, renames: wordRenames.get(docId) ?? [] };
+      if (gen !== wordGen(docId) || flushing.has(docId) || replacing.has(docId)) continue;
+      const notices = wordNotices.get(docId);
+      wordNotices.delete(docId);
+      return { ...preview, gen, renames: wordRenames.get(docId) ?? [], ...(notices ? { notices } : {}) };
     }
   },
   /** Side-by-side comparison (Word: whole document; Excel: one sheet). */
