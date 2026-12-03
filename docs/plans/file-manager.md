@@ -62,6 +62,13 @@ AI 工具、草稿服务、历史、对比全都按 `docId` 工作，这一层�
 
 `docs:remove` 改为“移到废纸篓”；`docs:importDialog` 改为「打开文件…」，走决策 2 的方式。
 
+**已完成。** 逻辑在 `electron/files-folder.ts`（不依赖 Electron，测试见 `tests/files-tree.test.ts`）。和原计划的差别：
+
+- 「更换文件夹」沿用第 1 步的 `folder:choose`，换完重新开始监听；另加 `fs:reveal`（在 Finder 中显示）。
+- `docs:remove`：文档绑定的文件在文件夹里时，文件移到废纸篓；在「其他位置」的只从应用里移除，不动用户的文件。
+- 打开 `.doc` 时在它旁边转成一份 `.docx` 并打开；再打开同一个 `.doc` 会复用这份 `.docx`。
+- 目录树只列 xlsx、xlsm、xls、csv、docx、doc、md。PDF 和图片仍只能在对话里引用。
+
 ### 第 3 步：侧栏改成目录树
 
 - 新建 `app/components/files/FileTree.tsx`，替换 `DocumentPanel.tsx` 的分组列表：文件夹可展开（展开状态存 localStorage），文件行保留图标、未读/进行中圆点（`activity` 改为按 docId）。

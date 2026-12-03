@@ -58,6 +58,20 @@ const bridge: DocStudioBridge = {
     return () => ipcRenderer.removeListener("menu:command", listener);
   },
   revealWorkspace: () => ipcRenderer.invoke("workspace:reveal"),
+  files: {
+    tree: () => ipcRenderer.invoke("fs:tree"),
+    open: (p) => ipcRenderer.invoke("fs:open", p),
+    rename: (p, name) => ipcRenderer.invoke("fs:rename", p, name),
+    move: (p, dest) => ipcRenderer.invoke("fs:move", p, dest),
+    mkdir: (parent, name) => ipcRenderer.invoke("fs:mkdir", parent, name),
+    trash: (p) => ipcRenderer.invoke("fs:trash", p),
+    reveal: (p) => ipcRenderer.invoke("fs:reveal", p),
+    onChanged: (cb) => {
+      const listener = () => cb();
+      ipcRenderer.on("fs:changed", listener);
+      return () => ipcRenderer.removeListener("fs:changed", listener);
+    },
+  },
   revealFolder: () => ipcRenderer.invoke("folder:reveal"),
   chooseFolder: () => ipcRenderer.invoke("folder:choose"),
   onDocsChanged: (cb) => {

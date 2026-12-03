@@ -3,12 +3,13 @@ import { watch, type FSWatcher } from "node:fs";
 import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createBlankDoc } from "../agent/lib/blank";
-import { DocumentStore, type DocMeta } from "../agent/lib/document-store";
+import { DocumentStore, isInside, type DocMeta } from "../agent/lib/document-store";
 import { IMPORT_FILTERS, IMPORTABLE_EXTENSIONS, REFERENCE_FILTERS } from "../agent/lib/formats/registry";
 import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
+import { FilesFolder } from "./files-folder";
 import { LinkConflictError, LinkedFiles } from "./linked-files";
 import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
@@ -77,9 +78,28 @@ export function registerIpc(opts: {
   void linked.start().catch((e) => console.error("[doc-studio] checking linked files:", e));
   // Back from another app (Finder, Word…): look at the originals again.
   app.on("browser-window-focus", () => void linked.checkAll().catch(() => {}));
+  /** Drop a document from the app: its drafts, client session, index and backups (its file stays). */
+  const forget = async (docId: string) => {
+    await drafts.call("drop", docId);
+    // A copy still open in the client must not keep the document from being deleted.
+    await external.forget(docId).catch((e) => console.error("[doc-studio] ending the client session:", e));
+    await store.remove(docId);
+    // Its backups go with it: nothing else shows them.
+    for (const b of (await store.list()).filter((d) => d.backupOf === docId)) await store.remove(b.id);
+  };
+  // The sidebar's folder: its tree, changes made in Finder / Explorer, and file operations.
+  const files = new FilesFolder({
+    store,
+    trash: (p) => shell.trashItem(p),
+    forget,
+    track: (docId) => linked.track(docId),
+    onChanged: () => broadcast("fs:changed", null),
+  });
+  void files.start().catch((e) => console.error("[doc-studio] watching the file folder:", e));
   app.on("will-quit", () => {
     external.close();
     linked.close();
+    files.close();
   });
   const importLinked = async (p: string) => {
     const meta = await store.openFile(p);
@@ -127,7 +147,7 @@ export function registerIpc(opts: {
   handle("docs:importDialog", async (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)!;
     const res = await dialog.showOpenDialog(win, {
-      title: "导入文件",
+      title: "打开文件",
       properties: ["openFile", "multiSelections"],
       filters: IMPORT_FILTERS,
     });
@@ -279,13 +299,24 @@ export function registerIpc(opts: {
     return res.filePath;
   });
 
+  // A document in the folder goes to the trash with its file; one elsewhere only leaves the app.
   handle("docs:remove", async (_e, docId: string) => {
-    await drafts.call("drop", docId);
-    // A copy still open in the client must not keep the document from being deleted.
-    await external.forget(docId).catch((e) => console.error("[doc-studio] ending the client session:", e));
-    await store.remove(docId);
-    // Its backups go with it: nothing else shows them.
-    for (const b of (await store.list()).filter((d) => d.backupOf === docId)) await store.remove(b.id);
+    const meta = await store.get(String(docId));
+    const folder = await store.filesFolder();
+    if (folder && meta.link && !meta.link.missing && isInside(folder, meta.link.path)) return files.trash(meta.link.path);
+    await forget(meta.id);
+  });
+
+  handle("fs:tree", () => files.tree());
+  handle("fs:open", (_e, file: unknown) => files.open(file as string));
+  handle("fs:rename", (_e, file: unknown, name: unknown) => files.rename(file as string, String(name ?? "")));
+  handle("fs:move", (_e, file: unknown, dest: unknown) => files.move(file as string, dest as string));
+  handle("fs:mkdir", (_e, parent: unknown, name: unknown) => files.mkdir(parent as string, typeof name === "string" ? name : undefined));
+  handle("fs:trash", (_e, file: unknown) => files.trash(file as string));
+  handle("fs:reveal", async (_e, file: unknown) => {
+    const folder = await store.filesFolder();
+    if (typeof file !== "string" || !folder || !isInside(folder, path.resolve(file))) throw new Error("只能显示文件夹里的文件");
+    shell.showItemInFolder(path.resolve(file));
   });
   handle("workspace:reveal", async () => {
     await mkdir(store.docsDir, { recursive: true });
@@ -307,6 +338,7 @@ export function registerIpc(opts: {
     });
     if (res.canceled || !res.filePaths[0]) return null;
     await store.setFilesFolder(res.filePaths[0]);
+    await files.start();
     return store.filesFolder();
   });
 

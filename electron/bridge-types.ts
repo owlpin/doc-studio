@@ -4,6 +4,7 @@ import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../a
 import type { Cell } from "../agent/lib/formats/excel/read";
 import type { WordDiff } from "../agent/lib/drafts/word-engine";
 import type { ExternalImport } from "./external-edit";
+import type { FileTree } from "./files-folder";
 import type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetWindow, WordCompare } from "../agent/lib/compare/service";
 import type { SheetAlign } from "../agent/lib/compare/sheet-align";
 import type { WordRow } from "../agent/lib/compare/word-align";
@@ -244,6 +245,21 @@ export type DocStudioBridge = {
   /** App menu commands (⌘S save, ⌘O import, ⌘N new conversation…); each panel handles its own. */
   onMenuCommand(cb: (cmd: MenuCommand) => void): () => void;
   revealWorkspace(): Promise<void>;
+  /** The file folder shown in the sidebar. Paths must be inside it. */
+  files: {
+    tree(): Promise<FileTree>;
+    /** The document of a file in the folder (bound to it on first open). */
+    open(path: string): Promise<DocMeta>;
+    /** Returns the new path; a file keeps its extension. */
+    rename(path: string, name: string): Promise<string>;
+    move(path: string, destDir: string): Promise<string>;
+    mkdir(parentDir: string, name?: string): Promise<string>;
+    /** To the system trash; documents of files in it leave the app. */
+    trash(path: string): Promise<void>;
+    reveal(path: string): Promise<void>;
+    /** The folder's contents changed (or another folder was chosen). */
+    onChanged(cb: () => void): () => void;
+  };
   /** Open the file folder in Finder / Explorer. */
   revealFolder(): Promise<void>;
   /** Pick another file folder; null when cancelled. */

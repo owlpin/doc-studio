@@ -78,6 +78,9 @@ export type DocMeta = {
   link?: DocLink;
 };
 
+/** `source.tool` of a .docx converted from a .doc by openFile (`summary` is the .doc's path). */
+const DOC_CONVERT = "doc-convert";
+
 /** Backups (history entries) kept per document; older ones are removed on the next change. */
 export const KEEP_BACKUPS = 50;
 
@@ -185,9 +188,27 @@ export class DocumentStore {
     await writeJsonAtomic(path.join(this.root, "folder.json"), { path: path.resolve(dir) });
   }
 
-  /** Open a file on the computer as a document bound to it (the same document when it already is). */
-  openFile(file: string): Promise<DocMeta> {
-    return this.importFile(file, { link: true });
+  /**
+   * Open a file on the computer as a document bound to it (the same document when it already is). A
+   * legacy .doc can't be written back: it is converted once to a .docx next to it, which is opened.
+   */
+  async openFile(file: string): Promise<DocMeta> {
+    if (path.extname(file).toLowerCase() !== ".doc") return this.importFile(file, { link: true });
+    const original = path.resolve(file);
+    const converted = (await this.list()).find(
+      (d) => d.link && !d.link.missing && !d.backupOf && d.source.kind === "derived" && d.source.tool === DOC_CONVERT && d.source.summary === original,
+    );
+    if (converted) return converted;
+    const { convertDocToDocx } = await import("./formats/word/legacy");
+    return this.create({
+      name: `${path.basename(original, path.extname(original))}.docx`,
+      ext: "docx",
+      parentIds: [],
+      tool: DOC_CONVERT,
+      summary: original,
+      dir: path.dirname(original),
+      write: async (target) => void (await convertDocToDocx(original, target)),
+    });
   }
 
   /**

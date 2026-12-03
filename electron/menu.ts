@@ -35,7 +35,7 @@ export function installMenu({ isDev }: { isDev: boolean }) {
   // The renderer decides what each does for the document shown (and says so when it can't).
   const fileItems: MenuItemConstructorOptions[] = [
     { label: "新建文档…", click: () => sendCommand("newDoc") },
-    { label: "导入文件…", accelerator: "CmdOrCtrl+O", click: () => sendCommand("import") },
+    { label: "打开文件…", accelerator: "CmdOrCtrl+O", click: () => sendCommand("import") },
     { type: "separator" },
     { label: "存为版本…", accelerator: "Alt+CmdOrCtrl+S", click: () => sendCommand("saveVersion") },
     { label: "另存为…", accelerator: "Shift+CmdOrCtrl+S", click: () => sendCommand("saveAs") },
