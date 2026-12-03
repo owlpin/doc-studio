@@ -18,7 +18,9 @@ export type DocSource =
  * An imported document bound to the file it came from (`docs/<id>/link.json`, written by the desktop
  * app only). The workspace file is a working copy of it: readers never touch the original. The copy is
  * written back to `path` only when the user saves; the desktop app follows renames (same folder, same
- * file id) and pulls in edits made outside while the copy has nothing unsaved.
+ * file id) and pulls in edits made outside while the copy has nothing unsaved. The copy can be of
+ * another type than `path` (an .xls whose edits could only be kept as .xlsx): saving then writes a new
+ * file of the copy's type next to the original, which stays as it is, and binds to that file.
  */
 export type DocLink = {
   path: string;
@@ -131,7 +133,7 @@ export class DocumentStore {
   async get(id: string): Promise<DocMeta> {
     const meta = await this.rawMeta(id);
     const link = await this.readLink(id);
-    return link ? { ...meta, link, name: safeDocName(path.basename(link.path)) } : meta;
+    return link ? { ...meta, link, name: linkedName(link.path, meta.ext) } : meta;
   }
 
   /** meta.json as stored, without the link: what writers of meta.json start from. */
@@ -276,7 +278,7 @@ export class DocumentStore {
    * Save `sourcePath` over document `id` in place, keeping the old file as a hidden backup (same
    * lineage, `backupOf: id`) that records `change`: the backups are the document's history. Only the
    * newest KEEP_BACKUPS are kept. `ext` changes the file type (an .xls saved as .xlsx); a document
-   * bound to an original of the old type is unbound. `stack` says how the undo/redo stacks move
+   * bound to an original stays bound (see DocLink). `stack` says how the undo/redo stacks move
    * (default: a new change, which can be undone and clears redo).
    */
   async overwrite(
@@ -362,7 +364,7 @@ export class DocumentStore {
     await writeJsonAtomic(path.join(this.dirOf(id), "history.json"), h);
   }
 
-  /** Replace the file with one of another type: the name follows, a binding to the old original goes. */
+  /** Replace the file with one of another type: the name follows; a binding to the original stays (see DocLink). */
   private async replaceWithType(id: string, sourcePath: string, ext: string, savedAt: string): Promise<DocMeta> {
     const meta = await this.rawMeta(id);
     const { format } = formatForPath(`x.${ext}`);
@@ -380,7 +382,6 @@ export class DocumentStore {
     const next: DocMeta = { ...meta, name, format, ext, savedAt, size: (await stat(target)).size };
     await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), next);
     await rm(this.filePath(meta), { force: true });
-    await rm(path.join(this.dirOf(id), "link.json"), { force: true });
     return this.get(id);
   }
 
@@ -404,6 +405,16 @@ export class DocumentStore {
   async remove(id: string): Promise<void> {
     await rm(this.dirOf(id), { recursive: true, force: true });
   }
+}
+
+/**
+ * A bound document's name: its original's, with the copy's extension when the copy is of another type
+ * ("报表.xls" whose edits are kept as .xlsx → "报表.xlsx", the file 保存 will write).
+ */
+function linkedName(original: string, ext: string): string {
+  const base = path.basename(original);
+  const own = path.extname(base).slice(1).toLowerCase();
+  return safeDocName(own === ext ? base : `${path.basename(base, path.extname(base))}.${ext}`);
 }
 
 /** size:sha1, streamed so a large workbook is neither held in memory nor hashed in one block. */

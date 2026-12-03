@@ -1,10 +1,11 @@
 // Imported documents bound to their original file (see DocLink in document-store.ts): follow
 // renames, pull in edits made outside (Word, Excel, WPS…), and write the working copy back when the
 // user saves. The workspace file is the copy every reader uses (the AI's edits go there); the original
-// is only written by save(), and only while it still holds what the copy was last synced with.
+// is only written by save(), and only while it still holds what the copy was last synced with. A copy
+// that changed type (.xls kept as .xlsx) is saved as a new file next to the original, which stays.
 // No Electron imports, so the logic can be tested in Node.
 import { watch, type BigIntStats, type FSWatcher } from "node:fs";
-import { readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileSignature, type DocChange, type DocLink, type DocMeta, type DocumentStore } from "../agent/lib/document-store";
 
@@ -14,9 +15,16 @@ export type LinkedFilesDeps = {
   draftVersion: (docId: string) => Promise<number | null>;
   /**
    * Replace the copy with `sourcePath` (old one backed up) only while there is no draft and, with
-   * `ifSig`, while the copy still has that signature; null otherwise.
+   * `ifSig`, while the copy still has that signature; null otherwise. `ext`: the type of `sourcePath`,
+   * which the copy takes (an original .xls pulled into a copy kept as .xlsx).
    */
-  overwriteIfNoDraft: (docId: string, sourcePath: string, change: Omit<DocChange, "at">, ifSig?: string) => Promise<DocMeta | null>;
+  overwriteIfNoDraft: (
+    docId: string,
+    sourcePath: string,
+    change: Omit<DocChange, "at">,
+    ifSig: string | undefined,
+    ext: string,
+  ) => Promise<DocMeta | null>;
   /** Throws when the file can't be read as its type (e.g. still being written). */
   validate: (filePath: string) => Promise<void>;
   /** The copy was replaced by the original's new content. */
@@ -49,8 +57,12 @@ export class LinkedFiles {
     this.timing = deps.timing ?? { debounceMs: 400, settleMs: 300, retries: 3 };
   }
 
-  /** Watch every bound document's folder and check them all (saves and renames made while closed). */
+  /**
+   * Watch every bound document's folder and check them all (saves and renames made while closed),
+   * after recovering from saves cut short (the app quit or crashed while writing an original).
+   */
   async start(): Promise<void> {
+    await this.recoverSaves().catch((e) => this.deps.onError?.((e as Error).message));
     await this.checkAll();
   }
 
@@ -90,20 +102,93 @@ export class LinkedFiles {
       await store.writeLink(docId, { ...meta.link, missing: true });
       throw new Error(missingMessage(meta.name));
     }
+    const copy = store.filePath(meta);
+    const data = await readFile(copy);
+    // The copy changed type: the original can't hold it. A new file next to it, which the document is
+    // bound to from now on; the original is left as it is (nothing to protect, no conflict).
+    if (extOf(link.path) !== meta.ext) {
+      const target = await freePath(path.dirname(link.path), path.basename(link.path, path.extname(link.path)), meta.ext);
+      try {
+        await writeFile(target, data, { flag: "wx" });
+      } catch (e) {
+        throw new Error(`没能在原文件旁边保存「${path.basename(target)}」（${(e as Error).message}）`);
+      }
+      const st = await stat(target, { bigint: true });
+      await store.writeLink(docId, { ...stampOf(target, st), sig: await fileSignature(copy) });
+      this.rewatch((await store.list()).flatMap((d) => (d.link ? [d.link] : [])));
+      return store.get(docId);
+    }
     if ((await fileSignature(link.path)) !== link.sig) {
       if (!force) throw new LinkConflictError(meta.name);
       await store.keepCopy(docId, link.path, "保存前电脑上的原文件（已被覆盖）");
     }
-    const copy = store.filePath(meta);
-    try {
-      await writeFile(link.path, await readFile(copy));
-    } catch (e) {
+    // Written in place (the file keeps its id, tags and permissions), so a write cut short would leave
+    // it broken: its content is kept first, put back when the write fails, and recovered by
+    // recoverSaves() when the app didn't get to finish.
+    const pending = this.pendingPath(docId, meta.ext);
+    await mkdir(path.dirname(pending), { recursive: true });
+    const failed = (e: unknown) =>
       // E.g. open in Excel on Windows (locked).
-      throw new Error(`没能写入原文件「${meta.name}」（${(e as Error).message}）。如果它正在 Excel / Word / WPS 中打开，请先关闭再保存`);
+      new Error(`没能写入原文件「${meta.name}」（${(e as Error).message}）。如果它正在 Excel / Word / WPS 中打开，请先关闭再保存`);
+    try {
+      await copyFile(link.path, pending);
+    } catch (e) {
+      await rm(pending, { force: true }).catch(() => {});
+      throw failed(e);
+    }
+    try {
+      await writeFile(link.path, data);
+    } catch (e) {
+      const restored = await readFile(pending)
+        .then((old) => writeFile(link.path, old))
+        .then(() => true, () => false);
+      // Not put back: left for recoverSaves() at the next start.
+      if (restored) await rm(pending, { force: true });
+      throw failed(e);
     }
     const st = await stat(link.path, { bigint: true });
     await store.writeLink(docId, { ...stampOf(link.path, st), sig: await fileSignature(copy) });
+    await rm(pending, { force: true });
     return store.get(docId);
+  }
+
+  /** Where an original's content is kept while save() writes over it. */
+  private pendingPath(docId: string, ext: string) {
+    return path.join(this.deps.store.root, "saving", `${docId}.${ext}`);
+  }
+
+  /**
+   * Saves the app didn't finish (it quit or crashed while writing an original). An original the write
+   * left unreadable gets its content back; one that reads (changed again since?) is left as it is, its
+   * former content kept in the document's history.
+   */
+  private async recoverSaves(): Promise<void> {
+    const { store } = this.deps;
+    const dir = path.join(store.root, "saving");
+    for (const name of await readdir(dir).catch(() => [] as string[])) {
+      const kept = path.join(dir, name);
+      const docId = name.slice(0, name.length - path.extname(name).length);
+      const meta = await store.get(docId).catch(() => null);
+      if (meta?.link && extOf(name) === extOf(meta.link.path) && (await statFile(meta.link.path))) {
+        const link = meta.link;
+        await this.serial(docId, async () => {
+          const now = await fileSignature(link.path);
+          // Written in full (only link.json wasn't updated), or not written at all: nothing lost.
+          if (now === (await fileSignature(store.filePath(meta))) || now === (await fileSignature(kept))) return;
+          const broken = await this.deps.validate(link.path).then(() => false, () => true);
+          if (broken) {
+            await writeFile(link.path, await readFile(kept));
+            // Looked at again by the next check (size -1 never matches).
+            await store.writeLink(docId, { ...link, size: -1 });
+            this.deps.onError?.(`上次保存「${meta.name}」时被中断，原文件已恢复为保存前的内容；副本里的修改还在，请重新保存`);
+          } else if (extOf(name) === meta.ext) {
+            await store.keepCopy(docId, kept, "保存被中断前电脑上的原文件");
+            this.deps.onError?.(`上次保存「${meta.name}」时被中断，保存前的原文件已存入变更记录`);
+          }
+        });
+      }
+      await rm(kept, { force: true });
+    }
   }
 
   /**
@@ -124,7 +209,7 @@ export class LinkedFiles {
         throw new Error(`「${meta.name}」读取失败（${(e as Error).message}），请稍后再试`);
       });
       const st = await stat(link.path, { bigint: true });
-      const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "更新为电脑上的原文件" });
+      const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "更新为电脑上的原文件" }, undefined, extOf(link.path));
       if (!synced) throw new Error("AI 的修改正在写入，请稍后再更新副本");
       await store.writeLink(docId, { ...stampOf(link.path, st), sig: await fileSignature(store.filePath(synced)) });
       this.deps.onSynced(docId);
@@ -137,7 +222,8 @@ export class LinkedFiles {
     return this.serial(docId, async () => {
       const meta = await this.deps.store.get(docId);
       if (!meta.link) throw new Error("这个文档没有关联电脑上的文件");
-      if (path.extname(file).slice(1).toLowerCase() !== meta.ext) throw new Error(`请选择 .${meta.ext} 文件`);
+      const exts = [...new Set([meta.ext, extOf(meta.link.path)])];
+      if (!exts.includes(extOf(file))) throw new Error(`请选择 ${exts.map((e) => `.${e}`).join(" 或 ")} 文件`);
       const other = await this.deps.store.findLinked(file);
       if (other && other.id !== docId) throw new Error(`「${other.name}」已经关联了这个文件`);
       const st = await stat(file, { bigint: true });
@@ -145,23 +231,6 @@ export class LinkedFiles {
       // The old sig: a different file is pulled in like an outside edit.
       await this.deps.store.writeLink(docId, { ...stampOf(file, st), size: -1, sig: meta.link.sig });
       await this.checkNow(docId);
-      this.rewatch((await this.deps.store.list()).flatMap((d) => (d.link ? [d.link] : [])));
-      return this.deps.store.get(docId);
-    });
-  }
-
-  /**
-   * Bind a document that lives only in the app (e.g. a file the AI made) to `file`, which holds the same
-   * content (just saved there): from now on it is kept in step with that file, like an import.
-   */
-  bind(docId: string, file: string): Promise<DocMeta> {
-    return this.serial(docId, async () => {
-      const meta = await this.deps.store.get(docId);
-      if (meta.link || meta.backupOf || meta.external) return meta;
-      const other = await this.deps.store.findLinked(file);
-      if (other && other.id !== docId) return meta; // that file already belongs to another document
-      const st = await stat(file, { bigint: true });
-      await this.deps.store.writeLink(docId, { ...stampOf(file, st), sig: await fileSignature(file) });
       this.rewatch((await this.deps.store.list()).flatMap((d) => (d.link ? [d.link] : [])));
       return this.deps.store.get(docId);
     });
@@ -203,7 +272,7 @@ export class LinkedFiles {
     let file: string | null = link.path;
     let st = await statFile(file);
     if (!st) {
-      file = await findById(path.dirname(link.path), link, meta.ext);
+      file = await findById(path.dirname(link.path), link, extOf(link.path));
       st = file ? await statFile(file) : null;
     }
     if (!st || !file) return null;
@@ -231,7 +300,8 @@ export class LinkedFiles {
     if (!st) return;
     // The copy is ahead of the original when it changed here since they were last synced (AI edits,
     // undo…): it is written there only when the user saves.
-    const ahead = (await fileSignature(store.filePath(meta))) !== link.sig;
+    const copySig = await fileSignature(store.filePath(meta));
+    const ahead = copySig !== link.sig;
     const changed = Number(st.size) !== link.size || Number(st.mtimeMs) !== link.mtimeMs;
     if (!changed) {
       if (ahead !== !!link.unsaved) await store.writeLink(docId, { ...link, unsaved: ahead });
@@ -248,6 +318,11 @@ export class LinkedFiles {
     if (sig === link.sig) {
       // Touched, not changed (or changed back).
       await store.writeLink(docId, { ...seen, outsideChanged: false });
+      return;
+    }
+    if (sig === copySig) {
+      // Now holds the copy (e.g. a save whose link.json update was cut short): in step again.
+      await store.writeLink(docId, { ...seen, sig, outsideChanged: false, unsaved: false });
       return;
     }
     if (ahead) {
@@ -267,7 +342,7 @@ export class LinkedFiles {
       throw new Error(`「${meta.name}」读取失败（${(e as Error).message}），没有同步到 Doc Studio`);
     }
     // Only while the copy is still as synced: an AI edit saved meanwhile must not be replaced.
-    const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "电脑上的原文件被修改" }, link.sig);
+    const synced = await this.deps.overwriteIfNoDraft(docId, link.path, { kind: "original", summary: "电脑上的原文件被修改" }, link.sig, extOf(link.path));
     if (!synced) {
       // AI changes made against the old content (being written, or saved just now): keep both.
       await store.writeLink(docId, { ...seen, outsideChanged: true });
@@ -320,6 +395,16 @@ export class LinkedFiles {
         })();
       }, this.timing.debounceMs),
     );
+  }
+}
+
+const extOf = (file: string) => path.extname(file).slice(1).toLowerCase();
+
+/** `<dir>/<stem>.<ext>`, or `<stem> (2).<ext>`… when that is taken. */
+async function freePath(dir: string, stem: string, ext: string): Promise<string> {
+  for (let i = 1; ; i++) {
+    const file = path.join(dir, i === 1 ? `${stem}.${ext}` : `${stem} (${i}).${ext}`);
+    if (!(await stat(file).catch(() => null))) return file;
   }
 }
 

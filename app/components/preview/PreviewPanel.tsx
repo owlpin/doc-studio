@@ -55,6 +55,16 @@ export type WordSelection = { from: string; to: string; text: string };
 export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection } | { docId: string; word: WordSelection };
 
 const SAVE_KEY = isMac ? "⌘S" : "Ctrl+S";
+
+/**
+ * The original's file name when the copy is kept in another type (an .xls whose edits needed .xlsx):
+ * 保存 then writes a new file next to it. Null otherwise.
+ */
+function convertedOriginal(doc: DocMeta): string | null {
+  if (!doc.link) return null;
+  const base = doc.link.path.split(/[\\/]/).pop() ?? "";
+  return base.toLowerCase().endsWith(`.${doc.ext}`) ? null : base;
+}
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
 const AI_BUSY = "有 AI 对话正在修改文档，完成后再试";
@@ -273,15 +283,23 @@ function PreviewPanelImpl({
     if (!doc?.link || !bridge) return;
     if (aiBusy) return flash(AI_BUSY);
     const { id, name } = doc;
+    const original = convertedOriginal(doc);
     void mutate(async () => {
+      let saved: DocMeta;
       try {
-        await bridge!.saveToOriginal(id, force);
+        saved = await bridge!.saveToOriginal(id, force);
       } catch (e) {
         if ((e as Error).message.includes("[LINK_CONFLICT]")) return setConflict(id);
         throw e;
       }
       setConflict(null);
-      flash(force ? `已保存到原文件「${name}」，覆盖前的原文件内容在变更记录里` : `已保存到原文件「${name}」`);
+      flash(
+        original
+          ? `已在原文件旁边保存为「${saved.name}」，原来的「${original}」没有改动`
+          : force
+            ? `已保存到原文件「${name}」，覆盖前的原文件内容在变更记录里`
+            : `已保存到原文件「${name}」`,
+      );
     });
   }
 
@@ -420,7 +438,9 @@ function PreviewPanelImpl({
                       ? "已和电脑上的原文件一致"
                       : aiBusy
                         ? AI_BUSY
-                        : `把修改写入电脑上的原文件（${SAVE_KEY}）`}
+                        : convertedOriginal(doc)
+                          ? `「${convertedOriginal(doc)}」存不下这些修改：保存为原文件旁边的「${doc.name}」，原文件不动（${SAVE_KEY}）`
+                          : `把修改写入电脑上的原文件（${SAVE_KEY}）`}
                 </TooltipContent>
               </Tooltip>
               <DropdownMenu.Root>

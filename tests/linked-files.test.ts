@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { tmpDir } from "./helpers";
 
@@ -18,12 +18,15 @@ function linkedFiles(synced: string[] = [], autoUpdated: string[] = []) {
   return new LinkedFiles({
     store,
     draftVersion: async (id) => (drafted.has(id) ? 1 : null),
-    overwriteIfNoDraft: async (id, file, change, ifSig) => {
+    overwriteIfNoDraft: async (id, file, change, ifSig, ext) => {
       if (drafted.has(id)) return null;
       if (ifSig !== undefined && (await fileSignature(store.filePath(await store.get(id)))) !== ifSig) return null;
-      return store.overwrite(id, file, change);
+      return store.overwrite(id, file, change, { ext });
     },
-    validate: async () => {},
+    // A file starting with "BROKEN" can't be read (a write cut short).
+    validate: async (file) => {
+      if ((await readFile(file, "utf8")).startsWith("BROKEN")) throw new Error("bad file");
+    },
     onSynced: (id) => synced.push(id),
     onAutoUpdated: (id) => autoUpdated.push(id),
     timing: { debounceMs: 30, settleMs: 15, retries: 1 },
@@ -57,24 +60,84 @@ async function original(content = "a,b\n1,2\n") {
 const snapshot = async (id: string) => readFile(store.filePath(await store.get(id)), "utf8");
 
 describe("documents bound to their original file", () => {
-  it("a file made in the app is bound to where it is first saved: later saves go there", async () => {
-    const parent = await store.importFile(await original());
-    const made = await store.create({ name: "汇总.csv", ext: "csv", parentIds: [parent.id], tool: "excel_write", summary: "", write: (out) => writeFile(out, "x\n1\n") });
-    const folder = path.join(dir, `saved${++n}`);
-    await mkdir(folder, { recursive: true });
-    const saved = path.join(folder, "汇总-导出.csv");
-    await writeFile(saved, await snapshot(made.id));
+  it("a copy kept in another type is saved next to the original, which stays as it is", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
     const lf = linkedFiles();
-    const bound = await lf.bind(made.id, saved);
-    expect(bound.link?.path).toBe(saved);
-    expect(bound.name).toBe("汇总-导出.csv");
-    // Still under the file it came from.
-    expect(bound.rootId).toBe(parent.id);
-    const next = path.join(folder, "next.csv");
-    await writeFile(next, "x\n2\n");
-    await store.overwrite(made.id, next);
-    await lf.save(made.id);
-    expect(await readFile(saved, "utf8")).toBe("x\n2\n");
+    // An edit that could only be kept as .xlsx (stands in for a .xls or a CSV with several sheets).
+    const next = path.join(path.dirname(file), "..", `next${n}.xlsx`);
+    await writeFile(next, "workbook");
+    // Taken already: the new file gets another name.
+    await writeFile(path.join(path.dirname(file), "销售.xlsx"), "someone else's");
+    const converted = await store.overwrite(doc.id, next, { kind: "edit", summary: "" }, { ext: "xlsx" });
+    expect(converted.link?.path).toBe(path.resolve(file));
+    expect(converted.name).toBe("销售.xlsx");
+    await lf.check(doc.id);
+    expect((await store.get(doc.id)).link?.unsaved).toBe(true);
+    const saved = await lf.save(doc.id);
+    const target = path.join(path.dirname(file), "销售 (2).xlsx");
+    expect(saved.link?.path).toBe(target);
+    expect(saved.link?.unsaved).toBeFalsy();
+    expect(saved.name).toBe("销售 (2).xlsx");
+    expect(await readFile(target, "utf8")).toBe("workbook");
+    expect(await readFile(file, "utf8")).toBe("a,b\n1,2\n");
+    expect(await readFile(path.join(path.dirname(file), "销售.xlsx"), "utf8")).toBe("someone else's");
+    lf.close();
+  });
+
+  it("更新副本 on a copy kept in another type takes the original's type back", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
+    const next = path.join(path.dirname(file), "..", `next${n}.xlsx`);
+    await writeFile(next, "workbook");
+    await store.overwrite(doc.id, next, { kind: "edit", summary: "" }, { ext: "xlsx" });
+    const lf = linkedFiles();
+    const pulled = await lf.pullOriginal(doc.id);
+    expect(pulled.ext).toBe("csv");
+    expect(pulled.name).toBe("销售.csv");
+    expect(await snapshot(doc.id)).toBe("a,b\n1,2\n");
+    lf.close();
+  });
+
+  it("a save cut short is recovered at start: a broken original gets its content back", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
+    const next = path.join(path.dirname(file), "..", `next${n}.csv`);
+    await writeFile(next, "a,b\n9,9\n");
+    await store.overwrite(doc.id, next);
+    // The app stopped mid-write: the original's content was kept, the original is half written.
+    await mkdir(path.join(store.root, "saving"), { recursive: true });
+    await writeFile(path.join(store.root, "saving", `${doc.id}.csv`), await readFile(file));
+    await writeFile(file, "BROKEN a,b\n9");
+    const errors: string[] = [];
+    const lf = new LinkedFiles({ ...(linkedFiles() as any).deps, onError: (m: string) => errors.push(m) });
+    await lf.start();
+    await lf.idle();
+    expect(await readFile(file, "utf8")).toBe("a,b\n1,2\n");
+    expect(errors[0]).toContain("被中断");
+    const meta = await store.get(doc.id);
+    expect(meta.link?.unsaved).toBe(true);
+    expect(meta.link?.outsideChanged).toBeFalsy();
+    expect(await snapshot(doc.id)).toBe("a,b\n9,9\n");
+    lf.close();
+  });
+
+  it("a save cut short after the write finished is just marked saved", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
+    const next = path.join(path.dirname(file), "..", `next${n}.csv`);
+    await writeFile(next, "a,b\n7,7\n");
+    await store.overwrite(doc.id, next);
+    await mkdir(path.join(store.root, "saving"), { recursive: true });
+    await writeFile(path.join(store.root, "saving", `${doc.id}.csv`), await readFile(file));
+    await writeFile(file, "a,b\n7,7\n");
+    const lf = linkedFiles();
+    await lf.start();
+    await lf.idle();
+    const meta = await store.get(doc.id);
+    expect(meta.link?.unsaved).toBeFalsy();
+    expect(meta.link?.outsideChanged).toBeFalsy();
+    expect(await readdir(path.join(store.root, "saving"))).toEqual([]);
     lf.close();
   });
 

@@ -67,7 +67,7 @@ export function registerIpc(opts: {
   const linked = new LinkedFiles({
     store,
     draftVersion: (docId) => drafts.call("draftVersion", docId),
-    overwriteIfNoDraft: (docId, file, change, ifSig) => drafts.call("overwriteIfNoDraft", docId, file, change, undefined, ifSig),
+    overwriteIfNoDraft: (docId, file, change, ifSig, ext) => drafts.call("overwriteIfNoDraft", docId, file, change, ext, ifSig),
     validate: (file) => drafts.call("validate", file),
     // The preview of that document reloads.
     onSynced: (docId) => broadcast("drafts:changed", docId),
@@ -110,7 +110,8 @@ export function registerIpc(opts: {
       title: `重新定位「${meta.name}」`,
       defaultPath: path.dirname(meta.link.path),
       properties: ["openFile"],
-      filters: [{ name: meta.name, extensions: [meta.ext] }],
+      // A copy kept in another type (.xls → .xlsx) can be bound to a file of either.
+      filters: [{ name: meta.name, extensions: [...new Set([meta.ext, path.extname(meta.link.path).slice(1).toLowerCase()])] }],
     });
     if (res.canceled || !res.filePaths[0]) return null;
     return linked.relocate(meta.id, res.filePaths[0]);
@@ -258,10 +259,8 @@ export function registerIpc(opts: {
     } else if (wantCsv) {
       await writeFile(res.filePath, await drafts.call("sheetCsv", docId, sheet), "utf8");
     } else {
+      // A copy only: the document doesn't become bound to it (a file made in the app keeps just 另存为).
       await copyFile(src, res.filePath);
-      // Saved in its own type: the document now lives in that file too (saves go there, edits outside come back).
-      if (!meta.link && !meta.backupOf && path.extname(res.filePath).slice(1).toLowerCase() === meta.ext)
-        await linked.bind(docId, path.resolve(res.filePath)).catch((e) => console.error("[doc-studio] binding the saved file:", e));
     }
     return res.filePath;
   });

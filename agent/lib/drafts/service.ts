@@ -300,7 +300,7 @@ export class DraftService {
       if (m.meta.ext === "xlsm") warnings.push("宏（VBA）不会保留，已转为 .xlsx");
       if (m.meta.ext === "xls") warnings.push("已转为 .xlsx，.xls 原有格式不会保留");
       if (m.meta.ext === "csv") warnings.push("CSV 只能保存一个工作表，已转为 .xlsx 工作簿");
-      if (m.meta.link) warnings.push("文件类型变了，不再同步到电脑上的原文件，需要时用「另存为」导出");
+      if (m.meta.link) warnings.push(`原文件是 .${m.meta.ext}：点「保存」会在它旁边另存一份 .${ext} 并改为关联它，原文件保持不动`);
     }
     const last = entries.at(-1)!;
     const out = await saveInPlace(
