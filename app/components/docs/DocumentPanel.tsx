@@ -1,4 +1,4 @@
-import { ChevronRight, Download, FileInput, FileQuestion, FolderSearch, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
+import { ChevronRight, FileInput, FileQuestion, FolderSearch, FolderOpen, GitCompare, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -10,7 +10,7 @@ import { ContextMenu } from "radix-ui";
 import type { Activity } from "@/lib/background-sessions";
 import { DOC_DRAG_TYPE } from "@/lib/mentions";
 import { UpdateButton } from "@/components/update/UpdateButton";
-import { derivedTime, shortDerivedName, stripKindPrefix } from "@/lib/derived-label";
+import { compareParent, derivedTime, shortDerivedName, stripKindPrefix } from "@/lib/derived-label";
 import { docIcon } from "./docIcon";
 import { FileName } from "./FileName";
 
@@ -59,7 +59,7 @@ type Props = {
   actions?: RowActions;
 };
 
-/** What a file's right-click menu (and its hover buttons) can do. */
+/** What a file's right-click menu can do. */
 export type RowActions = {
   saveAs: (doc: DocMeta) => void;
   /** 独立为文件: a derived file becomes a file of its own, with its own conversation. */
@@ -252,7 +252,7 @@ function DocRow(props: Parameters<typeof DocRowBody>[0] & { actions?: RowActions
     <ContextMenu.Root>
       <ContextMenu.Trigger asChild>
         <div>
-          <DocRowBody {...props} onSaveAs={doc.link ? undefined : () => actions.saveAs(doc)} />
+          <DocRowBody {...props} />
         </div>
       </ContextMenu.Trigger>
       <ContextMenu.Portal>
@@ -289,7 +289,6 @@ function DocRowBody({
   onSelect,
   onRemove,
   onCompare,
-  onSaveAs,
   draft,
   activity,
   fold,
@@ -305,8 +304,6 @@ function DocRowBody({
   onSelect: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
   onCompare?: () => void;
-  /** 保存到电脑 (a file that lives only in the app). */
-  onSaveAs?: () => void;
   /** Root rows only: null when it has no derived files to fold, so the icon still lines up. */
   fold?: { open: boolean; count: number; toggle: () => void } | null;
 }) {
@@ -421,20 +418,6 @@ function DocRowBody({
           <FolderSearch className="size-3.5" />
         </button>
       )}
-      {onSaveAs && (
-        <button
-          type="button"
-          aria-label="保存到电脑"
-          title="只在 Doc Studio 里，保存到电脑上…"
-          onClick={(e) => {
-            e.stopPropagation();
-            onSaveAs();
-          }}
-          className="invisible shrink-0 rounded p-0.5 text-muted-foreground group-hover:visible hover:text-foreground"
-        >
-          <Download className="size-3.5" />
-        </button>
-      )}
       {onCompare && (
         <button
           type="button"
@@ -462,12 +445,6 @@ function DocRowBody({
       </button>
     </div>
   );
-}
-
-/** The version `doc` was derived from, when it is a comparable Word/Excel document still in the workspace. */
-function compareParent(doc: DocMeta, docs: DocMeta[]): string | undefined {
-  if (doc.source.kind !== "derived" || (doc.format !== "word" && doc.format !== "excel")) return undefined;
-  return doc.source.parentIds.find((id) => docs.some((d) => d.id === id && d.format === doc.format));
 }
 
 /** Memoized: App re-renders on every streamed token; this only needs to when its props change. */

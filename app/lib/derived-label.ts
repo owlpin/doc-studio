@@ -57,3 +57,20 @@ export function splitNameTail(name: string): [head: string, tail: string] {
   if ([...tail].length > 14) return [name, ""];
   return [head, tail];
 }
+
+/**
+ * Derived files that are another version of their source (an old 保存为新版本, a copy, an edit made in
+ * Excel/Word and imported back): comparing them with the source shows what changed. Everything else the
+ * AI makes (reports, summaries, split or merged files, new documents) is a new file, not an edit of its
+ * source: nothing to compare. A list of the version kinds, so new AI tools stay out by default.
+ */
+const VERSION_TOOLS = new Set(["draft", "version", "copy", "client"]);
+
+type CompareDoc = { id: string; format: string; source: { kind: string; tool?: string; parentIds?: string[] } };
+
+/** The source `doc` can be compared with (a Word/Excel version still in the list), if any. */
+export function compareParent(doc: CompareDoc, docs: readonly Pick<CompareDoc, "id" | "format">[]): string | undefined {
+  if (doc.source.kind !== "derived" || !VERSION_TOOLS.has(doc.source.tool ?? "")) return undefined;
+  if (doc.format !== "word" && doc.format !== "excel") return undefined;
+  return doc.source.parentIds?.find((id) => docs.some((d) => d.id === id && d.format === doc.format));
+}
