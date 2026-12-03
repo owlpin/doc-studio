@@ -709,6 +709,17 @@ describe("manual edits", async () => {
     expect(() => applyWordOps(s, [{ kind: "edit", id: "b2", paras: [[{ t: "x" }]], prefix: "nx_" }])).toThrow(/目录/);
   });
 
+  it("edits made on block ids from before a save are translated", async () => {
+    const { renameWordOp, renameBlockId } = await import("../agent/lib/drafts/word-ops");
+    const maps: import("../agent/lib/drafts/word-ops").WordRenames[] = [{ nx_1: "b10", b10: "b11" }, { b11: "b12" }];
+    expect(renameBlockId("b10", maps)).toBe("b12");
+    expect(renameBlockId("nx_1", maps)).toBe("b10");
+    expect(renameBlockId("b3", maps)).toBe("b3");
+    expect(renameWordOp({ kind: "edit", id: "b9", paras: [[]], merge: ["nx_1"], prefix: "p_" }, maps)).toMatchObject({ id: "b9", merge: ["b10"] });
+    expect(renameWordOp({ kind: "insert", after: "b10", markdown: "", prefix: "p_" }, maps.slice(1))).toMatchObject({ after: "b10" });
+    expect(renameWordOp({ kind: "delete", ids: ["b10"] }, [null])).toBeNull();
+  });
+
   it("an empty insert adds one empty paragraph", () => {
     const s = state();
     applyWordOps(s, [{ kind: "insert", after: "b2", markdown: "", prefix: "nx_" }]);

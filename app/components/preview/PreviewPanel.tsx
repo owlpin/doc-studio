@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { bridge, type DocMeta, type DocPreview, type DraftOp, type MenuCommand, type WordBlock, type WordOp } from "@/lib/bridge";
 import { applyWordOps } from "../../../agent/lib/drafts/word-engine";
+import { renameWordOp, type WordRenames } from "../../../agent/lib/drafts/word-ops";
 import { cn } from "@/lib/utils";
 import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
 import { isMac, MOD } from "@/lib/keys";
@@ -138,7 +139,7 @@ function PreviewPanelImpl({
    * Manual Word edits not yet in the loaded preview, shown on top of it. `after`: the load count when
    * the edit was saved in the draft; a load started after that includes it.
    */
-  const [pendingWord, setPendingWord] = useState<{ op: WordOp; key: number; after?: number }[]>([]);
+  const [pendingWord, setPendingWord] = useState<PendingWordEdit[]>([]);
   const pendingKey = useRef(0);
   /** Manual edits go to the draft one after another, in the order they were made. */
   const applyQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -285,10 +286,12 @@ function PreviewPanelImpl({
       if (!doc || !bridge) return;
       const id = doc.id;
       const key = ++pendingKey.current;
-      setPendingWord((ps) => [...ps, { op, key }]);
+      // The block ids it was made on (saving earlier edits may renumber them: the worker translates).
+      const gen = wordGenRef.current;
+      setPendingWord((ps) => [...ps, { op, key, gen }]);
       const run = applyQueue.current.then(async () => {
         try {
-          await bridge!.drafts.apply(id, label, [op]);
+          await bridge!.drafts.apply(id, label, [op], gen);
           const after = seq.current;
           setPendingWord((ps) => ps.map((x) => (x.key === key ? { ...x, after } : x)));
           // The draft-change notification reloads the preview; make sure a load starts after this edit.
@@ -322,7 +325,9 @@ function PreviewPanelImpl({
           : undefined;
   const editable = Boolean(excel ?? word) && readOnlyReason === undefined;
   /** The Word content shown: the loaded preview with the manual edits still on their way. */
-  const wordBlocks = useMemo(() => (word ? withPending(word.blocks, pendingWord.map((x) => x.op)) : null), [word, pendingWord]);
+  const wordBlocks = useMemo(() => (word ? withPending(word.blocks, pendingWord, word.renames) : null), [word, pendingWord]);
+  const wordGenRef = useRef(0);
+  wordGenRef.current = word?.gen ?? 0;
 
   const undo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.undo(doc.id)), [doc, mutate]);
   const redo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.redo(doc.id)), [doc, mutate]);
@@ -698,6 +703,8 @@ function PreviewPanelImpl({
                 editable={editable}
                 readOnlyReason={readOnlyReason}
                 onEdit={onWordEdit}
+                gen={word!.gen}
+                renames={word!.renames}
                 onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
                 onPin={hasSelection ? onPinSelection : undefined}
                 reveal={revealHere && "word" in revealHere.at ? { ...revealHere.at.word, n: revealHere.n } : null}
@@ -934,11 +941,16 @@ export const PreviewPanel = memo(PreviewPanelImpl);
  * applied twice without harm are shown early: an edit or insert whose new blocks are already there
  * is skipped, rewriting text or styling again changes nothing. Deletions wait for the reload.
  */
-function withPending(blocks: WordBlock[], ops: WordOp[]): WordBlock[] {
-  const shown = ops.filter((op) => op.kind === "edit" || op.kind === "insert" || op.kind === "style" || op.kind === "addRows");
+type PendingWordEdit = { op: WordOp; key: number; gen: number; after?: number };
+
+function withPending(blocks: WordBlock[], pending: PendingWordEdit[], renames: WordRenames[]): WordBlock[] {
+  const shown = pending.filter(({ op }) => op.kind === "edit" || op.kind === "insert" || op.kind === "style" || op.kind === "addRows");
   if (!shown.length) return blocks;
   const state = [...blocks];
-  for (const op of shown) {
+  for (const p of shown) {
+    // Made on the ids before a save renumbered the blocks: translate (or wait for the reload).
+    const op = renameWordOp(p.op, renames.slice(p.gen));
+    if (!op) continue;
     if ("prefix" in op && hasPrefix(state, op.prefix)) continue;
     try {
       applyWordOps(state, [op]);

@@ -40,7 +40,7 @@ const bridge: DocStudioBridge = {
     return () => ipcRenderer.removeListener("docs:externalError", listener);
   },
   drafts: {
-    apply: (docId, label, ops) => ipcRenderer.invoke("drafts:apply", docId, label, ops),
+    apply: (docId, label, ops, gen) => ipcRenderer.invoke("drafts:apply", docId, label, ops, gen),
     undo: (docId) => ipcRenderer.invoke("drafts:undo", docId),
     redo: (docId) => ipcRenderer.invoke("drafts:redo", docId),
     restoreBackup: (docId, backupId) => ipcRenderer.invoke("drafts:restoreBackup", docId, backupId),

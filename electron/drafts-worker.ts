@@ -10,7 +10,7 @@ import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
 import { gridToCsv } from "../agent/lib/formats/excel/write";
 import { WordDraftService } from "../agent/lib/drafts/word-service";
-import { wordOpSchema } from "../agent/lib/drafts/word-ops";
+import { renameWordOp, type WordOp, wordOpSchema, type WordRenames } from "../agent/lib/drafts/word-ops";
 import { redoHistory, restoreBackup, undoHistory } from "../agent/lib/drafts/save-in-place";
 import { CompareService, type CompareSide, type CompareSpec } from "../agent/lib/compare/service";
 import { readDocx } from "../agent/lib/formats/word/read";
@@ -76,13 +76,42 @@ async function flush(docId: string): Promise<void> {
   if (!s) return;
   const d = await s.drafts.read(docId);
   if (!d?.entries.length) return;
-  const p = s.persist(docId).then(() => {});
+  const p = s === word ? persistWord(docId) : s.persist(docId).then(() => {});
   flushing.set(docId, p);
   try {
     await p;
   } finally {
     if (flushing.get(docId) === p) flushing.delete(docId);
   }
+}
+
+/**
+ * Block ids of Word documents change when their edits are saved: the file read back numbers its
+ * blocks by position (an inserted paragraph's `n…` id becomes `b11`, the blocks after it move up by
+ * one). Per document, the renames of each save, oldest first (null: not known, the blocks didn't
+ * line up). The preview says how many it has seen (`gen`), so an edit made on ids from before a save
+ * is translated instead of landing on whatever block has that id now.
+ */
+const wordRenames = new Map<string, WordRenames[]>();
+const wordGen = (docId: string) => wordRenames.get(docId)?.length ?? 0;
+
+async function persistWord(docId: string): Promise<void> {
+  const before = (await word.load(docId)).current.map((b) => b.id);
+  await word.persist(docId);
+  const after = (await word.load(docId)).current.map((b) => b.id);
+  if (after.length === before.length && before.every((id, i) => id === after[i])) return;
+  const map = after.length === before.length ? Object.fromEntries(before.map((id, i) => [id, after[i]!] as const).filter(([a, b]) => a !== b)) : null;
+  wordRenames.set(docId, [...(wordRenames.get(docId) ?? []), map]);
+}
+
+/** `ops` with the block ids of generation `gen` translated to today's. */
+function renameWordOps(docId: string, ops: WordOp[], gen: number): WordOp[] {
+  const maps = (wordRenames.get(docId) ?? []).slice(gen);
+  return ops.map((op) => {
+    const renamed = renameWordOp(op, maps);
+    if (!renamed) throw new Error("文档刚刚保存过、段落有变化，这次修改没有生效，请再试一次");
+    return renamed;
+  });
 }
 
 /** Every document with changes not yet in its file (pending edits, or left over from a crash). */
@@ -97,10 +126,16 @@ const api = {
   rows: (docId: string, sheet: string, from: number, to: number) => drafts.rows(docId, sheet, from, to),
   suggestions: (docId: string, sheet?: string) => drafts.suggestions(docId, sheet),
   /** A manual edit from the spreadsheet or document preview; ops are validated here. Returns the entry id. */
-  apply: async (docId: string, label: string, ops: unknown) => {
+  apply: async (docId: string, label: string, ops: unknown, gen?: number) => {
+    // A save in progress renames Word blocks: wait for it, then translate.
+    await flushing.get(docId)?.catch(() => {});
     const { entry } =
       (await serviceFor(docId)) === word
-        ? await word.addEntry(docId, { author: "user", label, ops: wordOpSchema.array().min(1).parse(ops) }, { persist: false })
+        ? await word.addEntry(
+            docId,
+            { author: "user", label, ops: renameWordOps(docId, wordOpSchema.array().min(1).parse(ops), typeof gen === "number" ? gen : wordGen(docId)) },
+            { persist: false },
+          )
         : await drafts.addEntry(docId, { author: "user", label, ops: draftOpSchema.array().min(1).parse(ops) }, { persist: false });
     schedule(docId);
     return entry.id;
@@ -131,7 +166,14 @@ const api = {
     return s === word ? restoreBackup(store, word.drafts, docId, backupId) : restoreBackup(store, drafts.drafts, docId, backupId);
   },
   summary: () => drafts.drafts.summary(),
-  wordPreview: (docId: string) => word.preview(docId),
+  /** `gen`: the block ids it shows are those after this many saves of manual edits (see wordRenames). */
+  wordPreview: async (docId: string) => {
+    for (;;) {
+      const gen = wordGen(docId);
+      const preview = await word.preview(docId);
+      if (gen === wordGen(docId)) return { ...preview, gen, renames: wordRenames.get(docId) ?? [] };
+    }
+  },
   /** Side-by-side comparison (Word: whole document; Excel: one sheet). */
   compare: async (spec: CompareSpec, sheet?: string) => {
     const id = spec.kind === "draft" ? spec.docId : spec.rightId;

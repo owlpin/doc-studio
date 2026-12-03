@@ -6,15 +6,17 @@ import { cn } from "@/lib/utils";
 import type { InlineRun, Marks, Para, Run, TableBlock } from "../../../agent/lib/formats/word/model";
 import { type EditMarks, type EditUnit, listNumbers, paraUnits } from "../../../agent/lib/formats/word/text";
 import type { WordEditorHandle } from "./WordBlockEditor";
+import { renameBlockId, type WordRenames } from "../../../agent/lib/drafts/word-ops";
 import { WordToolbar } from "./WordToolbar";
 import { EDITOR_ATTR } from "./wordEditorDom";
 
-const WordBlockEditor = lazy(() => import("./WordBlockEditor"));
+const loadEditor = () => import("./WordBlockEditor");
+const WordBlockEditor = lazy(loadEditor);
 
 const inEditor = (node: Node | null | undefined) => !!(node instanceof Element ? node : node?.parentElement)?.closest(`[${EDITOR_ATTR}]`);
 
 /** Where the in-place editor is open: a paragraph, or a table cell. */
-type Editing = { id: string; cell?: { r: number; c: number }; at?: { x: number; y: number }; offset?: number; n: number };
+type Editing = { id: string; cell?: { r: number; c: number }; at?: { x: number; y: number }; offset?: number; n: number; gen: number };
 
 /** A fresh id prefix for blocks a manual edit creates (stored in the op, so the edit replays the same). */
 const newPrefix = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}_`;
@@ -61,6 +63,9 @@ export type DocxPreviewProps = {
   readOnlyReason?: string;
   /** A manual edit (shown at once by the caller, then saved). */
   onEdit?: (op: WordOp, label: string) => void;
+  /** Saves of manual edits the block ids reflect, and the renames of each (see the Word preview's `gen`). */
+  gen?: number;
+  renames?: WordRenames[];
 };
 
 /**
@@ -106,12 +111,55 @@ function blockIdOf(node: Node | null): string | undefined {
 }
 
 /** A Word-like rendering of the block model; when `editable`, clicking text edits it in place. */
-export default function DocxPreview({ blocks, images, onSelect, onPin, reveal, onRevealed, print, editable = false, readOnlyReason, onEdit }: DocxPreviewProps) {
+export default function DocxPreview({
+  blocks,
+  images,
+  onSelect,
+  onPin,
+  reveal,
+  onRevealed,
+  print,
+  editable = false,
+  readOnlyReason,
+  onEdit,
+  gen = 0,
+  renames = [],
+}: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
   const canEdit = editable && !!onEdit && !print;
-  const [editing, setEditing] = useState<Editing | null>(null);
+  const [editingState, setEditing] = useState<Editing | null>(null);
   /** The block the paragraph tools act on: the one edited, or last clicked (tables, images…). */
-  const [current, setCurrent] = useState<string | null>(null);
+  const [currentState, setCurrentState] = useState<{ id: string; gen: number } | null>(null);
+  const setCurrent = useCallback((id: string | null) => setCurrentState(id ? { id, gen } : null), [gen]);
+  // Saving the edits numbers the blocks again: follow the edited / current block to its new id.
+  const follow = (id: string, from: number) => (from === gen ? id : renameBlockId(id, renames.slice(from)));
+  const editing = useMemo(() => {
+    if (!editingState || editingState.gen === gen) return editingState;
+    const id = follow(editingState.id, editingState.gen);
+    return id ? { ...editingState, id, gen } : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingState, gen, renames]);
+  const current = useMemo(() => (currentState ? (follow(currentState.id, currentState.gen) ?? null) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [currentState, gen, renames]);
+  useEffect(() => {
+    if (editing !== editingState) setEditing(editing);
+  }, [editing, editingState]);
+  /**
+   * A block's React key: its id before the saves renamed it, so a renamed block (and an editor open
+   * in it) stays mounted.
+   */
+  const keys = useMemo(() => {
+    const back = renames.map((m) => new Map(Object.entries(m ?? {}).map(([a, b]) => [b, a] as const)));
+    const used = new Set<string>();
+    // Undo, restore or the AI number blocks again too, without renames: a key already taken falls back to the id.
+    return blocks.map((b) => {
+      const first = back.reduceRight((cur, m) => m.get(cur) ?? cur, b.id);
+      const key = used.has(first) ? (used.has(b.id) ? `${b.id}#${used.size}` : b.id) : first;
+      used.add(key);
+      return key;
+    });
+  }, [renames, blocks]);
   const handle = useRef<WordEditorHandle | null>(null);
   const [marks, setMarks] = useState<EditMarks>({});
   const marksKey = useRef("{}");
@@ -126,10 +174,38 @@ export default function DocxPreview({ blocks, images, onSelect, onPin, reveal, o
   }, []);
   const [menu, setMenu] = useState<{ x: number; y: number; id: string; r: number } | null>(null);
   const seq = useRef(0);
-  const open = useCallback((e: Omit<Editing, "n">) => {
-    setEditing({ ...e, n: ++seq.current });
-    setCurrent(e.id);
+  const open = useCallback(
+    (e: Omit<Editing, "n" | "gen">) => {
+      setEditing({ ...e, n: ++seq.current, gen });
+      setCurrent(e.id);
+    },
+    [gen, setCurrent],
+  );
+  // Load the editor before the first click, so the first keys typed aren't lost while it loads.
+  useEffect(() => {
+    if (canEdit) void loadEditor().catch(() => {});
+  }, [canEdit]);
+  // The editor takes a moment to start the first time: keep what's typed meanwhile and hand it over.
+  const typed = useRef("");
+  const takeTyped = useCallback(() => {
+    const t = typed.current;
+    typed.current = "";
+    return t;
   }, []);
+  useEffect(() => {
+    typed.current = "";
+    if (!editingState) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (inEditor(document.activeElement)) return;
+      if (e.key.length !== 1 || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
+      typed.current += e.key;
+      e.preventDefault();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [editingState]);
   // Not editable any more (the AI started, another document…): close the editor, handing over its text.
   useEffect(() => {
     if (!canEdit) setEditing(null);
@@ -182,7 +258,8 @@ export default function DocxPreview({ blocks, images, onSelect, onPin, reveal, o
   const editorFor = (b: WordBlock, cell?: { r: number; c: number }): ReactNode => {
     if (!editing || editing.id !== b.id) return undefined;
     if (cell ? editing.cell?.r !== cell.r || editing.cell?.c !== cell.c : editing.cell) return undefined;
-    const key = `${editing.id}:${editing.n}`;
+    // Not the id: it changes when the edits are saved (the editor stays open).
+    const key = String(editing.n);
     if (cell && b.type === "table") {
       const paras = b.rows[cell.r]?.cells[cell.c]?.paras;
       if (!paras?.length) return undefined;
@@ -198,6 +275,7 @@ export default function DocxPreview({ blocks, images, onSelect, onPin, reveal, o
             onClose={() => setEditing(null)}
             onReady={onReady}
             onMarks={onMarks}
+            typedAhead={takeTyped}
           />
         </Suspense>
       );
@@ -241,6 +319,7 @@ export default function DocxPreview({ blocks, images, onSelect, onPin, reveal, o
           onClose={() => setEditing(null)}
           onReady={onReady}
           onMarks={onMarks}
+          typedAhead={takeTyped}
         />
       </Suspense>
     );
@@ -337,12 +416,12 @@ export default function DocxPreview({ blocks, images, onSelect, onPin, reveal, o
             添加段落
           </button>
         )}
-        {blocks.map((b) => {
+        {blocks.map((b, i) => {
           if (b.type === "opaque" && b.hidden) return null;
           const editor = b.type === "p" ? editorFor(b) : undefined;
           return (
             <div
-              key={b.id}
+              key={keys[i]}
               data-block-id={b.id}
               className={cn("group/block relative rounded-sm", canEdit && "cursor-text", canEdit && current === b.id && !editor && b.type !== "p" && "ring-2 ring-primary/30 ring-offset-2 ring-offset-background")}
             >

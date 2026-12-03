@@ -79,3 +79,27 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
 ]);
 
 export type WordOp = z.infer<typeof wordOpSchema>;
+
+/** Block renames of one save of manual edits (old id -> new id), or null when they aren't known. */
+export type WordRenames = Record<string, string> | null;
+
+/** `id` after the renames in `maps`; undefined when one of them isn't known. */
+export function renameBlockId(id: string, maps: WordRenames[]): string | undefined {
+  let cur = id;
+  for (const m of maps) {
+    if (!m) return undefined;
+    cur = m[cur] ?? cur;
+  }
+  return cur;
+}
+
+/** `op` with its block ids renamed by `maps`; null when a rename isn't known. */
+export function renameWordOp(op: WordOp, maps: WordRenames[]): WordOp | null {
+  if (!maps.length) return op;
+  if (maps.includes(null)) return null;
+  const to = (id: string) => renameBlockId(id, maps)!;
+  const o = { ...op } as Record<string, unknown>;
+  for (const k of ["id", "after", "before"]) if (typeof o[k] === "string") o[k] = to(o[k] as string);
+  for (const k of ["ids", "merge"]) if (Array.isArray(o[k])) o[k] = (o[k] as string[]).map(to);
+  return o as WordOp;
+}

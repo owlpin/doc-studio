@@ -49,6 +49,7 @@ export default function WordBlockEditor({
   onClose,
   onReady,
   onMarks,
+  typedAhead,
 }: {
   paras: Para[];
   images: Record<string, string>;
@@ -71,6 +72,8 @@ export default function WordBlockEditor({
   onReady?: (handle: WordEditorHandle | null) => void;
   /** Formatting at the caret / selection, for the toolbar. */
   onMarks?: (marks: EditMarks) => void;
+  /** Text typed after the click, before the editor was ready: inserted at the caret. */
+  typedAhead?: () => string;
 }) {
   const first = paras[0]!;
   const single = paras.length === 1 && !!onSplit;
@@ -98,6 +101,8 @@ export default function WordBlockEditor({
       WordInline.configure({ runs: inlineRuns(paras), images }),
       Extension.create({
         name: "wordEditorKeys",
+        // Before TipTap's own Enter / Backspace / Delete (which would split or clear inside the editor).
+        priority: 1000,
         addKeyboardShortcuts: () => ({
           Escape: () => (props.current.onClose(), true),
           Enter: ({ editor }) => {
@@ -164,6 +169,8 @@ export default function WordBlockEditor({
     const id = requestAnimationFrame(() => {
       const pos = offset !== undefined ? Math.min(1 + offset, editor.state.doc.content.size - 1) : at ? editor.view.posAtCoords({ left: at.x, top: at.y })?.pos : undefined;
       editor.commands.focus(pos ?? "end");
+      const typed = typedAhead?.();
+      if (typed) editor.commands.insertContent(typed);
     });
     return () => cancelAnimationFrame(id);
   }, [editor, at, offset]);

@@ -235,9 +235,9 @@ export function registerIpc(opts: {
 
   // Drafts are written by the agent's tools (eve server) and by manual edits in the spreadsheet preview.
   // These change the working copy only: a bound original is written when the user saves.
-  handle("drafts:apply", (_e, docId: string, label: string, ops: unknown) => {
+  handle("drafts:apply", (_e, docId: string, label: string, ops: unknown, gen?: unknown) => {
     editedThisSession = true;
-    return drafts.call("apply", String(docId), String(label).slice(0, 80), ops);
+    return drafts.call("apply", String(docId), String(label).slice(0, 80), ops, typeof gen === "number" ? gen : undefined);
   });
   handle("drafts:undo", (_e, docId: string) => drafts.call("undo", String(docId)));
   handle("drafts:redo", (_e, docId: string) => drafts.call("redo", String(docId)));

@@ -7,7 +7,7 @@ import type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetWind
 import type { SheetAlign } from "../agent/lib/compare/sheet-align";
 import type { WordRow } from "../agent/lib/compare/word-align";
 import type { Block as WordBlock } from "../agent/lib/formats/word/model";
-import type { WordOp } from "../agent/lib/drafts/word-ops";
+import type { WordOp, WordRenames } from "../agent/lib/drafts/word-ops";
 
 export type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetAlign, SheetWindow, WordCompare, WordRow };
 export type DocCompare = WordCompare | ExcelCompare;
@@ -57,6 +57,10 @@ export type DocPreview =
       /** Image zip path -> data URL. */
       images: Record<string, string>;
       draft: DraftInfo;
+      /** Saves of manual edits the block ids reflect (each can renumber blocks); sent back with manual edits. */
+      gen: number;
+      /** The renames of each of those saves, oldest first (renames[g]: from generation g to g + 1). */
+      renames: WordRenames[];
     }
   | { kind: "report"; docId: string; markdown: string };
 
@@ -231,8 +235,9 @@ export type DocStudioBridge = {
     /**
      * A manual edit in the spreadsheet or document preview (ops of the document's format). Shown at
      * once; written to the file (one history entry per batch) once the user pauses. Returns the change's id.
+     * `gen`: the Word preview's `gen` the ops' block ids come from.
      */
-    apply(docId: string, label: string, ops: DraftOp[] | WordOp[]): Promise<string>;
+    apply(docId: string, label: string, ops: DraftOp[] | WordOp[], gen?: number): Promise<string>;
     /** Back to the content before the latest change (recorded in the history too). */
     undo(docId: string): Promise<DocMeta>;
     /** Take back the last undo. */
