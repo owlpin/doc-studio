@@ -1,6 +1,6 @@
 import { activeTurn } from "eve/events";
 import { type EveMessage, useEveAgent } from "eve/react";
-import { Check, History, MessageSquarePlus, Plus, Send, Square, Trash2, X } from "lucide-react";
+import { Check, MessageSquarePlus, MessagesSquare, Plus, Send, Square, Trash2, X } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { memo, useEffect, useImperativeHandle, useRef, useState, type FormEvent, type KeyboardEvent, type Ref, useMemo } from "react";
 import { MentionPicker } from "@/components/chat/MentionPicker";
@@ -998,7 +998,7 @@ function HistoryMenu({
         <TooltipTrigger asChild>
           <DropdownMenu.Trigger asChild>
             <Button variant="ghost" size="icon-sm" aria-label="历史对话">
-              <History />
+              <MessagesSquare />
             </Button>
           </DropdownMenu.Trigger>
         </TooltipTrigger>
