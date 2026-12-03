@@ -179,6 +179,16 @@ export function tokenSegments(text: string, tokens: readonly string[]): { text: 
   return out;
 }
 
+/** `text` without `tokens`: what was typed around the references, once they have been sent. */
+export function withoutTokens(text: string, tokens: readonly string[]): string {
+  return tokenSegments(text, tokens)
+    .filter((seg) => !seg.token)
+    .map((seg) => seg.text)
+    .join("")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 /** The token the caret is inside of (not at its edges), e.g. to go to that selection on a click. */
 export function tokenAt(text: string, caret: number, tokens: readonly string[]): string | undefined {
   let at = 0;

@@ -602,16 +602,57 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
   for (let r = dataEnd; r < s.rows.length; r++) footerSrc.push(r);
   while (footerSrc.length && s.rows[footerSrc.at(-1)!]!.every(isBlank) && !s.formulas[footerSrc.at(-1)!]) footerSrc.pop();
   const sheetLower = s.name.toLowerCase();
-  const moveFooterFormula = (f: string, oc: number, c: number) =>
-    rewriteRefs(translateFormula(f, 0, c - oc), (ref, text) => {
-      if (ref.sheet !== undefined && ref.sheet.toLowerCase() !== sheetLower) return text;
-      const shift = (r: number, isEnd: boolean) =>
-        r >= dataEnd ? r + newEnd - dataEnd : isEnd && r === dataEnd - 1 && ref.b ? newEnd - 1 : r;
-      const a = { ...ref.a, r: shift(ref.a.r, false) };
-      const b = ref.b ? { ...ref.b, r: shift(ref.b.r, true) } : null;
-      if (b && b.r < a.r) return `${prefixOf(text) ? `${prefixOf(text)}!` : ""}#REF!`;
-      return formatRef(prefixOf(text), { ...ref, a, b });
+  // Where each column of the table went (first copy), to follow references to it.
+  const colTo = new Map<number, number>();
+  origins.forEach((oc, c) => {
+    if (oc !== undefined && !colTo.has(oc)) colTo.set(oc, c);
+  });
+  /** New index of old column `c` (undefined: dropped); columns right of the table stay. */
+  const mapCol = (c: number) => (c >= width ? c : colTo.get(c));
+  /**
+   * A formula of this sheet carried from row `srcR` to row `newR`. References to this sheet follow
+   * what they point at: columns go where the transform put them (#REF! when dropped); rows at or above
+   * the header stay, rows under the data move with the footer, and a range down to the last data row
+   * ends at the new last one. From a data row, relative references to data rows keep their distance
+   * (the same row, the row above), as when Excel sorts rows.
+   */
+  const moveFormula = (f: string, srcR: number, newR: number) => {
+    const inData = srcR > h && srcR < dataEnd;
+    const own = (sheet: string | undefined) => sheet === undefined || sheet.toLowerCase() === sheetLower;
+    const refError = (text: string) => `${prefixOf(text) ? `${prefixOf(text)}!` : ""}#REF!`;
+    const wholes = rewriteWholeRefs(f, (w, text) => {
+      if (!own(w.sheet) || w.axis !== "col") return text;
+      const a = mapCol(w.a);
+      const b = mapCol(w.b);
+      if (a === undefined || b === undefined) return refError(text);
+      const [lo, hi] = a <= b ? [{ c: a, abs: w.abs[0] }, { c: b, abs: w.abs[1] }] : [{ c: b, abs: w.abs[1] }, { c: a, abs: w.abs[0] }];
+      const prefix = prefixOf(text);
+      return `${prefix ? `${prefix}!` : ""}${lo.abs ? "$" : ""}${colLetter(lo.c)}:${hi.abs ? "$" : ""}${colLetter(hi.c)}`;
     });
+    return rewriteRefs(wholes, (ref, text) => {
+      if (!own(ref.sheet)) return text;
+      const ac = mapCol(ref.a.c);
+      const bc = ref.b ? mapCol(ref.b.c) : undefined;
+      if (ac === undefined || (ref.b && bc === undefined)) return refError(text);
+      // The whole data block (SUM(B2:B9) written in a data row) is a place, not a distance.
+      const block = !!ref.b && ref.a.r === h + 1 && ref.b.r === dataEnd - 1;
+      const row = (r: number, abs: boolean, isEnd: boolean) => {
+        if (r <= h) return r;
+        if (r >= dataEnd) return r + newEnd - dataEnd;
+        if (inData && !abs && !block) return r + newR - srcR;
+        return isEnd && r === dataEnd - 1 ? newEnd - 1 : r;
+      };
+      const a = { c: ac, r: row(ref.a.r, ref.abs[1], false) };
+      const b = ref.b ? { c: bc!, r: row(ref.b.r, ref.abs[3], true) } : null;
+      if (a.r < 0 || (b && b.r < a.r)) return refError(text);
+      const abs: Ref["abs"] = [...ref.abs];
+      if (b && b.c < a.c) {
+        [a.c, b.c] = [b.c, a.c];
+        [abs[0], abs[2]] = [abs[2], abs[0]];
+      }
+      return formatRef(prefixOf(text), { ...ref, a, b, abs });
+    });
+  };
   const footerRows = footerSrc.map((r) => {
     const src = s.rows[r]!;
     const row: Cell[] = table.columns.map((_, c) => (origins[c] === undefined ? null : (src[origins[c]!] ?? null)));
@@ -625,7 +666,7 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
     let out: Record<number, string> | undefined;
     if (f)
       origins.forEach((oc, c) => {
-        if (oc !== undefined && f[oc]) (out ??= {})[c] = moveFooterFormula(f[oc]!, oc, c);
+        if (oc !== undefined && f[oc]) (out ??= {})[c] = moveFormula(f[oc]!, r, newEnd + (r - dataEnd));
       });
     return out;
   });
@@ -648,7 +689,7 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
   // Formulas: carry unchanged formula cells along; add computed-column formulas.
   const formulas: (Record<number, string> | undefined)[] = s.formulas.slice(0, h);
   // A formula cell whose value the transform didn't touch moves with its row/column, and its
-  // relative references follow (Excel does the same when sorting or filtering rows).
+  // references follow what they pointed at (see moveFormula).
   const keepIfStill = (newR: number, srcR: number, row: Cell[]) => {
     const src = s.formulas[srcR];
     let out: Record<number, string> | undefined;
@@ -656,7 +697,7 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
       for (let c = 0; c < newWidth; c++) {
         const oc = origins[c];
         if (oc === undefined || !src[oc] || row[c] !== s.rows[srcR]![oc]) continue;
-        (out ??= {})[c] = translateFormula(src[oc]!, newR - srcR, c - oc);
+        (out ??= {})[c] = moveFormula(src[oc]!, srcR, newR);
       }
     return out;
   };

@@ -26,6 +26,19 @@ const appUrl = devUrl ?? "app://doc-studio/";
 
 const smoke = devEnv("DOC_STUDIO_SMOKE") === "1"; // `npm run smoke`: headless end-to-end check
 
+// One instance at a time: a second one (the icon clicked again on Windows) would share the workspace,
+// the eve runtime and the Owlpin sign-in with the first, each watching and writing the same files.
+// It hands over to the first, which shows its window. Headless dev runs (smoke, PDF export) are left out.
+const single = smoke || Boolean(devEnv("DOC_STUDIO_EXPORT_PDF")) || app.requestSingleInstanceLock();
+if (!single) app.exit(0);
+let mainWindow: BrowserWindow | null = null;
+app.on("second-instance", () => {
+  if (!mainWindow) return void (app.isReady() && createWindow());
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
 // One workspace for both processes (the eve server is given it in DOC_STUDIO_WORKSPACE). In dev, `eve dev`
 // (started by Vite) computes the same default path from agent/lib/paths.ts.
 const workspace = appWorkspace();
@@ -150,6 +163,8 @@ function createWindow() {
       openExternal(url);
     }
   });
+  mainWindow = win;
+  win.on("closed", () => mainWindow === win && (mainWindow = null));
   win.loadURL(appUrl + (devEnv("DOC_STUDIO_HASH") ?? ""));
   if (smoke) win.webContents.once("did-finish-load", () => void runSmoke(win));
 }
@@ -202,6 +217,7 @@ async function runSmoke(win: BrowserWindow) {
 }
 
 app.whenReady().then(async () => {
+  if (!single) return; // exiting: another instance is running
   // Packaged builds get the icon from electron-builder; in dev, replace Electron's default Dock icon.
   if (!app.isPackaged && process.platform === "darwin") app.dock?.setIcon(path.join(projectRoot, "resources", "icon.png"));
   installPermissionHandlers();

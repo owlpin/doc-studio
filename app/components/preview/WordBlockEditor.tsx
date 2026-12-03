@@ -16,6 +16,7 @@ import { type InlineRun, isInline, type Para } from "../../../agent/lib/formats/
 import { EDIT_MARKS, type EditMarks, type EditUnit, paraUnits } from "../../../agent/lib/formats/word/text";
 import { InlineView, listIndent, markStyle, paraClass } from "./DocxPreview";
 import { EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
+import { asLines } from "./wordPaste";
 
 /** What the toolbar can do to the open editor. */
 export type WordEditorHandle = {
@@ -143,6 +144,9 @@ export default function WordBlockEditor({
     editorProps: {
       // A copied object would be a second copy of the same image or footnote: paste it as text.
       transformPastedHTML: (html) => html.replace(/data-word-inline=/g, "data-pasted-inline="),
+      // A paragraph editor holds one paragraph (see above): pasted or dropped paragraphs become its
+      // lines. As paragraphs they would be handed over, and inserted into the document, on every commit.
+      transformPasted: (slice, view) => (single ? asLines(slice, view.state.schema.nodes.hardBreak) : slice),
     },
     onUpdate: () => {
       clearTimeout(timer.current);

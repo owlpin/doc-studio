@@ -14,7 +14,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { isMac, MOD, modOnly } from "@/lib/keys";
 import { InputHistory, type Snap } from "@/lib/input-history";
 import { bridge, type DocMeta } from "@/lib/bridge";
-import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep } from "@/lib/selections";
+import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep, withoutTokens } from "@/lib/selections";
 import { DOC_DRAG_TYPE, docToken, type FileRef, groupDocs, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
 import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
@@ -537,8 +537,13 @@ export function ChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resend, agent.session, agent.messages.length, resuming]);
 
-  function submit(text = input, opts: { resend?: boolean } = {}) {
+  /**
+   * `preset`: a quick action or suggestion sent instead of what's typed. It is about the selections and
+   * files referenced in the input, so it carries those; the rest of what was typed stays as a draft.
+   */
+  function submit(text = input, opts: { resend?: boolean; preset?: boolean } = {}) {
     const t = text.trim();
+    const from = opts.preset ? input : t;
     if (!t || resuming || stuck) return;
     if (agent.messages.length === 0) titleRef.current = t;
     // Sent again in a new conversation: the files and selections it referenced were cleared when it was
@@ -552,16 +557,16 @@ export function ChatPanel({
     }
     // `[文件名]` / `[路径]` tokens in the order they appear, then any `@文件名` typed by hand.
     const tokenRefs: MentionRef[] = fileRefs
-      .map((r) => ({ r, at: t.indexOf(r.token) }))
+      .map((r) => ({ r, at: from.indexOf(r.token) }))
       .filter((x) => x.at >= 0)
       .sort((a, b) => a.at - b.at)
       .map(({ r }) => ({ docId: r.doc.id, name: r.doc.name, format: r.doc.format, token: r.token, ...(r.doc.external ? { external: true as const } : {}) }));
     refsRef.current = [...tokenRefs, ...resolveMentions(t, docs).filter((m) => !tokenRefs.some((r) => r.docId === m.docId))];
-    selectionsRef.current = sentSelections(pinned, t, selection);
+    selectionsRef.current = sentSelections(pinned, from, selection);
     lastSent.current = { text: t, refs: refsRef.current, selections: selectionsRef.current };
     if (pinned.length || fileRefs.length) onSent();
     setMention(null);
-    setInput("");
+    setInput(opts.preset ? withoutTokens(input, [...pinned.map((p) => p.token), ...fileRefs.map((r) => r.token)]) : "");
     history.current.reset();
     // A refused send also shows up as agent.error (rendered below): only keep it out of the console.
     agent.send(t).catch((error: unknown) => console.warn("[doc-studio] sending failed", error));
@@ -729,7 +734,7 @@ export function ChatPanel({
                       ? tableSuggestions.list
                       : SUGGESTIONS
                 ).map((s) => (
-                  <Button key={s} variant="outline" size="sm" className="font-normal" onClick={() => submit(s)}>
+                  <Button key={s} variant="outline" size="sm" className="font-normal" onClick={() => submit(s, { preset: true })}>
                     {s}
                   </Button>
                 ))}
@@ -802,7 +807,7 @@ export function ChatPanel({
                 size="xs"
                 className="h-6 rounded-full px-2.5 text-xs font-normal"
                 disabled={resuming}
-                onClick={() => submit(q.prompt)}
+                onClick={() => submit(q.prompt, { preset: true })}
               >
                 {q.label}
               </Button>

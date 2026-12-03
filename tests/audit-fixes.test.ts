@@ -17,7 +17,10 @@ const { emptyDocx } = await import("../agent/lib/formats/word/template");
 const { paraText } = await import("../agent/lib/formats/word/model");
 const { loadWordDoc } = await import("../agent/lib/word-context");
 const { blockRenames, describeRenames } = await import("../agent/lib/drafts/word-ops");
-const { shiftFormula, translateFormula } = await import("../agent/lib/drafts/engine");
+const engine = await import("../agent/lib/drafts/engine");
+const { shiftFormula, translateFormula } = engine;
+const { readWorkbook } = await import("../agent/lib/formats/excel/read");
+const { withoutTokens } = await import("../app/lib/selections");
 const { isChartData } = await import("../agent/lib/chart-spec");
 const wordEdit = (await import("../agent/tools/word_edit")).default as any;
 const excelChart = (await import("../agent/tools/excel_chart")).default as any;
@@ -109,11 +112,96 @@ describe("quoted sheet names in formulas are not cell references", () => {
   });
 });
 
+describe("formulas after a transform follow the columns and rows they referred to", () => {
+  const { applyOps, cloneState, initialState } = engine;
+  const show = (st: any) => st.sheets[0].rows.map((row: any[], r: number) => row.map((v, c) => (st.sheets[0].formulas[r]?.[c] ? `=${st.sheets[0].formulas[r][c]}` : v)));
+  async function state(name: string, rows: unknown[][]) {
+    const wb = new ExcelJS.Workbook();
+    const ws = wb.addWorksheet("S");
+    for (const r of rows) ws.addRow(r);
+    const file = path.join(dir, name);
+    await wb.xlsx.writeFile(file);
+    return initialState(await readWorkbook(file));
+  }
+  const transform = (base: any, ...ops: unknown[]) => {
+    const st = cloneState(base);
+    applyOps(st, [{ kind: "transform", sheet: "S", headerRow: 0, ops }] as any);
+    return show(st);
+  };
+
+  it("dropped and reordered columns", async () => {
+    const base = await state("cols.xlsx", [
+      ["名称", "备注", "单价", "数量", "金额"],
+      ["a", "x", 10, 2, { formula: "C2*D2", result: 20 }],
+      ["b", "y", 5, 3, { formula: "C3*D3", result: 15 }],
+    ]);
+    expect(transform(base, { op: "dropColumns", columns: ["备注"] })[1]).toEqual(["a", 10, 2, "=B2*C2"]);
+    // A dropped operand is an error, not the column that slid into its place.
+    expect(transform(base, { op: "dropColumns", columns: ["数量"] })[1]).toEqual(["a", "x", 10, "=C2*#REF!"]);
+    expect(transform(base, { op: "reorderColumns", columns: ["名称", "金额"] })[2]).toEqual(["b", "=D3*E3", "y", 5, 3]);
+    expect(transform(base, { op: "reorderColumns", columns: ["名称", "备注", "数量", "单价"] })[1]).toEqual(["a", "x", 2, 10, "=D2*C2"]);
+  });
+
+  it("removed rows: references to the total under the data, and to the whole data block", async () => {
+    const data = [["华东", 100], ["华南", 50], ["华南", 50], ["华北", 50]];
+    const base = await state("rows.xlsx", [
+      ["区域", "金额", "占比", "占比2"],
+      ...data.map(([n, v], i) => [n, v, { formula: `B${i + 2}/$B$6`, result: (v as number) / 250 }, { formula: `B${i + 2}/SUM(B$2:B$5)`, result: (v as number) / 250 }]),
+      ["合计", { formula: "SUM(B2:B5)", result: 250 }],
+    ]);
+    expect(transform(base, { op: "dedupe", keep: "first" })).toEqual([
+      ["区域", "金额", "占比", "占比2"],
+      ["华东", 100, "=B2/$B$5", "=B2/SUM(B$2:B$4)"],
+      ["华南", 50, "=B3/$B$5", "=B3/SUM(B$2:B$4)"],
+      ["华北", 50, "=B4/$B$5", "=B4/SUM(B$2:B$4)"],
+      ["合计", "=SUM(B2:B4)", null, null],
+    ]);
+  });
+});
+
 describe("chart blocks", () => {
   it("only a chart of the right shape is drawn", () => {
     expect(isChartData({ type: "bar", title: "t", xName: "x", yName: "y", categories: ["a"], series: [{ name: "s", data: [1, null] }] })).toBe(true);
     expect(isChartData({ type: "scatter", title: "t", xName: "x", yName: "y", series: [{ name: "s", data: [[1, 2]] }] })).toBe(true);
     for (const bad of [null, {}, [], "x", { type: "bar" }, { type: "radar", series: [] }, { type: "bar", series: [{ name: "s" }] }, { type: "bar", series: [{ data: ["1"] }] }, { type: "pie", series: {}, categories: [] }])
       expect(isChartData(bad)).toBe(false);
+  });
+});
+
+describe("a quick action leaves what was typed around the references", () => {
+  it("drops the tokens it sent, keeps the rest", () => {
+    expect(withoutTokens("对比 [S!A1:B2] 和 [T!A1] 的差异", ["[S!A1:B2]", "[T!A1]"])).toBe("对比 和 的差异");
+    expect(withoutTokens("[S!A1:B2] ", ["[S!A1:B2]"])).toBe("");
+    expect(withoutTokens("先别发", [])).toBe("先别发");
+  });
+});
+
+describe("pasting paragraphs into a one-paragraph Word editor", () => {
+  it("they become lines of that paragraph", async () => {
+    const { Schema, Slice, Fragment } = await import("@tiptap/pm/model");
+    const { EditorState, TextSelection } = await import("@tiptap/pm/state");
+    const { asLines } = await import("../app/components/preview/wordPaste");
+    const schema = new Schema({
+      nodes: {
+        doc: { content: "paragraph+" },
+        paragraph: { content: "inline*", group: "block" },
+        text: { group: "inline" },
+        hardBreak: { inline: true, group: "inline" },
+      },
+    });
+    const p = (t: string) => schema.node("paragraph", null, t ? [schema.text(t)] : []);
+    const doc = schema.node("doc", null, [p("原有段落")]);
+    const end = TextSelection.atEnd(doc);
+    const paste = (slice: InstanceType<typeof Slice>) => EditorState.create({ doc, selection: end }).tr.replaceSelection(slice).doc;
+
+    // As the clipboard gives three lines: open at both ends.
+    const three = new Slice(Fragment.from([p("一"), p("二"), p("三")]), 1, 1);
+    expect(paste(three).childCount).toBe(3);
+    const flat = paste(asLines(three, schema.nodes.hardBreak));
+    expect(flat.childCount).toBe(1);
+    expect(flat.firstChild!.textBetween(0, flat.firstChild!.content.size, undefined, "\n")).toBe("原有段落一\n二\n三");
+    // Inline content is left as it is.
+    const inline = new Slice(Fragment.from(schema.text("字")), 0, 0);
+    expect(asLines(inline, schema.nodes.hardBreak)).toBe(inline);
   });
 });
