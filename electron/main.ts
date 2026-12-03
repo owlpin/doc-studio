@@ -132,35 +132,40 @@ function saveOpenFolders() {
   if (!quitting) void store.setOpenFolders(windowFolders.all()).catch(() => {});
 }
 
-/** Show `dir` in a window: the one already showing it, `replace`'s window, or a new one. */
-function openFolder(dir: string, replace?: Electron.WebContents) {
+/**
+ * Show `dir` in a window: the one already showing it, `replace`'s window, or a new one. With `docId`,
+ * that document is opened there.
+ */
+function openFolder(dir: string, o: { replace?: Electron.WebContents; docId?: string } = {}) {
   const target = path.resolve(dir);
   const shownIn = windowFolders.find(target);
   const existing = shownIn !== undefined ? BrowserWindow.getAllWindows().find((w) => w.webContents.id === shownIn) : undefined;
   if (existing) {
     if (existing.isMinimized()) existing.restore();
     existing.focus();
+    if (o.docId) existing.webContents.send("docs:reveal", o.docId);
     return;
   }
-  const win = replace ? BrowserWindow.fromWebContents(replace) : null;
+  const win = o.replace ? BrowserWindow.fromWebContents(o.replace) : null;
   void store.setFilesFolder(target).then(
     () => {
-      if (win && !win.isDestroyed()) showFolder(win, target);
-      else createWindow(target);
+      if (win && !win.isDestroyed()) showFolder(win, target, o.docId);
+      else createWindow(target, o.docId);
     },
     (e: Error) => dialog.showErrorBox("打不开文件夹", e.message),
   );
 }
 
-/** Load the app for `dir` in `win`. */
-function showFolder(win: BrowserWindow, dir: string) {
+/** Load the app for `dir` in `win` (opening `docId`, when given). */
+function showFolder(win: BrowserWindow, dir: string, docId?: string) {
   windowFolders.set(win.webContents.id, dir);
   win.setTitle(`${path.basename(dir)} — ${APP_NAME}`);
   saveOpenFolders();
-  void win.loadURL(`${appUrl}?folder=${encodeURIComponent(dir)}${devEnv("DOC_STUDIO_HASH") ?? ""}`);
+  const hash = docId ? `#doc=${docId}` : (devEnv("DOC_STUDIO_HASH") ?? "");
+  void win.loadURL(`${appUrl}?folder=${encodeURIComponent(dir)}${hash}`);
 }
 
-function createWindow(dir: string) {
+function createWindow(dir: string, docId?: string) {
   // Cascade new windows a little so they don't sit exactly on top of each other.
   const focused = BrowserWindow.getFocusedWindow();
   const at = focused ? { x: focused.getBounds().x + 28, y: focused.getBounds().y + 28 } : {};
@@ -208,7 +213,7 @@ function createWindow(dir: string) {
     windowFolders.delete(contentsId);
     saveOpenFolders();
   });
-  showFolder(win, dir);
+  showFolder(win, dir, docId);
   if (smoke && BrowserWindow.getAllWindows().length === 1) win.webContents.once("did-finish-load", () => void runSmoke(win));
   return win;
 }

@@ -411,6 +411,15 @@ export function App() {
     setSettingsTab("model");
     setSettingsOpen(true);
   }, []);
+  // A file opened from another window that belongs to this window's folder.
+  useEffect(
+    () =>
+      bridge?.onRevealDoc((id) => {
+        void refreshDocs().then(() => setActiveId(id));
+      }),
+    [refreshDocs],
+  );
+
   /** A file of the folder clicked in the sidebar: bound to a document on first open. */
   const onOpenFile = useCallback(
     (p: string) => {
@@ -429,12 +438,13 @@ export function App() {
     e.preventDefault();
     setDragging(false);
     if (!bridge) return;
-    const { imported, errors, folders } = await bridge.importFiles([
+    const { imported, errors, folders, elsewhere } = await bridge.importFiles([
       ...e.dataTransfer.files,
     ]);
     if (imported.length) setActiveId(imported[imported.length - 1]!.id);
     const opened = folders.length ? `已在新窗口打开文件夹：${folders.map((f) => f.split(/[\\/]/).pop()).join("、")}` : "";
-    const notes = [conversionNotes(imported), opened, ...errors].filter(Boolean);
+    const away = elsewhere.length ? `${elsewhere.join("、")} 不在这个文件夹里，已在它所在文件夹的窗口打开` : "";
+    const notes = [conversionNotes(imported), opened, away, ...errors].filter(Boolean);
     if (notes.length) flash(notes.join("；"));
   }
 

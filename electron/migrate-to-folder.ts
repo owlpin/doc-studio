@@ -1,7 +1,7 @@
 // One-time move to the file folder (docs/plans/file-manager.md, step 6): documents that live only inside
 // the app (made by the AI, 存为版本, blank ones, samples) get a real file in 「从旧版迁移」 and are bound
 // to it, so they show in the sidebar's tree. Documents already bound to a file stay as they are (inside
-// the folder they show in the tree, elsewhere under 其他位置). Snapshots and history are not touched;
+// the folder they show in the tree, elsewhere in the window of their own folder when opened). Snapshots and history are not touched;
 // meta.json / link.json of every document are copied aside first. No Electron imports (tested in Node).
 import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";

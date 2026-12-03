@@ -18,7 +18,7 @@ const STEPS: Step[] = [
     targets: ["docs-actions"],
     side: "right",
     title: "打开或新建文档",
-    body: `左侧就是你的文件夹（默认在「文稿 / Doc Studio」），里面的 Excel / CSV / Word 点一下就能打开。也可以点这里打开电脑上其他位置的文件（${MOD}O），或者把文件拖进窗口；新建的文档和 AI 生成的文件都会存到这个文件夹里。`,
+    body: `左侧就是你的文件夹（默认在「文稿 / Doc Studio」），里面的 Excel / CSV / Word 点一下就能打开。也可以点这里打开电脑上其他位置的文件（${MOD}O）或者把文件拖进窗口：不在这个文件夹里的文件，会在它所在文件夹的新窗口里打开。新建的文档和 AI 生成的文件都会存到文件夹里。`,
   },
   {
     targets: ["doc-list"],

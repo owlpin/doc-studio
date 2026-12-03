@@ -19,8 +19,6 @@ export type FileTree = {
   root: string | null;
   nodes: FileNode[];
   truncated: boolean;
-  /** Every folder opened in some window: documents in none of them are listed under 其他位置. */
-  known?: string[];
 };
 
 export type FilesFolderDeps = {

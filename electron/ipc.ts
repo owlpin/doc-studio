@@ -10,7 +10,7 @@ import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
 import { ExternalEditor } from "./external-edit";
 import { FilesFolder } from "./files-folder";
-import { windowFolders } from "./window-folders";
+import { folderForFile, windowFolders } from "./window-folders";
 import { LinkConflictError, LinkedFiles } from "./linked-files";
 import * as owlpin from "./owlpin-account";
 import * as settings from "./settings";
@@ -47,8 +47,11 @@ export function registerIpc(opts: {
   appUrl: string;
   /** Sample files offered on first launch. */
   samplesDir: string;
-  /** Show `dir` in a window: the one already showing it, else a new one (or `replace`'s window). */
-  openFolder: (dir: string, replace?: Electron.WebContents) => void;
+  /**
+   * Show `dir` in a window: the one already showing it, else a new one (or `replace`'s window); with
+   * `docId`, that document is opened there.
+   */
+  openFolder: (dir: string, o?: { replace?: Electron.WebContents; docId?: string }) => void;
 }) {
   const { store } = opts;
   // Parsing, replaying and saving spreadsheets is CPU-heavy: it runs in a worker thread.
@@ -140,6 +143,35 @@ export function registerIpc(opts: {
     if (meta.link) await linked.track(meta.id).catch(() => {});
     return meta;
   };
+  /**
+   * Open files picked or dropped in the window `e` came from. A file in that window's folder opens
+   * there (returned in `here`); any other opens in the window of a folder holding it, or of its own
+   * folder (a new window). Returns the names opened elsewhere too.
+   */
+  const openFiles = async (e: Electron.IpcMainInvokeEvent, files: string[]) => {
+    const home = await folderOf(e);
+    const here: DocMeta[] = [];
+    const errors: string[] = [];
+    const away = new Map<string, { docId: string; names: string[] }>();
+    for (const p of files) {
+      let meta: DocMeta;
+      try {
+        meta = await importLinked(p);
+      } catch (error) {
+        errors.push(`${path.basename(p)}：${(error as Error).message}`);
+        continue;
+      }
+      const dir = folderForFile(home, meta.link?.path ?? p, windowFolders.all());
+      if (!dir) {
+        here.push(meta);
+        continue;
+      }
+      const entry = away.get(dir) ?? { docId: meta.id, names: [] };
+      away.set(dir, { docId: meta.id, names: [...entry.names, meta.name] });
+    }
+    for (const [dir, { docId }] of away) opts.openFolder(dir, { docId });
+    return { here, errors, elsewhere: [...away.values()].flatMap((v) => v.names) };
+  };
   handle("docs:createBlank", async (e, kind: string, name: string, dir?: unknown) => {
     if (kind !== "word" && kind !== "excel") throw new Error(`不支持新建 ${kind} 文档`);
     const folder = await folderOf(e);
@@ -188,7 +220,9 @@ export function registerIpc(opts: {
       filters: IMPORT_FILTERS,
     });
     if (res.canceled) return [];
-    return Promise.all(res.filePaths.map((p) => importLinked(p)));
+    const { here, errors } = await openFiles(e, res.filePaths);
+    if (errors.length && !here.length) throw new Error(errors.join("；"));
+    return here;
   });
   // Files referenced in a chat message: copied in (the agent's tools read workspace documents) but
   // marked `external`, so they stay out of the document list.
@@ -210,8 +244,8 @@ export function registerIpc(opts: {
 
   // Paths dropped on the window. The renderer could send any path: folders open in a window of their
   // own; otherwise only regular files of an importable type.
-  handle("docs:importPaths", async (_e, paths: unknown) => {
-    const imported = [];
+  handle("docs:importPaths", async (e, paths: unknown) => {
+    const files: string[] = [];
     const errors: string[] = [];
     const opened: string[] = [];
     for (const p of Array.isArray(paths) ? paths : []) {
@@ -229,14 +263,14 @@ export function registerIpc(opts: {
         errors.push(`${path.basename(p)}：不支持的文件类型${ext ? ` .${ext}` : ""}（支持：${IMPORTABLE_EXTENSIONS.join(", ")}）`);
         continue;
       }
-      try {
-        if (!(await stat(p)).isFile()) throw new Error("不是文件");
-        imported.push(await importLinked(p));
-      } catch (error) {
-        errors.push(`${path.basename(p)}：${(error as Error).message}`);
+      if (!(await stat(p).catch(() => null))?.isFile()) {
+        errors.push(`${path.basename(p)}：不是文件`);
+        continue;
       }
+      files.push(p);
     }
-    return { imported, errors, folders: opened };
+    const r = await openFiles(e, files);
+    return { imported: r.here, errors: [...errors, ...r.errors], folders: opened, elsewhere: r.elsewhere };
   });
 
   // First launch: "用示例试试" imports the bundled samples (spreadsheet first).
@@ -360,7 +394,7 @@ export function registerIpc(opts: {
     await forget(meta.id);
   });
 
-  handle("fs:tree", async (e) => ({ ...(await (await filesOf(e)).tree()), known: await store.knownFolders() }));
+  handle("fs:tree", async (e) => (await filesOf(e)).tree());
   handle("fs:open", async (e, file: unknown) => (await filesOf(e)).open(file as string));
   handle("fs:rename", async (e, file: unknown, name: unknown) => (await filesOf(e)).rename(file as string, String(name ?? "")));
   handle("fs:move", async (e, file: unknown, dest: unknown) => (await filesOf(e)).move(file as string, dest as string));
@@ -385,7 +419,7 @@ export function registerIpc(opts: {
   handle("folder:choose", async (e) => {
     const dir = await pickFolder(BrowserWindow.fromWebContents(e.sender), "更换文件夹", await folderOf(e).catch(() => undefined));
     if (!dir) return null;
-    opts.openFolder(dir, e.sender);
+    opts.openFolder(dir, { replace: e.sender });
     return dir;
   });
   // 打开文件夹: in a window of its own.

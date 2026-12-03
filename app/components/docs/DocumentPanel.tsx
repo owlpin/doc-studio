@@ -91,11 +91,9 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
   const root = tree?.root ?? null;
 
   const byPath = useMemo(() => new Map(docs.flatMap((d) => (d.link && !d.link.missing ? [[d.link.path, d] as const] : []))), [docs]);
-  // Documents in no opened folder (each folder's documents show in its own window's tree).
-  const others = useMemo(() => {
-    const folders = tree?.known?.length ? tree.known : root ? [root] : [];
-    return docs.filter((d) => !d.link || d.link.missing || !folders.some((f) => within(f, d.link!.path))).reverse();
-  }, [docs, root, tree?.known]);
+  // Documents whose file can't be found (moved or deleted elsewhere), or that never had one: the tree
+  // can't show them. (A file opened from outside the folder opens in its own folder's window.)
+  const others = useMemo(() => docs.filter((d) => !d.link || d.link.missing).reverse(), [docs]);
   const active = docs.find((d) => d.id === activeId);
   const activePath = active?.link && !active.link.missing ? active.link.path : null;
 
@@ -285,7 +283,9 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onOpenFile, onImp
 
         {others.length > 0 && (
           <>
-            <div className="mt-3 px-2 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground">其他位置</div>
+            <div className="mt-3 px-2 pb-1.5 text-xs font-medium tracking-wide text-muted-foreground" title="原文件被移走或删除了：可以重新定位，或从列表移除">
+              找不到的文件
+            </div>
             {others.map((d) => (
               <OtherRow
                 key={d.id}
@@ -483,7 +483,7 @@ function RenameInput({ name, dir, onDone }: { name: string; dir: boolean; onDone
   );
 }
 
-/** A document outside the folder (opened from elsewhere, or its file can't be found). */
+/** A document whose file can't be found (or that has none): relocate it, or remove it from the list. */
 function OtherRow({
   doc,
   draft,
