@@ -4,10 +4,10 @@ import { satisfies } from "eve/evals/expect";
 import type config from "./evals.config";
 import { openDoc } from "./evals.config";
 
-// Baselines measured before the token optimization (2026-12). The fixed prompt (instructions + tool
-// schemas) is what the first model call of a greeting costs; keep it under the ceiling so it
-// can't silently grow back.
-const FIXED_PROMPT_CEILING = Number(process.env.EVAL_FIXED_PROMPT_CEILING ?? 1_000_000);
+// The fixed prompt (instructions + tool schemas + eve's harness) is what the first model call of a
+// greeting costs: 17,977 tokens before the 2026-12 trim, 17,148 after. The ceiling keeps it from
+// silently growing back (token counts vary a little by model).
+const FIXED_PROMPT_CEILING = Number(process.env.EVAL_FIXED_PROMPT_CEILING ?? 18_500);
 
 export default defineEval<typeof config>({
   description: "Reports the fixed prompt size and a typical spreadsheet task's total input tokens.",
