@@ -195,8 +195,9 @@ export type DocStudioBridge = {
   compare(spec: CompareSpec, sheet?: string): Promise<DocCompare>;
   /** Rows [from, to) of one side of an Excel comparison (lazy loading). */
   compareRows(side: CompareSide, sheet: string, from: number, to: number): Promise<SheetRows>;
-  /** Save a copy (Word and reports can also be saved as PDF). */
-  saveAs(docId: string, sheet?: string): Promise<string | null>;
+  /** Save a copy (Word and reports can also be saved as PDF). A derived file saved in its own format
+   * becomes a file of its own (`detached`). */
+  saveAs(docId: string, sheet?: string): Promise<{ path: string; detached: boolean } | null>;
   /** Print view (the hidden window exporting a PDF): the document has rendered, or failed to. */
   printReady(error?: string): void;
   removeDoc(docId: string): Promise<void>;

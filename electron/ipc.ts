@@ -282,8 +282,14 @@ export function registerIpc(opts: {
     } else {
       // A copy only: the document doesn't become bound to it (a file made in the app keeps just 另存为).
       await copyFile(src, res.filePath);
+      // A derived file saved to the computer is a file in its own right: it leaves its original's group
+      // (and conversation). An export to PDF / one sheet's CSV doesn't count.
+      if (meta.rootId !== meta.id && !meta.backupOf) {
+        await store.detach(meta.id);
+        return { path: res.filePath, detached: true };
+      }
     }
-    return res.filePath;
+    return { path: res.filePath, detached: false };
   });
 
   handle("docs:remove", async (_e, docId: string) => {

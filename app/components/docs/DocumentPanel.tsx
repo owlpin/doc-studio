@@ -1,5 +1,5 @@
-import { ChevronRight, FileInput, FileQuestion, FolderSearch, FolderOpen, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { FileInput, FileQuestion, FolderSearch, FolderOpen, Loader2, MessageCircleQuestion, Plus, Settings, Trash2 } from "lucide-react";
+import { memo, useEffect, useMemo, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { DraftSummary } from "@/hooks/useDocs";
@@ -15,32 +15,6 @@ import { docIcon } from "./docIcon";
 import { FileName } from "./FileName";
 
 
-/** Root ids whose derived versions the user folded away (survives restarts). */
-const COLLAPSED_KEY = "doc-studio.collapsedGroups";
-function readCollapsed(): Set<string> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? "[]");
-    return new Set(Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : []);
-  } catch {
-    return new Set();
-  }
-}
-function writeCollapsed(ids: Set<string>) {
-  try {
-    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...ids]));
-  } catch {
-    // Storage unavailable: folding just won't persist.
-  }
-}
-
-type Draft = { changes: number };
-/** One dot for a folded group: its own draft plus every hidden version's. */
-function sumDrafts(list: (Draft | undefined)[]): Draft | undefined {
-  const present = list.filter((d): d is Draft => !!d);
-  if (present.length === 0) return undefined;
-  return present.reduce((a, d) => ({ changes: a.changes + d.changes }), { changes: 0 });
-}
-
 type Props = {
   docs: DocMeta[];
   drafts: DraftSummary;
@@ -55,13 +29,13 @@ type Props = {
   activity?: Record<string, Activity>;
   /** Right-click actions on a file. */
   actions?: RowActions;
+  /** Double-click: open the file in Word/Excel/WPS. */
+  onOpenInClient?: (id: string) => void;
 };
 
 /** What a file's right-click menu can do. */
 export type RowActions = {
   saveAs: (doc: DocMeta) => void;
-  /** 独立为文件: a derived file becomes a file of its own, with its own conversation. */
-  detach: (doc: DocMeta) => void;
   /** Show the message of this conversation that made the derived file. */
   locate: (doc: DocMeta) => void;
 };
@@ -89,7 +63,7 @@ export function derivedKind(doc: DocMeta): string | undefined {
 const AI_TOOLS = new Set(["report_generate", "excel_write", "word_create", "excel_create", "excel_chart"]);
 
 /** Files, each with the files its conversation made nested underneath (by rootId). */
-function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, activity, actions }: Props) {
+function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, onRemove, onSettings, activity, actions, onOpenInClient }: Props) {
   const groups = useMemo(() => {
     const ids = new Set(docs.map((d) => d.id));
     const roots = docs.filter((d) => d.rootId === d.id || !ids.has(d.rootId));
@@ -109,32 +83,6 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
       }),
     [],
   );
-
-  const [collapsed, setCollapsed] = useState(readCollapsed);
-  const setGroupOpen = (rootId: string, open: boolean) =>
-    setCollapsed((prev) => {
-      if (prev.has(rootId) !== open) return prev;
-      const next = new Set(prev);
-      if (open) next.delete(rootId);
-      else next.add(rootId);
-      writeCollapsed(next);
-      return next;
-    });
-
-  // Unfold a group when the open document is one of its hidden versions, or when it gains a new version.
-  // Only on a change, so folding the open document's own group sticks.
-  const seen = useRef<{ children: Map<string, number>; activeId: string | null } | null>(null);
-  useEffect(() => {
-    const prev = seen.current;
-    const children = new Map<string, number>();
-    for (const g of groups) {
-      children.set(g.root.id, g.children.length);
-      const grew = prev !== null && g.children.length > (prev.children.get(g.root.id) ?? 0);
-      const openedHere = activeId !== prev?.activeId && g.children.some((c) => c.id === activeId);
-      if (grew || openedHere) setGroupOpen(g.root.id, true);
-    }
-    seen.current = { children, activeId };
-  }, [groups, activeId]);
 
   return (
     <aside className="flex min-w-0 flex-1 flex-col bg-muted/60">
@@ -178,40 +126,38 @@ function DocumentPanelImpl({ docs, drafts, activeId, onSelect, onImport, onNew, 
             <p className="px-1 text-[11px] leading-relaxed text-muted-foreground">也可以直接在右侧让 AI 新写一个表格或文档。</p>
           </div>
         )}
-        {groups.map(({ root, children }) => {
-          const open = children.length > 0 && !collapsed.has(root.id);
-          return (
-            <div key={root.id} className="mb-1">
-              <DocRow
-                doc={root}
-                draft={children.length > 0 && !open ? sumDrafts([root, ...children].map((d) => drafts[d.id])) : drafts[root.id]}
-                active={root.id === activeId}
-                activity={activity?.[root.rootId]}
-                onSelect={onSelect}
-                onRemove={onRemove}
-                actions={actions}
-                fold={children.length > 0 ? { open, count: children.length, toggle: () => setGroupOpen(root.id, !open) } : null}
-              />
-              {open && (
-                <div className="ml-8 border-l pl-1.5">
-                  {children.map((d) => (
-                    <DocRow
-                      key={d.id}
-                      doc={d}
-                      draft={drafts[d.id]}
-                      active={d.id === activeId}
-                      onSelect={onSelect}
-                      onRemove={onRemove}
-                      actions={actions}
-                      child
-                      parentName={root.name}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
-          );
-        })}
+        {groups.map(({ root, children }) => (
+          <div key={root.id} className="mb-1">
+            <DocRow
+              doc={root}
+              draft={drafts[root.id]}
+              active={root.id === activeId}
+              activity={activity?.[root.rootId]}
+              onSelect={onSelect}
+              onOpenInClient={onOpenInClient}
+              onRemove={onRemove}
+              actions={actions}
+            />
+            {children.length > 0 && (
+              <div className="ml-4 border-l pl-1.5">
+                {children.map((d) => (
+                  <DocRow
+                    key={d.id}
+                    doc={d}
+                    draft={drafts[d.id]}
+                    active={d.id === activeId}
+                    onSelect={onSelect}
+                    onOpenInClient={onOpenInClient}
+                    onRemove={onRemove}
+                    actions={actions}
+                    child
+                    parentName={root.name}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
       </div>
 
       <UpdateButton />
@@ -247,8 +193,7 @@ function DocRow(props: Parameters<typeof DocRowBody>[0] & { actions?: RowActions
       <ContextMenu.Portal>
         <ContextMenu.Content className="z-50 min-w-44 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md">
           {child && madeByAI && <RowItem label="定位到对话" hint="生成它的那条消息" onSelect={() => actions.locate(doc)} />}
-          {child && <RowItem label="独立为文件" hint="有自己的对话" onSelect={() => actions.detach(doc)} />}
-          {child && <ContextMenu.Separator className="my-1 h-px bg-border" />}
+          {child && madeByAI && <ContextMenu.Separator className="my-1 h-px bg-border" />}
           <RowItem label={doc.link ? "另存为…" : "保存到电脑…"} onSelect={() => actions.saveAs(doc)} />
           <ContextMenu.Separator className="my-1 h-px bg-border" />
           <RowItem label="从列表移除" danger onSelect={() => onRemove(doc)} />
@@ -276,10 +221,10 @@ function DocRowBody({
   child,
   parentName,
   onSelect,
+  onOpenInClient,
   onRemove,
   draft,
   activity,
-  fold,
 }: {
   doc: DocMeta;
   draft?: { changes: number };
@@ -290,9 +235,8 @@ function DocRowBody({
   /** A derived file's original: its row shows only what differs from that name. */
   parentName?: string;
   onSelect: (id: string) => void;
+  onOpenInClient?: (id: string) => void;
   onRemove: (doc: DocMeta) => void;
-  /** Root rows only: null when it has no derived files to fold, so the icon still lines up. */
-  fold?: { open: boolean; count: number; toggle: () => void } | null;
 }) {
   const { Icon, color } = docIcon(doc.format);
   const fullSummary = doc.source.kind === "derived" ? doc.source.summary : undefined;
@@ -310,37 +254,17 @@ function DocRowBody({
       tabIndex={0}
       onClick={() => onSelect(doc.id)}
       onKeyDown={(e) => e.key === "Enter" && onSelect(doc.id)}
-      // A document with derived files folds / unfolds them.
-      onDoubleClick={() => fold?.toggle()}
+      // Open it in Word/Excel/WPS (a history entry has no file of its own to open).
+      onDoubleClick={() => !doc.backupOf && onOpenInClient?.(doc.id)}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.setData(DOC_DRAG_TYPE, doc.id);
         e.dataTransfer.setData("text/plain", `@${doc.name} `);
         e.dataTransfer.effectAllowed = "copy";
       }}
-      className={cn("group flex cursor-default items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/5", active && "bg-foreground/[0.07]")}
+      className={cn("group flex cursor-default select-none items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-foreground/5", active && "bg-foreground/[0.07]")}
       title={child ? [doc.name, fullSummary, made].filter(Boolean).join("\n") : fullSummary ? `${doc.name}\n${fullSummary}` : (doc.link ? (missing ? `找不到原文件：${doc.link.path}` : doc.link.path) : doc.name)}
     >
-      {fold !== undefined && (
-        <span className="-mr-1 -ml-1 flex size-5 shrink-0 items-center justify-center">
-          {fold && (
-            <button
-              type="button"
-              aria-label={fold.open ? "收起衍生文件" : "展开衍生文件"}
-              aria-expanded={fold.open}
-              title={fold.open ? "收起衍生文件" : `展开 ${fold.count} 个 AI 衍生文件`}
-              onClick={(e) => {
-                e.stopPropagation();
-                fold.toggle();
-              }}
-              onDoubleClick={(e) => e.stopPropagation()}
-              className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
-            >
-              <ChevronRight className={cn("size-3.5 transition-transform", fold.open && "rotate-90")} />
-            </button>
-          )}
-        </span>
-      )}
       <Icon className={cn("mt-0.5 size-4 shrink-0", color, child && "size-3.5")} />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -349,11 +273,6 @@ function DocRowBody({
             <span className="flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1 text-[10px] leading-4 text-amber-700 dark:text-amber-400">
               <FileQuestion className="size-3" />
               找不到原文件
-            </span>
-          )}
-          {fold && !fold.open && (
-            <span className="shrink-0 rounded bg-foreground/[0.06] px-1 text-[10px] leading-4 text-muted-foreground" title={`${fold.count} 个 AI 衍生文件已收起`}>
-              {fold.count} 个衍生
             </span>
           )}
           {!missing && doc.link?.outsideChanged ? (

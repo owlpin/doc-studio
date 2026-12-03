@@ -331,7 +331,7 @@ export function App() {
       saveDoc: (id, sheet?: string) =>
         void bridge
           ?.saveAs(id, sheet)
-          .then((p) => p && flash(`已保存到 ${p}`))
+          .then((r) => r && flash(r.detached ? `已保存到 ${r.path}，并独立为文件，之后的对话和它单独进行` : `已保存到 ${r.path}`))
           .catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
       openExternal: (id) =>
         void bridge?.openExternal(id).catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
@@ -450,24 +450,23 @@ export function App() {
     },
     [flash],
   );
-  const rowActions = useMemo<RowActions>(() => {
-    const fail = (e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-    return {
+  const rowActions = useMemo<RowActions>(
+    () => ({
       saveAs: (d) => actions.saveDoc(d.id),
-      detach: (d) =>
-        void bridge
-          ?.detachDoc(d.id)
-          .then(() => {
-            setActiveId(d.id);
-            flash(`「${d.name}」已独立为文件，之后的对话和它单独进行`);
-          })
-          .catch(fail),
       locate: (d) => {
         setActiveId(d.id);
         locateInChat(d.id);
       },
-    };
-  }, [actions, flash, locateInChat]);
+    }),
+    [actions, locateInChat],
+  );
+  // Double-click in the list: open the file in Word/Excel/WPS. The preview does it (it asks to save
+  // unsaved changes first); `n` makes the same file ask again.
+  const [openRequest, setOpenRequest] = useState<{ id: string; n: number } | null>(null);
+  const onOpenInClient = useCallback((id: string) => {
+    setActiveId(id);
+    setOpenRequest((r) => ({ id, n: (r?.n ?? 0) + 1 }));
+  }, []);
 
   // First launch on an empty workspace: the welcome dialog, then the tour; again from 帮助 → 功能导览.
   const [onboarding, setOnboarding] = useState<"welcome" | "tour" | null>(null);
@@ -541,6 +540,7 @@ export function App() {
                 onSettings={openSettings}
                 activity={activity}
                 actions={rowActions}
+                onOpenInClient={onOpenInClient}
               />
             </ResizablePanel>
 
@@ -596,6 +596,7 @@ export function App() {
                   opening={opening}
                   onSave={actions.saveDoc}
                   onOpenExternal={actions.openExternal}
+                  openRequest={openRequest}
                   onOpenDoc={setActiveId}
                   onSelectionChange={setSelection}
                   flash={flash}

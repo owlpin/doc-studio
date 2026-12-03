@@ -78,6 +78,7 @@ function PreviewPanelImpl({
   opening = false,
   onSave,
   onOpenExternal,
+  openRequest = null,
   onOpenDoc,
   onSelectionChange,
   flash,
@@ -92,6 +93,8 @@ function PreviewPanelImpl({
   opening?: boolean;
   onSave: (docId: string, sheet?: string) => void;
   onOpenExternal: (docId: string) => void;
+  /** Open this document in the client once it is the one shown (a double-click in the list); `n` counts requests. */
+  openRequest?: { id: string; n: number } | null;
   onOpenDoc: (docId: string) => void;
   onSelectionChange: (sel: PreviewSelection | null) => void;
   flash: (msg: string) => void;
@@ -412,6 +415,13 @@ function PreviewPanelImpl({
       bridge?.onMenuCommand((cmd) => shortcuts.current.menu(cmd)),
     [],
   );
+  // A request may come before the document is shown (just selected): handle it once it is.
+  const openHandled = useRef(0);
+  useEffect(() => {
+    if (!openRequest || openRequest.n === openHandled.current || doc?.id !== openRequest.id) return;
+    openHandled.current = openRequest.n;
+    shortcuts.current.menu("openExternal");
+  }, [openRequest, doc?.id]);
   if (!doc) {
     return (
       <div className="flex flex-1 flex-col">
