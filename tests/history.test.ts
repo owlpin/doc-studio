@@ -55,6 +55,30 @@ describe("autosave", () => {
     expect(preview.draft).toMatchObject({ mode: "clean", canUndo: true, canRedo: false });
   });
 
+  it("manual edits wait in the draft, then are saved together as one history entry", async () => {
+    const docId = await importSales("手动编辑.xlsx");
+    const original = await b3(docId);
+    const edit = (r: number, v: string, label: string) =>
+      excel.addEntry(docId, { author: "user", label, ops: [{ kind: "setCells", sheet: "销售", cells: [{ r, c: 1, v }] }] }, { persist: false });
+    await edit(2, "西部", "编辑 B3");
+    await edit(3, "北部", "编辑 B4");
+    // Not in the file yet, but the preview already shows them.
+    expect(await b3(docId)).toBe(original);
+    expect((await excel.preview(docId, "销售")).draft).toMatchObject({ mode: "draft" });
+    expect((await excel.rows(docId, "销售", 2, 4)).rows.map((r) => r[1])).toEqual(["西部", "北部"]);
+
+    await excel.persist(docId);
+    expect(await b3(docId)).toBe("西部");
+    expect(await excel.drafts.read(docId)).toBeNull();
+    const list = await entries(docId);
+    expect(list.map((e) => e.change?.summary)).toEqual(["编辑 B3；编辑 B4"]);
+    expect(list[0]!.change?.author).toBe("user");
+
+    // One undo takes back the whole batch.
+    await undoHistory(store, excel.drafts, docId);
+    expect(await b3(docId)).toBe(original);
+  });
+
   it("Word edits are saved as they are made too", async () => {
     const src = path.join(dir, "自动保存.docx");
     await makeSampleDocx(src);

@@ -4,6 +4,7 @@
 import path from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { DocumentStore, fileSignature, type DocChange, type DocMeta } from "../agent/lib/document-store";
+import { draftOpSchema } from "../agent/lib/drafts/ops";
 import type { DraftStore } from "../agent/lib/drafts/store";
 import { DraftService } from "../agent/lib/drafts/service";
 import { findSheet, readWorkbook } from "../agent/lib/formats/excel/read";
@@ -47,22 +48,82 @@ async function overwriteIfNoDraft<Op>(
   return meta;
 }
 
+/**
+ * Manual edits are written to the file in batches: each one lands in the draft at once (the preview
+ * shows it), and the file is saved once the user pauses — one history entry for the whole batch.
+ */
+const SAVE_AFTER_MS = 1500;
+const timers = new Map<string, NodeJS.Timeout>();
+const flushing = new Map<string, Promise<void>>();
+
+function schedule(docId: string) {
+  clearTimeout(timers.get(docId));
+  timers.set(
+    docId,
+    setTimeout(() => void flush(docId).catch((e) => console.error("[doc-studio] saving edits:", e)), SAVE_AFTER_MS),
+  );
+}
+
+/** Write pending manual edits of `docId` now (a no-op when there are none). */
+async function flush(docId: string): Promise<void> {
+  clearTimeout(timers.get(docId));
+  timers.delete(docId);
+  const running = flushing.get(docId);
+  if (running) await running.catch(() => {});
+  // Word drafts share the drafts folder; only spreadsheets are edited by hand.
+  const meta = await store.get(docId).catch(() => null);
+  if (meta?.format !== "excel") return;
+  const d = await drafts.drafts.read(docId);
+  if (!d?.entries.length) return;
+  const p = drafts.persist(docId).then(() => {});
+  flushing.set(docId, p);
+  try {
+    await p;
+  } finally {
+    if (flushing.get(docId) === p) flushing.delete(docId);
+  }
+}
+
+/** Every spreadsheet with changes not yet in its file (pending edits, or left over from a crash). */
+async function flushAll(): Promise<void> {
+  const ids = new Set([...timers.keys(), ...Object.keys(await drafts.drafts.summary())]);
+  for (const id of ids) await flush(id).catch((e) => console.error("[doc-studio] saving edits:", e));
+}
+
 const api = {
   preview: (docId: string, sheet?: string) => drafts.preview(docId, sheet),
   rows: (docId: string, sheet: string, from: number, to: number) => drafts.rows(docId, sheet, from, to),
   suggestions: (docId: string, sheet?: string) => drafts.suggestions(docId, sheet),
+  /** A manual edit from the spreadsheet preview; ops are validated here. Returns the entry id. */
+  apply: async (docId: string, label: string, ops: unknown) => {
+    if ((await serviceFor(docId)) === word) throw new Error("Word 文档不支持在预览里直接编辑");
+    const parsed = draftOpSchema.array().min(1).parse(ops);
+    const { entry } = await drafts.addEntry(docId, { author: "user", label, ops: parsed }, { persist: false });
+    schedule(docId);
+    return entry.id;
+  },
+  flush: (docId: string) => flush(docId),
+  flushAll,
   /** Undo / redo walk the document's history (every change is saved as it is made). */
   undo: async (docId: string) => {
+    await flush(docId);
     const s = await serviceFor(docId);
     return s === word ? undoHistory(store, word.drafts, docId) : undoHistory(store, drafts.drafts, docId);
   },
   redo: async (docId: string) => {
+    await flush(docId);
     const s = await serviceFor(docId);
     return s === word ? redoHistory(store, word.drafts, docId) : redoHistory(store, drafts.drafts, docId);
   },
   /** Delete the draft with its history (the document is being removed). */
-  drop: async (docId: string) => (await serviceFor(docId)).drop(docId),
+  drop: async (docId: string) => {
+    clearTimeout(timers.get(docId));
+    timers.delete(docId);
+    await flushing.get(docId)?.catch(() => {});
+    return (await serviceFor(docId)).drop(docId);
+  },
   restoreBackup: async (docId: string, backupId: string) => {
+    await flush(docId);
     const s = await serviceFor(docId);
     return s === word ? restoreBackup(store, word.drafts, docId, backupId) : restoreBackup(store, drafts.drafts, docId, backupId);
   },
@@ -75,15 +136,19 @@ const api = {
   },
   compareRows: (side: CompareSide, sheet: string, from: number, to: number) => compare.rows(side, sheet, from, to),
   /** Write the document as previewed (draft included) to `<dir>/<stem>.<ext>`; returns that path. */
-  render: async (docId: string, dir: string, stem: string) =>
-    (await (await serviceFor(docId)).render(docId, (ext) => path.join(dir, `${stem}.${ext}`))).path,
+  render: async (docId: string, dir: string, stem: string) => {
+    await flush(docId);
+    return (await (await serviceFor(docId)).render(docId, (ext) => path.join(dir, `${stem}.${ext}`))).path;
+  },
   /** The draft's version, or null when the document has no unsaved changes. */
   draftVersion: async (docId: string) => {
+    await flush(docId);
     const d = await drafts.drafts.read(docId);
     return d?.entries.length ? d.version : null;
   },
   /** Overwrite the document with an external edit unless it has a draft (see overwriteIfNoDraft); null if it has one. */
   overwriteIfNoDraft: async (docId: string, sourcePath: string, change: Omit<DocChange, "at">, ext?: string, ifSig?: string) => {
+    await flush(docId);
     const s = await serviceFor(docId);
     return s === word
       ? overwriteIfNoDraft(word.drafts, docId, sourcePath, change, ext, ifSig)
@@ -96,9 +161,14 @@ const api = {
     else if ([".xlsx", ".xlsm", ".xls", ".csv"].includes(ext)) await readWorkbook(filePath);
   },
   /** One sheet of the saved file as CSV text (for "save as CSV"). */
-  sheetCsv: async (docId: string, sheet?: string) =>
-    gridToCsv(findSheet(await readWorkbook(store.filePath(await store.get(docId))), sheet).rows),
+  sheetCsv: async (docId: string, sheet?: string) => {
+    await flush(docId);
+    return gridToCsv(findSheet(await readWorkbook(store.filePath(await store.get(docId))), sheet).rows);
+  },
 };
+
+// Changes left in a draft by a crash or a quit mid-batch go into their files.
+void flushAll().catch(() => {});
 
 export type DraftsApi = typeof api;
 

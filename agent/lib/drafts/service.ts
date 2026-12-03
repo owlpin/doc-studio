@@ -185,8 +185,15 @@ export class DraftService {
     return state;
   }
 
-  /** Append a change. Throws (and records nothing) if an op doesn't apply. */
-  async addEntry(docId: string, input: { author: DraftEntry["author"]; label: string; ops: DraftOp[]}): Promise<EntryResult> {
+  /**
+   * Append a change. Throws (and records nothing) if an op doesn't apply. With autosave the file is
+   * written right away unless `persist: false` (manual edits: the caller batches them into one save).
+   */
+  async addEntry(
+    docId: string,
+    input: { author: DraftEntry["author"]; label: string; ops: DraftOp[] },
+    opts: { persist?: boolean } = {},
+  ): Promise<EntryResult> {
     const result = await this.drafts.update(docId, async (draft) => {
       const m = await this.load(docId, draft);
       if (m.meta.external) throw new Error(`「${m.meta.name}」是从电脑临时引用的文件，只能读取，不能修改。需要修改时请让用户先把它导入工作区。`);
@@ -219,7 +226,7 @@ export class DraftService {
       if (base) this.remember(docId, base, draft.entries.map((e) => e.id), composeOrigins(after, m.current), isHeavy(input.ops));
       return { entry, logs, diffs, after, warnings: [] as string[] };
     });
-    if (this.opts.autosave) {
+    if (this.opts.autosave && opts.persist !== false) {
       result.warnings = await this.persist(docId);
       result.logs.push(...result.warnings.map((w) => `注意：${w}`));
     }

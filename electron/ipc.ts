@@ -77,6 +77,23 @@ export function registerIpc(opts: {
   void linked.start().catch((e) => console.error("[doc-studio] checking linked files:", e));
   // Back from another app (Finder, Word…): look at the originals again.
   app.on("browser-window-focus", () => void linked.checkAll().catch(() => {}));
+  // Manual edits are saved to the file once the user pauses: write a pending batch before quitting.
+  let editedThisSession = false;
+  let flushedForQuit = false;
+  app.on("before-quit", (e) => {
+    if (!editedThisSession || flushedForQuit) return;
+    e.preventDefault();
+    flushedForQuit = true;
+    const done = () => app.quit();
+    const timer = setTimeout(done, 15_000);
+    void drafts
+      .call("flushAll")
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timer);
+        done();
+      });
+  });
   app.on("will-quit", () => {
     external.close();
     linked.close();
@@ -216,8 +233,12 @@ export function registerIpc(opts: {
     drafts.call("compareRows", side, String(sheet), Number(from) || 0, Number(to) || 0),
   );
 
-  // Drafts are written by the agent's tools (eve server); the preview only undoes, restores and saves.
+  // Drafts are written by the agent's tools (eve server) and by manual edits in the spreadsheet preview.
   // These change the working copy only: a bound original is written when the user saves.
+  handle("drafts:apply", (_e, docId: string, label: string, ops: unknown) => {
+    editedThisSession = true;
+    return drafts.call("apply", String(docId), String(label).slice(0, 80), ops);
+  });
   handle("drafts:undo", (_e, docId: string) => drafts.call("undo", String(docId)));
   handle("drafts:redo", (_e, docId: string) => drafts.call("redo", String(docId)));
   handle("drafts:restoreBackup", (_e, docId: string, backupId: string) => drafts.call("restoreBackup", String(docId), String(backupId)));

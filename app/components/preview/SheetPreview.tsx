@@ -3,6 +3,7 @@ import {
   CompactSelection,
   DataEditor,
   GridCellKind,
+  type EditListItem,
   type GridCell,
   type GridColumn,
   type GetCellsThunk,
@@ -12,13 +13,20 @@ import {
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
-import { Plus } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
-import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type SheetDiff } from "@/lib/bridge";
+import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
-import { CHUNK, darkTheme, FONT, formatValue, lightTheme, showOld, useRowStore } from "./sheetShared";
+import { CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
 import { cn } from "@/lib/utils";
+
+/** A draft op on this sheet (the parent fills in `sheet`). */
+export type SheetOp = DraftOp extends infer O ? (O extends { sheet: string } ? Omit<O, "sheet"> : never) : never;
+
+/** Empty rows / columns shown past the data while editing, to type into. */
+const PAD_ROWS = 50;
+const PAD_COLS = 5;
 
 /** 0-based, inclusive, in sheet coordinates. */
 export type SheetSelection = { r0: number; c0: number; r1: number; c1: number };
@@ -39,6 +47,12 @@ type Props = {
   conditional?: ConditionalFormat[];
   validations?: DataValidation[];
   diff: SheetDiff | null;
+  /** Cells can be edited (false: read-only, e.g. while the AI is working). */
+  editable?: boolean;
+  /** Why the sheet is read-only now (shown in the status line). */
+  readOnlyReason?: string;
+  /** A manual edit: ops on this sheet, with a short label for the history. */
+  onEdit?: (ops: SheetOp[], label: string) => void;
   onSelectionChange: (sel: SheetSelection | null) => void;
   /** Whether the parent still holds the selection this sheet sent (false once the chat chip's × cleared it). */
   selected?: boolean;
@@ -117,11 +131,10 @@ function conditionalStyle(list: ConditionalFormat[], r: number, c: number, v: Ce
   return undefined;
 }
 
-/** Right-click menu on a column header. */
-/** Right-click menu (on a cell or a column header): add the selection to the conversation. */
-type Menu = { x: number; y: number };
+/** Right-click menu on a cell (r, c), a row number (c null) or a column header (r null). */
+type Menu = { x: number; y: number; r: number | null; c: number | null };
 
-/** Virtualized (canvas), read-only sheet: change highlights, "ask AI" on a column. */
+/** Virtualized (canvas) sheet: manual edits, change highlights, "add to the conversation". */
 export default function SheetPreview({
   docId,
   sheet,
@@ -135,6 +148,9 @@ export default function SheetPreview({
   conditional,
   validations,
   diff,
+  editable = false,
+  readOnlyReason,
+  onEdit,
   onSelectionChange,
   selected = true,
   onPin,
@@ -151,7 +167,8 @@ export default function SheetPreview({
   const addedRows = useMemo(() => new Set(diff?.addedRows ?? []), [diff]);
   const addedCols = useMemo(() => new Set(diff?.addedCols ?? []), [diff]);
 
-  const dataCols = Math.max(colCount, 1);
+  const dataCols = Math.max(colCount + (editable ? PAD_COLS : 0), 1);
+  const displayRows = rowCount + (editable ? PAD_ROWS : 0);
 
   // Fetch the rows in view (plus a margin) whenever the view or the content version changes.
   const [visible, setVisible] = useState({ y: 0, height: 60 });
@@ -162,10 +179,10 @@ export default function SheetPreview({
   const [widths, setWidths] = useState<Record<string, number>>({});
   const columns = useMemo<GridColumn[]>(
     () => [
-      { id: "#", title: "", width: Math.max(44, String(rowCount).length * 9 + 18) },
+      { id: "#", title: "", width: Math.max(44, String(displayRows).length * 9 + 18) },
       ...Array.from({ length: dataCols }, (_, i) => ({ id: String(i), title: colLetter(i), width: widths[String(i)] ?? 120 })),
     ],
-    [dataCols, rowCount, widths],
+    [dataCols, displayRows, widths],
   );
 
   const getCellContent = useCallback(
@@ -211,15 +228,15 @@ export default function SheetPreview({
         kind: GridCellKind.Text,
         data: f ? `=${f}` : v === null ? "" : String(v),
         displayData: shown,
-        allowOverlay: false,
-        readonly: true,
+        allowOverlay: editable,
+        readonly: !editable,
         contentAlign: style?.align ?? (typeof v === "number" ? "right" : undefined),
         themeOverride: Object.keys(theme).length ? theme : undefined,
       };
     },
     // tick: re-render when fetched chunks arrive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations],
+    [cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations, editable],
   );
 
   // Copy needs every selected row, including ones never scrolled into view.
@@ -231,6 +248,39 @@ export default function SheetPreview({
       );
     },
     [store.ensure, getCellContent],
+  );
+
+  // ---- editing: typing, the overlay editor, paste, fill handle and Delete all arrive here
+  const commitCells = useCallback(
+    (cells: CellEdit[]) => {
+      if (!cells.length || !onEdit) return;
+      const span = {
+        r0: Math.min(...cells.map((x) => x.r)),
+        r1: Math.max(...cells.map((x) => x.r)),
+        c0: Math.min(...cells.map((x) => x.c)),
+        c1: Math.max(...cells.map((x) => x.c)),
+      };
+      store.patch(cells);
+      onEdit([{ kind: "setCells", cells }], cells.length === 1 ? `编辑 ${rangeLabel(span)}` : `编辑 ${rangeLabel(span)}（${cells.length} 格）`);
+    },
+    [store.patch, onEdit],
+  );
+  const onCellsEdited = useCallback(
+    (items: readonly EditListItem[]) => {
+      const cells: CellEdit[] = [];
+      for (const { location, value } of items) {
+        const [col, r] = location;
+        if (col === 0) continue;
+        const text = value.kind === GridCellKind.Text ? value.data : String((value as { data?: unknown }).data ?? "");
+        const parsed = parseInput(text);
+        const cur = cell(r, col - 1);
+        if (cur.loaded && parsed.v === cur.v && parsed.f === cur.f) continue; // unchanged
+        cells.push({ r, c: col - 1, ...parsed });
+      }
+      commitCells(cells);
+      return true;
+    },
+    [cell, commitCells],
   );
 
   // ---- selection (controlled: Glide needs this when we also listen to changes)
@@ -251,9 +301,9 @@ export default function SheetPreview({
     if (!range) return null;
     const r0 = range.y;
     const r1 = range.y + range.height - 1;
-    if (range.x === 0 && range.width === 1) return { r0, r1, c0: 0, c1: Math.max(0, colCount - 1) };
+    if (range.x === 0 && range.width === 1) return { r0, r1: Math.min(r1, displayRows - 1), c0: 0, c1: Math.max(0, colCount - 1) };
     return { r0, r1, c0: Math.max(0, range.x - 1), c1: Math.max(0, range.x + range.width - 2) };
-  }, [gridSelection, rowCount, colCount]);
+  }, [gridSelection, rowCount, colCount, displayRows]);
 
   const lastSent = useRef<string>("");
   /** The selection whose chip the user dismissed: not sent again until the grid selection changes. */
@@ -310,6 +360,59 @@ export default function SheetPreview({
     };
   }, [menu]);
 
+  /**
+   * Whether clearing `span` would change anything: false only when every cell in it is loaded and
+   * empty (a big or not-yet-loaded range counts as having content).
+   */
+  const hasContent = (span: SheetSelection) => {
+    if ((span.r1 - span.r0 + 1) * (span.c1 - span.c0 + 1) > 5000) return true;
+    for (let r = span.r0; r <= span.r1; r++)
+      for (let c = span.c0; c <= span.c1; c++) {
+        const info = cell(r, c);
+        if (!info.loaded || info.v !== null || info.f) return true;
+      }
+    return false;
+  };
+
+  /** The rows / columns a menu acts on: the selection when the click was inside it, else what was clicked. */
+  const menuSpan = (m: Menu) => {
+    const inRows = selection && m.r !== null && m.r >= selection.r0 && m.r <= selection.r1;
+    const inCols = selection && m.c !== null && m.c >= selection.c0 && m.c <= selection.c1;
+    return {
+      r0: inRows || m.r === null ? (selection?.r0 ?? 0) : m.r,
+      r1: inRows || m.r === null ? (selection?.r1 ?? 0) : m.r,
+      c0: inCols || m.c === null ? (selection?.c0 ?? 0) : m.c,
+      c1: inCols || m.c === null ? (selection?.c1 ?? 0) : m.c,
+    };
+  };
+
+  function runMenu(action: string) {
+    if (!menu) return;
+    const s = menuSpan(menu);
+    const nr = s.r1 - s.r0 + 1;
+    const nc = s.c1 - s.c0 + 1;
+    setMenu(null);
+    if (action === "pin") return onPin?.();
+    if (!onEdit) return;
+    switch (action) {
+      case "rowAbove":
+        return onEdit([{ kind: "insertRows", at: s.r0, count: nr }], `插入 ${nr} 行`);
+      case "rowBelow":
+        return onEdit([{ kind: "insertRows", at: s.r1 + 1, count: nr }], `插入 ${nr} 行`);
+      case "rowDelete":
+        return onEdit([{ kind: "deleteRows", at: s.r0, count: nr }], nr > 1 ? `删除第 ${s.r0 + 1}-${s.r1 + 1} 行` : `删除第 ${s.r0 + 1} 行`);
+      case "colLeft":
+        return onEdit([{ kind: "insertCols", at: s.c0, count: nc }], `插入 ${nc} 列`);
+      case "colRight":
+        return onEdit([{ kind: "insertCols", at: s.c1 + 1, count: nc }], `插入 ${nc} 列`);
+      case "colDelete":
+        return onEdit([{ kind: "deleteCols", at: s.c0, count: nc }], nc > 1 ? `删除 ${colLetter(s.c0)}-${colLetter(s.c1)} 列` : `删除 ${colLetter(s.c0)} 列`);
+      case "clear":
+        if (!hasContent(s)) return;
+        return onEdit([{ kind: "clearRange", ...s }], `清除 ${rangeLabel(s)}`);
+    }
+  }
+
   // ---- status strip: active cell content, previous value, selection size
   const active = gridSelection.current?.cell;
   const activeInfo = useMemo(() => {
@@ -339,6 +442,46 @@ export default function SheetPreview({
     return info.loaded ? violation(validations, at.r, at.c, info.v) : undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeInfo, validations, cell, tick]);
+
+  const commitFormulaBar = useCallback(
+    (text: string) => {
+      const at = activeInfo?.cell;
+      if (!at || !editable) return;
+      const parsed = parseInput(text);
+      const cur = cell(at.r, at.c);
+      if (cur.loaded && parsed.v === cur.v && parsed.f === cur.f) return;
+      commitCells([{ r: at.r, c: at.c, ...parsed }]);
+    },
+    [activeInfo, editable, cell, commitCells],
+  );
+
+  // ---- formatting (toolbar + ⌘B / ⌘I)
+  const activeStyle = useMemo(() => {
+    const at = activeInfo?.cell;
+    if (!at) return undefined;
+    const info = cell(at.r, at.c);
+    return info.loaded ? info.style : undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeInfo, cell, tick]);
+  const applyFormat = useCallback(
+    (style: CellStyle, what: string) => {
+      if (!selection || !editable || !onEdit) return;
+      onEdit([{ kind: "format", ...selection, style }], `${what} ${rangeLabel(selection)}`);
+    },
+    [selection, editable, onEdit],
+  );
+  const onGridKeyDown = useCallback(
+    (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; key: string; preventDefault: () => void; cancel?: () => void }) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || !editable) return;
+      const k = e.key.toLowerCase();
+      if (k === "b") applyFormat({ bold: !activeStyle?.bold }, activeStyle?.bold ? "取消加粗" : "加粗");
+      else if (k === "i") applyFormat({ italic: !activeStyle?.italic }, activeStyle?.italic ? "取消斜体" : "斜体");
+      else return;
+      e.preventDefault();
+      e.cancel?.();
+    },
+    [editable, applyFormat, activeStyle],
+  );
 
   const frozenRows = Math.min(freeze?.rows ?? 0, rowCount);
   const frozenCols = Math.min(freeze?.cols ?? 0, dataCols);
@@ -370,16 +513,19 @@ export default function SheetPreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {editable && <FormatBar style={activeStyle} disabled={!selection} onApply={applyFormat} />}
       <FormulaBar
         address={activeInfo?.address ?? ""}
         raw={activeInfo?.raw ?? ""}
         result={activeInfo?.result}
+        editable={Boolean(editable && activeInfo?.cell)}
+        onCommit={commitFormulaBar}
       />
       <div ref={gridBox} className="relative min-h-0 flex-1">
         <DataEditor
           ref={gridRef}
           columns={columns}
-          rows={rowCount}
+          rows={displayRows}
           getCellContent={getCellContent}
           onVisibleRegionChanged={(r) => setVisible((v) => (v.y === r.y && v.height === r.height ? v : { y: r.y, height: r.height }))}
           rowMarkers="none"
@@ -389,19 +535,36 @@ export default function SheetPreview({
           getCellsForSelection={getCellsForSelection}
           gridSelection={gridSelection}
           onGridSelectionChange={setGridSelection}
-          onPaste={false}
-          onDelete={() => false}
+          onCellsEdited={editable ? onCellsEdited : undefined}
+          onPaste={editable}
+          onDelete={() => {
+            // One clearRange op instead of an edit per cell (a whole column can be 100k cells).
+            if (!editable || !selection || !onEdit) return false;
+            const span = { ...selection, r1: Math.min(selection.r1, Math.max(0, rowCount - 1)), c1: Math.min(selection.c1, Math.max(0, colCount - 1)) };
+            if (span.r0 > span.r1 || span.c0 > span.c1 || !hasContent(span)) return false;
+            const n = (span.r1 - span.r0 + 1) * (span.c1 - span.c0 + 1);
+            if (n <= 5000) {
+              const cells: CellEdit[] = [];
+              for (let r = span.r0; r <= span.r1; r++) for (let c = span.c0; c <= span.c1; c++) cells.push({ r, c, v: null });
+              store.patch(cells);
+            }
+            onEdit([{ kind: "clearRange", ...span }], `清除 ${rangeLabel(span)}`);
+            return false;
+          }}
+          fillHandle={editable}
+          onKeyDown={onGridKeyDown}
           onColumnResize={(col, size) => setWidths((w) => ({ ...w, [col.id ?? ""]: size }))}
           onHeaderContextMenu={(col, e) => {
-            if (!onPin || col === 0) return;
+            if ((!onPin && !editable) || col === 0) return;
             e.preventDefault();
             // Right-clicking a column outside the selection selects that column first.
             if (!gridSelection.columns.hasIndex(col))
               setGridSelection({ columns: CompactSelection.fromSingleSelection(col), rows: CompactSelection.empty() });
-            setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY });
+            setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY, r: null, c: col - 1 });
           }}
           onCellContextMenu={([col, row], e) => {
-            if (!onPin || col === 0) return;
+            if (!onPin && !editable) return;
+            if (col === 0 && !editable) return;
             e.preventDefault();
             // Right-clicking outside the selection selects that cell first, as spreadsheets do.
             const r = gridSelection.current?.range;
@@ -412,7 +575,7 @@ export default function SheetPreview({
                 rows: CompactSelection.empty(),
                 current: { cell: [col, row], range: { x: col, y: row, width: 1, height: 1 }, rangeStack: [] },
               });
-            setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY });
+            setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY, r: row, c: col === 0 ? null : col - 1 });
           }}
           theme={dark ? darkTheme : lightTheme}
           width="100%"
@@ -437,19 +600,37 @@ export default function SheetPreview({
         {menu && (
           <div
             className="fixed z-50 min-w-40 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-            style={{ left: Math.min(menu.x, window.innerWidth - 180), top: Math.min(menu.y, window.innerHeight - 60) }}
+            style={{ left: Math.min(menu.x, window.innerWidth - 180), top: Math.min(menu.y, window.innerHeight - (editable ? 300 : 60)) }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
-              className="flex w-full items-center justify-between gap-4 rounded-sm px-2 py-1.5 text-left hover:bg-accent"
-              onClick={() => {
-                setMenu(null);
-                onPin?.();
-              }}
-            >
-              加入会话 <span className="text-xs text-muted-foreground">{MOD}L</span>
-            </button>
+            {menuItems(menu, Boolean(onPin), editable)
+              .filter(([k], i, arr) => !(k === "-" && (i === 0 || i === arr.length - 1 || arr[i - 1]![0] === "-")))
+              .map(([key, label], i) =>
+                key === "-" ? (
+                  <div key={`sep${i}`} className="my-1 h-px bg-border" />
+                ) : (
+                  <button
+                    key={key}
+                    type="button"
+                    className={cn(
+                      "flex w-full items-center justify-between gap-4 rounded-sm px-2 py-1.5 text-left hover:bg-accent",
+                      key.endsWith("Delete") && "text-destructive",
+                    )}
+                    onClick={() => runMenu(key)}
+                  >
+                    {label}
+                    {key === "pin" ? (
+                      <span className="text-xs text-muted-foreground">{MOD}L</span>
+                    ) : key === "rowDelete" || key === "colDelete" ? (
+                      (() => {
+                        const sp = menuSpan(menu);
+                        const n = key === "rowDelete" ? sp.r1 - sp.r0 + 1 : sp.c1 - sp.c0 + 1;
+                        return n > 1 ? <span className="text-xs text-muted-foreground">{n}</span> : null;
+                      })()
+                    ) : null}
+                  </button>
+                ),
+              )}
           </div>
         )}
       </div>
@@ -463,7 +644,9 @@ export default function SheetPreview({
             {activeInfo.address} 原值：{activeInfo.old}
           </span>
         ) : (
-          <span>只读预览 · 需要修改请告诉 AI</span>
+          <span className="min-w-0 truncate">
+            {editable ? "双击或直接输入编辑，右键插入/删除行列" : (readOnlyReason ?? "只读预览 · 需要修改请告诉 AI")}
+          </span>
         )}
         {selection && (selection.r1 > selection.r0 || selection.c1 > selection.c0) && (
           <span className="ml-auto shrink-0">
@@ -488,16 +671,191 @@ export default function SheetPreview({
   );
 }
 
-/** Address box + raw cell content (formulas as "=..."), read-only; the text can be selected and copied. */
-function FormulaBar({ address, raw, result }: { address: string; raw: string; result?: string }) {
+/** Context-menu entries: [action, label]; "-" is a separator. */
+function menuItems(m: Menu, canPin: boolean, editable: boolean): [string, string][] {
+  const items: [string, string][] = [];
+  if (canPin && (m.c !== null || m.r !== null)) items.push(["pin", "加入会话"]);
+  if (!editable) return items;
+  if (m.r !== null) items.push(["-", ""], ["rowAbove", "在上方插入行"], ["rowBelow", "在下方插入行"], ["rowDelete", "删除行"]);
+  if (m.c !== null) items.push(["-", ""], ["colLeft", "在左侧插入列"], ["colRight", "在右侧插入列"], ["colDelete", "删除列"]);
+  items.push(["-", ""], ["clear", "清除内容"]);
+  return items;
+}
+
+/** Address box + raw cell content (formulas as "=..."); editable like Excel's formula bar. */
+function FormulaBar({
+  address,
+  raw,
+  result,
+  editable,
+  onCommit,
+}: {
+  address: string;
+  raw: string;
+  result?: string;
+  editable: boolean;
+  onCommit: (text: string) => void;
+}) {
+  const [text, setText] = useState(raw);
+  const [focused, setFocused] = useState(false);
+  // Follow the active cell unless the user is typing here.
+  useEffect(() => {
+    if (!focused) setText(raw);
+  }, [raw, focused]);
   return (
     <div className="flex h-8 shrink-0 items-center gap-2 border-b px-2 text-xs">
       <span className="w-20 shrink-0 truncate rounded border bg-muted/40 px-1.5 py-0.5 text-center font-mono text-muted-foreground">
         {address || " "}
       </span>
       <span className="shrink-0 font-serif italic text-muted-foreground">fx</span>
-      <input data-formula-bar readOnly className="h-6 min-w-0 flex-1 bg-transparent font-mono outline-none" value={raw} spellCheck={false} />
-      {result !== undefined && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">= {result}</span>}
+      <input
+        data-formula-bar
+        readOnly={!editable}
+        className="h-6 min-w-0 flex-1 bg-transparent font-mono outline-none placeholder:text-muted-foreground/60"
+        value={text}
+        placeholder={editable ? "输入值或以 = 开头的公式，回车确认" : ""}
+        spellCheck={false}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false);
+          setText(raw);
+        }}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (!editable) return;
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            onCommit(text);
+            (e.target as HTMLInputElement).blur();
+          } else if (e.key === "Escape") {
+            setText(raw);
+            (e.target as HTMLInputElement).blur();
+          }
+        }}
+      />
+      {result !== undefined && !(focused && editable) && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">= {result}</span>}
+    </div>
+  );
+}
+
+const COLORS = ["000000", "595959", "C00000", "E36C09", "BF8F00", "00B050", "0070C0", "7030A0"];
+const FILLS = ["FFF2CC", "FCE4D6", "E2EFDA", "DDEBF7", "EDE7F6", "F2F2F2", "FFFF00", "FFC7CE"];
+const NUM_FORMATS: [string, string | null][] = [
+  ["常规", null],
+  ["数值 0.00", "0.00"],
+  ["千分位 1,234", "#,##0"],
+  ["千分位 1,234.00", "#,##0.00"],
+  ["百分比 12%", "0%"],
+  ["百分比 12.34%", "0.00%"],
+  ["货币 ¥1,234.00", "¥#,##0.00"],
+  ["日期 2026-01-31", "yyyy-mm-dd"],
+];
+
+/** Formatting toolbar acting on the current selection. */
+function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: boolean; onApply: (s: CellStyle, what: string) => void }) {
+  const [open, setOpen] = useState<"color" | "fill" | null>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = () => setOpen(null);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [open]);
+  const btn = (active: boolean) =>
+    cn("flex size-6 items-center justify-center rounded hover:bg-accent disabled:opacity-40 [&_svg]:size-3.5", active && "bg-accent text-foreground");
+  const swatches = (kind: "color" | "fill") => (
+    <div
+      className="absolute top-7 left-0 z-50 grid w-max grid-cols-4 gap-1 rounded-md border bg-popover p-1.5 shadow-md"
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      {(kind === "color" ? COLORS : FILLS).map((c) => (
+        <button
+          key={c}
+          type="button"
+          aria-label={`#${c}`}
+          className="size-5 rounded border"
+          style={{ background: `#${c}` }}
+          onClick={() => {
+            setOpen(null);
+            onApply(kind === "color" ? { color: c } : { fill: c }, kind === "color" ? "文字颜色" : "填充色");
+          }}
+        />
+      ))}
+      <button
+        type="button"
+        className="col-span-4 rounded px-1 py-0.5 text-left text-xs hover:bg-accent"
+        onClick={() => {
+          setOpen(null);
+          onApply(kind === "color" ? { color: null } : { fill: null }, kind === "color" ? "清除文字颜色" : "清除填充色");
+        }}
+      >
+        {kind === "color" ? "默认颜色" : "无填充"}
+      </button>
+    </div>
+  );
+  return (
+    <div className="flex h-8 shrink-0 items-center gap-0.5 border-b px-2 text-muted-foreground">
+      <button type="button" title={`加粗（${MOD}B）`} disabled={disabled} className={btn(Boolean(style?.bold))} onClick={() => onApply({ bold: !style?.bold }, style?.bold ? "取消加粗" : "加粗")}>
+        <Bold />
+      </button>
+      <button type="button" title={`斜体（${MOD}I）`} disabled={disabled} className={btn(Boolean(style?.italic))} onClick={() => onApply({ italic: !style?.italic }, style?.italic ? "取消斜体" : "斜体")}>
+        <Italic />
+      </button>
+      <div className="relative">
+        <button type="button" title="文字颜色" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "color" ? null : "color")}>
+          <Baseline style={style?.color ? { color: `#${style.color}` } : undefined} />
+        </button>
+        {open === "color" && swatches("color")}
+      </div>
+      <div className="relative">
+        <button type="button" title="填充色" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "fill" ? null : "fill")}>
+          <PaintBucket style={style?.fill ? { color: `#${style.fill}` } : undefined} />
+        </button>
+        {open === "fill" && swatches("fill")}
+      </div>
+      <span className="mx-1 h-4 w-px bg-border" />
+      {(
+        [
+          ["left", AlignLeft, "左对齐"],
+          ["center", AlignCenter, "居中"],
+          ["right", AlignRight, "右对齐"],
+        ] as const
+      ).map(([a, Icon, label]) => (
+        <button
+          key={a}
+          type="button"
+          title={label}
+          disabled={disabled}
+          className={btn(style?.align === a)}
+          onClick={() => onApply({ align: style?.align === a ? null : a }, label)}
+        >
+          <Icon />
+        </button>
+      ))}
+      <span className="mx-1 h-4 w-px bg-border" />
+      <select
+        title="数字格式"
+        disabled={disabled}
+        className="h-6 rounded bg-transparent px-1 text-xs outline-none hover:bg-accent disabled:opacity-40"
+        value={style?.numFmt ?? ""}
+        onChange={(e) => {
+          const fmt = NUM_FORMATS.find(([, f]) => (f ?? "") === e.target.value);
+          if (fmt) onApply({ numFmt: fmt[1] }, `数字格式「${fmt[0].split(" ")[0]}」`);
+        }}
+      >
+        {NUM_FORMATS.map(([label, f]) => (
+          <option key={label} value={f ?? ""}>
+            {label}
+          </option>
+        ))}
+        {style?.numFmt && !NUM_FORMATS.some(([, f]) => f === style.numFmt) && <option value={style.numFmt}>{style.numFmt}</option>}
+      </select>
+      <button type="button" title="清除格式" disabled={disabled} className={btn(false)} onClick={() => onApply({ clear: true }, "清除格式")}>
+        <RemoveFormatting />
+      </button>
     </div>
   );
 }

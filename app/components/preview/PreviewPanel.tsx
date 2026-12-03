@@ -1,17 +1,17 @@
-import { AlertCircle, Columns2, Download, Ellipsis, FileSpreadsheet, History, Loader2, Redo2, Save, Undo2 } from "lucide-react";
+import { AlertCircle, Columns2, Download, Ellipsis, FileSpreadsheet, History, Loader2, Plus, Redo2, Save, Undo2 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { bridge, type DocMeta, type DocPreview, type MenuCommand } from "@/lib/bridge";
+import { bridge, type DocMeta, type DocPreview, type DraftOp, type MenuCommand } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientApp";
 import { isMac, MOD } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
 import { changeSummary, changeTime, HistoryPanel, isMark, type HistorySelection } from "./HistoryPanel";
 import { SaveConflictDialog } from "./SaveConflictDialog";
-import type { SheetSelection } from "./SheetPreview";
+import type { SheetOp, SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
 const DocxPreview = lazy(() => import("./DocxPreview"));
@@ -247,6 +247,42 @@ function PreviewPanelImpl({
     [doc, sheetName, onSelectionChange],
   );
 
+  /**
+   * A manual edit in the sheet. Not an "operation" (no busy state): edits follow one another while
+   * typing. The draft-change notification reloads the preview; an error reloads it too (the grid
+   * may show an optimistic value that didn't apply).
+   */
+  const applyOps = useCallback(
+    async (ops: DraftOp[], label: string) => {
+      if (!doc || !bridge) return;
+      try {
+        await bridge.drafts.apply(doc.id, label, ops);
+      } catch (e) {
+        flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+        await loadRef.current();
+      }
+    },
+    [doc, flash],
+  );
+  const onSheetEdit = useCallback(
+    (ops: SheetOp[], label: string) => {
+      if (!sheetName) return;
+      void applyOps(ops.map((o) => ({ ...o, sheet: sheetName }) as DraftOp), label);
+    },
+    [sheetName, applyOps],
+  );
+  /** Why the sheet can't be edited right now (undefined: it can). */
+  const readOnlyReason = !doc
+    ? ""
+    : doc.external
+      ? "临时引用的文件只能查看；需要修改请先导入工作区"
+      : aiBusy
+        ? "AI 正在修改，完成后可以编辑"
+        : busy
+          ? "正在处理…"
+          : undefined;
+  const editable = Boolean(excel) && readOnlyReason === undefined;
+
   const undo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.undo(doc.id)), [doc, mutate]);
   const redo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.redo(doc.id)), [doc, mutate]);
 
@@ -396,7 +432,7 @@ function PreviewPanelImpl({
               </IconButton>
             </>
           )}
-          {drafted && mode !== "clean" && !picked && (
+          {drafted && mode !== "clean" && !picked && drafted.draft.entries.some((e) => e.author === "agent") && (
             <IconButton label={`${split ? "切换为内联视图" : "左右并排对比修改"}（${MOD}\\）`} onClick={() => setSplit(!split)}>
               <Columns2 className={cn(split && "text-primary")} />
             </IconButton>
@@ -618,6 +654,9 @@ function PreviewPanelImpl({
                     validations={excel.validations}
                     colCount={excel.colCount}
                     diff={excel.diff}
+                    editable={editable}
+                    readOnlyReason={readOnlyReason}
+                    onEdit={onSheetEdit}
                     onSelectionChange={onSheetSelection}
                     selected={hasSelection}
                     onPin={onPinSelection}
@@ -626,7 +665,15 @@ function PreviewPanelImpl({
                   />
                 </Suspense>
               </div>
-              <SheetTabs sheets={excel.sheets} active={excel.sheet} onSelect={setSheet} />
+              <SheetTabs
+                sheets={excel.sheets}
+                active={excel.sheet}
+                editable={editable}
+                onSelect={setSheet}
+                onOp={(op, label, next) => {
+                  void applyOps([op], label).then(() => next !== undefined && setSheet(next));
+                }}
+              />
             </>
           ) : null}
         </div>
@@ -645,25 +692,152 @@ function PreviewPanelImpl({
 
 type SheetInfo = ExcelPreview["sheets"][number];
 
-/** Bottom sheet tabs (switch only; sheets are added, renamed and deleted by the AI). */
-function SheetTabs({ sheets, active, onSelect }: { sheets: SheetInfo[]; active: string; onSelect: (name: string) => void }) {
+type SheetMenu = { x: number; y: number; name: string };
+
+/** Bottom sheet tabs: switch; when editable also add, rename (double-click), duplicate, move and delete. */
+function SheetTabs({
+  sheets,
+  active,
+  editable,
+  onSelect,
+  onOp,
+}: {
+  sheets: SheetInfo[];
+  active: string;
+  editable: boolean;
+  onSelect: (name: string) => void;
+  /** `next`: the sheet to show once the op applied (a new, renamed or neighbouring one). */
+  onOp: (op: DraftOp, label: string, next?: string) => void;
+}) {
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [menu, setMenu] = useState<SheetMenu | null>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("blur", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("blur", close);
+    };
+  }, [menu]);
+  // Editing turned off (the AI started): drop a rename or menu in progress.
+  useEffect(() => {
+    if (editable) return;
+    setRenaming(null);
+    setMenu(null);
+  }, [editable]);
+
+  const freeName = (base: string) => {
+    const taken = new Set(sheets.map((s) => s.name.toLowerCase()));
+    for (let i = 1; ; i++) {
+      const n = i === 1 && base !== "工作表" ? base : `${base}${i}`;
+      if (!taken.has(n.toLowerCase())) return n;
+    }
+  };
+  // Enter and the blur that follows when the input unmounts would both rename: handle it once.
+  const renamingRef = useRef<string | null>(null);
+  renamingRef.current = renaming;
+  const rename = (from: string, to: string) => {
+    if (renamingRef.current !== from) return;
+    renamingRef.current = null;
+    setRenaming(null);
+    const name = to.trim();
+    if (name && name !== from) onOp({ kind: "renameSheet", sheet: from, name }, `重命名工作表「${from}」为「${name}」`, from === active ? name : undefined);
+  };
+  const run = (action: string, name: string) => {
+    setMenu(null);
+    const i = sheets.findIndex((s) => s.name === name);
+    if (action === "rename") setRenaming(name);
+    else if (action === "duplicate") {
+      const copy = freeName(`${name} 副本`);
+      onOp({ kind: "duplicateSheet", sheet: name, name: copy }, `复制工作表「${name}」`, copy);
+    } else if (action === "left" && i > 0) onOp({ kind: "moveSheet", sheet: name, to: i - 1 }, `移动工作表「${name}」`);
+    else if (action === "right" && i < sheets.length - 1) onOp({ kind: "moveSheet", sheet: name, to: i + 1 }, `移动工作表「${name}」`);
+    else if (action === "delete") {
+      if (sheets.length <= 1) return void window.alert("至少要保留一个工作表");
+      if (window.confirm(`删除工作表「${name}」？之后可以撤销。`))
+        onOp({ kind: "deleteSheet", sheet: name }, `删除工作表「${name}」`, name === active ? sheets[i === 0 ? 1 : i - 1]?.name : undefined);
+    }
+  };
+
   return (
     <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-t bg-muted/30 px-2 py-1">
-      {sheets.map((s) => (
+      {sheets.map((s) =>
+        renaming === s.name ? (
+          <input
+            key={s.name}
+            autoFocus
+            defaultValue={s.name}
+            maxLength={31}
+            className="w-28 shrink-0 rounded border bg-background px-2 py-0.5 text-xs outline-none"
+            onFocus={(e) => e.target.select()}
+            onBlur={(e) => rename(s.name, e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) rename(s.name, (e.target as HTMLInputElement).value);
+              else if (e.key === "Escape") setRenaming(null);
+            }}
+          />
+        ) : (
+          <button
+            key={s.name}
+            type="button"
+            onClick={() => onSelect(s.name)}
+            onDoubleClick={() => editable && setRenaming(s.name)}
+            onContextMenu={(e) => {
+              if (!editable) return;
+              e.preventDefault();
+              setMenu({ x: e.clientX, y: e.clientY, name: s.name });
+            }}
+            className={cn(
+              "shrink-0 rounded px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent",
+              s.name === active && "bg-background font-medium text-foreground shadow-xs",
+              s.hidden && "italic opacity-60",
+            )}
+            title={`${s.rowCount} 行 × ${s.colCount} 列${editable ? "（双击重命名，右键更多操作）" : ""}`}
+          >
+            {s.name}
+          </button>
+        ),
+      )}
+      {editable && (
         <button
-          key={s.name}
           type="button"
-          onClick={() => onSelect(s.name)}
-          className={cn(
-            "shrink-0 rounded px-2.5 py-1 text-xs text-muted-foreground hover:bg-accent",
-            s.name === active && "bg-background font-medium text-foreground shadow-xs",
-            s.hidden && "italic opacity-60",
-          )}
-          title={`${s.rowCount} 行 × ${s.colCount} 列`}
+          aria-label="新建工作表"
+          title="新建工作表"
+          className="ml-0.5 flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent"
+          onClick={() => {
+            const name = freeName("工作表");
+            onOp({ kind: "addSheet", sheet: name }, `新建工作表「${name}」`, name);
+          }}
         >
-          {s.name}
+          <Plus className="size-3.5" />
         </button>
-      ))}
+      )}
+      {menu && (
+        <div
+          className="fixed z-50 min-w-32 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+          style={{ left: Math.min(menu.x, window.innerWidth - 150), top: Math.max(8, menu.y - 190) }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          {[
+            ["rename", "重命名"],
+            ["duplicate", "复制"],
+            ["left", "左移"],
+            ["right", "右移"],
+            ["delete", "删除"],
+          ].map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              className={cn("flex w-full rounded-sm px-2 py-1.5 text-left hover:bg-accent", k === "delete" && "text-destructive")}
+              onClick={() => run(k!, menu.name)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

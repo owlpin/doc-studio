@@ -226,6 +226,11 @@ export type DocStudioBridge = {
   onExternalImported(cb: (info: ExternalImport) => void): () => void;
   onExternalError(cb: (message: string) => void): () => void;
   drafts: {
+    /**
+     * A manual edit in the spreadsheet preview. Shown at once; written to the file (one history entry
+     * per batch) once the user pauses. Returns the change's id.
+     */
+    apply(docId: string, label: string, ops: DraftOp[]): Promise<string>;
     /** Back to the content before the latest change (recorded in the history too). */
     undo(docId: string): Promise<DocMeta>;
     /** Take back the last undo. */

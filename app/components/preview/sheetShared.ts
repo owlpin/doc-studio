@@ -59,6 +59,19 @@ export function formatValue(v: Cell, numFmt?: string): string {
   return v;
 }
 
+/** A typed cell: value, or formula (without "=") whose value the draft computes. */
+export type CellEdit = { r: number; c: number; v: Cell; f?: string };
+
+/** Typed text -> cell, the way Excel reads input. */
+export function parseInput(text: string): { v: Cell; f?: string } {
+  const t = text.trim();
+  if (t === "") return { v: null };
+  if (t.startsWith("=") && t.length > 1) return { v: null, f: t.slice(1) };
+  if (/^[-+]?(\d+|\d{1,3}(,\d{3})+)(\.\d+)?$/.test(t)) return { v: Number(t.replace(/,/g, "")) };
+  if (/^(true|false)$/i.test(t)) return { v: t.toLowerCase() === "true" };
+  return { v: text };
+}
+
 /** Previous value for the status line; quoted when whitespace is what changed. */
 export function showOld(v: Cell): string {
   if (v === null || v === "") return "（空）";
@@ -177,6 +190,24 @@ export function useRowStore(p: RowStoreParams) {
     return { loaded: true, v: ch.rows[r - idx * CHUNK]?.[c] ?? null, f: ch.formulas.get(key), style: ch.styles.get(key) };
   }, []);
 
-  return { cell, ensure, tick };
+  /** Show edits right away; the next preview revision replaces them with the draft's real content. */
+  const patch = useCallback((cells: CellEdit[]) => {
+    for (const x of cells) {
+      const idx = Math.floor(x.r / CHUNK);
+      let ch = chunks.current.get(idx);
+      if (!ch && x.r >= latest.current.rowCount)
+        chunks.current.set(idx, (ch = { rev: latest.current.rev, rows: [], formulas: new Map(), styles: new Map() }));
+      if (!ch) continue;
+      const i = x.r - idx * CHUNK;
+      while (ch.rows.length <= i) ch.rows.push([]);
+      const row = (ch.rows[i] = [...ch.rows[i]!]);
+      row[x.c] = x.v;
+      if (x.f) ch.formulas.set(`${x.r}:${x.c}`, x.f);
+      else ch.formulas.delete(`${x.r}:${x.c}`);
+    }
+    setTick((t) => t + 1);
+  }, []);
+
+  return { cell, ensure, patch, tick };
 }
 

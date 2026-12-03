@@ -186,3 +186,36 @@ describe("8. the file's data validations follow inserted and deleted rows", () =
     expect(model.A4.type).toBe("list");
   });
 });
+
+describe("deleted rows leave no empty rows behind", () => {
+  it("the saved sheet is shorter, so reading it back shows the new row count", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["h", "v"], ["a", 1], ["b", 2], ["c", 3], ["d", 4]]);
+      ws.getRow(5).height = 30;
+    });
+    await add(docId, [{ kind: "deleteRows", sheet: "S", at: 1, count: 2 }]);
+    await drafts().save(docId);
+    const s = new DocumentStore();
+    const { readWorkbook } = await import("../agent/lib/formats/excel/read");
+    const sheet = (await readWorkbook(s.filePath(await s.get(docId)))).sheets[0]!;
+    expect(sheet.rows.map((r) => r[0])).toEqual(["h", "c", "d"]);
+    const ws = (await openDoc(docId)).getWorksheet("S")!;
+    expect(ws.rowCount).toBe(3);
+    // The last row's height moved up with it.
+    expect(ws.getRow(3).height).toBe(30);
+  });
+
+  it("deleted columns don't leave empty cells past the new last column", async () => {
+    const docId = await importWorkbook((wb) => {
+      wb.addWorksheet("S").addRows([["a", "b", "c", "d"], [1, 2, 3, 4]]);
+    });
+    await add(docId, [{ kind: "deleteCols", sheet: "S", at: 1, count: 2 }]);
+    await drafts().save(docId);
+    const s = new DocumentStore();
+    const { readWorkbook } = await import("../agent/lib/formats/excel/read");
+    const sheet = (await readWorkbook(s.filePath(await s.get(docId)))).sheets[0]!;
+    expect(sheet.colCount).toBe(2);
+    expect(sheet.rows).toEqual([["a", "d"], [1, 4]]);
+  });
+});

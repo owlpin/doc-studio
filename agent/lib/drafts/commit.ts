@@ -416,6 +416,13 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
     prevRowStyles = rowStyles;
     if (ro !== null && heights.get(ro + 1)) ws.getRow(r + 1).height = heights.get(ro + 1)!;
   });
+  // Rows past the new end (left by deleted rows) were cleared above; drop them, or the file keeps
+  // empty <row> elements and its old dimension, and reads back with the old row count. ExcelJS's
+  // spliceRows leaves trailing rows in place, so cut its row list (index = row number - 1).
+  const rowList = (ws as unknown as { _rows: ({ _cells: unknown[] } | undefined)[] })._rows;
+  if (rowList.length > fs.rows.length) rowList.length = fs.rows.length;
+  // Likewise cells past the new last column (left by deleted columns; index = column number - 1).
+  for (const row of rowList) if (row && row._cells.length > fs.colCount) row._cells.length = fs.colCount;
 
   for (let c = 0; c < fs.colCount; c++) {
     const co = fs.colOrigin[c];
