@@ -58,20 +58,18 @@ export function startMention(text: string, caret: number): { text: string; caret
   return { text: before + lead + text.slice(caret), caret: caret + lead.length };
 }
 
-/** `folded`: on an original, how many of its derived files are left out (shown once the query matches them). */
-export type MentionRow<T> = { doc: T; child: boolean; folded?: number };
+export type MentionRow<T> = { doc: T; child: boolean };
 
 /**
  * The picker's rows, grouped like the document panel: each original, then its derived files indented.
  * A group shows when any of its documents matches (its original always heads it, for context);
- * the open document's group first, then the newest originals. With no query, only the open
- * document's group (and `showId`'s) lists its derived files: the others say how many they fold.
+ * the open document's group first, then the newest originals. Derived files are always listed
+ * (with a query, only the ones that match).
  */
 export function groupDocs<T extends MentionDoc & { rootId?: string }>(
   docs: T[],
   query: string,
   activeId?: string | null,
-  showId?: string,
 ): MentionRow<T>[] {
   const q = query.toLowerCase();
   const hit = (d: T) => d.name.toLowerCase().includes(q);
@@ -81,8 +79,6 @@ export function groupDocs<T extends MentionDoc & { rootId?: string }>(
   for (const d of docs) members.set(rootOf(d), [...(members.get(rootOf(d)) ?? []), d]);
   const active = docs.find((d) => d.id === activeId);
   const activeRoot = active ? rootOf(active) : undefined;
-  const shown = docs.find((d) => d.id === showId);
-  const unfolded = new Set([activeRoot, shown && rootOf(shown)]);
   return [...members.entries()]
     .map(([id, all]) => ({ root: all.find((d) => d.id === id)!, children: all.filter((d) => d.id !== id) }))
     .filter((g) => hit(g.root) || g.children.some(hit))
@@ -90,10 +86,7 @@ export function groupDocs<T extends MentionDoc & { rootId?: string }>(
       (a, b) =>
         Number(b.root.id === activeRoot) - Number(a.root.id === activeRoot) || (b.root.createdAt ?? "").localeCompare(a.root.createdAt ?? ""),
     )
-    .flatMap((g) => {
-      if (!q && !unfolded.has(g.root.id) && g.children.length > 0) return [{ doc: g.root, child: false, folded: g.children.length }];
-      return [{ doc: g.root, child: false }, ...g.children.filter((d) => !q || hit(d)).map((doc) => ({ doc, child: true }))];
-    });
+    .flatMap((g) => [{ doc: g.root, child: false }, ...g.children.filter((d) => !q || hit(d)).map((doc) => ({ doc, child: true }))]);
 }
 
 /**

@@ -41,7 +41,7 @@ export function MentionPicker({
       <div className="px-2 pt-1 pb-1.5 text-[11px] text-muted-foreground">引用文件 · ↑↓ 选择，回车确认，Esc 取消</div>
       <div ref={list} className="max-h-72 overflow-y-auto">
         {rows.length === 0 && <div className="px-2 py-1.5 text-sm text-muted-foreground">没有匹配的文件</div>}
-        {rows.map(({ doc: d, child, folded }, i) => {
+        {rows.map(({ doc: d, child }, i) => {
           const { Icon, color } = docIcon(d.format);
           const fullSummary = d.source.kind === "derived" ? d.source.summary : undefined;
           // As in the document panel: only derived files under their original say what made them.
@@ -54,11 +54,6 @@ export function MentionPicker({
               <Icon className={cn("shrink-0", color, child ? "size-3.5" : "size-4")} />
               <FileName name={name} className={cn(child && "text-xs")} />
               {summary && <span className="ml-auto max-w-[45%] shrink-0 truncate pl-2 text-xs text-muted-foreground">{summary}</span>}
-              {folded ? (
-                <span className="ml-auto shrink-0 rounded bg-foreground/[0.06] px-1 text-[10px] leading-4 text-muted-foreground" title="输入名字可搜到衍生文件">
-                  {folded} 个衍生
-                </span>
-              ) : null}
             </button>
           );
           // Versions sit under their original, as in the document panel.
