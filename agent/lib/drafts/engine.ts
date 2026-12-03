@@ -22,11 +22,14 @@ export type SheetState = SheetGrid & {
   sheetOrigin: string | null;
   /** For a duplicated sheet: the starting-state sheet it was copied from (rows/cols index into it). */
   copiedFrom?: string | null;
-  /** Frozen panes set in the draft (undefined: whatever the file has). */
+  /** Frozen panes: the file's, or as set in the draft (undefined: none). */
   freeze?: { rows: number; cols: number };
-  /** Conditional formats added in the draft (ranges follow row/column inserts and deletes). */
+  /**
+   * Conditional formats: the file's (of the kinds the draft can add) and the draft's. Ranges follow
+   * row/column inserts and deletes. Written back only when they differ from the starting state's.
+   */
   conditional?: ConditionalFormat[];
-  /** Data validations added in the draft (ranges follow row/column inserts and deletes). */
+  /** Data validations, like `conditional`. */
   validations?: DataValidation[];
 };
 

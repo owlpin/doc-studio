@@ -3,6 +3,7 @@ import { isExcelError } from "../formats/excel/expr";
 import { withFuturePrefixes } from "../formats/excel/formula-compat";
 import type { Cell } from "../formats/excel/read";
 import { gridToCsv, safeSheetName, toDate } from "../formats/excel/write";
+import { cfRule, dvRule, sqrefRects, type RawCfRule } from "../formats/excel/rules";
 import type { DraftState, SheetState } from "./engine";
 
 type ExcelJS = typeof import("exceljs");
@@ -101,11 +102,15 @@ export async function writeDraft(opts: {
         if (v !== null || fs.formulas[r]?.[c]) writeValue(ws.getCell(r + 1, c + 1), v, fs.formulas[r]?.[c], undefined);
       }));
       if (fs.hidden) ws.state = "hidden";
-      applyStyles(ws, fs);
+      applyStyles(ws, fs, undefined);
       continue;
     }
     used.add(ws);
     placed.push({ ws, name: fs.name });
+    // Rules the draft changed: the file's rules of our kinds are taken out here and written back
+    // from the draft (which has them, moved with their rows and columns) by applyStyles.
+    if (!sameRules(bs.conditional, fs.conditional)) dropOurConditional(ws, bs);
+    if (!sameRules(bs.validations, fs.validations)) dropOurValidations(ws, bs);
     const identity =
       fs.rowOrigin.length === bs.rows.length &&
       fs.colCount === bs.colCount &&
@@ -114,7 +119,7 @@ export async function writeDraft(opts: {
     if (ws === origin) fates.push({ from: fs.sheetOrigin!, to: safeSheetName(fs.name), restructured: !identity });
     if (identity) patchCells(ws, bs, fs, writeValue);
     else warnings.push(...rebuildSheet(ws, bs, fs, writeValue));
-    applyStyles(ws, fs);
+    applyStyles(ws, fs, bs);
   }
   for (const ws of [...source.values()]) if (!used.has(ws)) wb.removeWorksheet(ws.id);
   if (patching) retargetDefinedNames(wb, base, final, new Set(source.keys()));
@@ -189,12 +194,82 @@ function applyValidations(ws: Worksheet, fs: SheetState) {
   }
 }
 
-function applyStyles(ws: Worksheet, fs: SheetState) {
-  applyConditional(ws, fs);
-  applyValidations(ws, fs);
-  if (fs.freeze) {
-    const { rows, cols } = fs.freeze;
-    ws.views = rows || cols ? [{ state: "frozen", xSplit: cols, ySplit: rows, topLeftCell: `${colLetterOf(cols)}${rows + 1}` }] : [{ state: "normal" }];
+const sameRules = (a: unknown, b: unknown) => JSON.stringify(a ?? []) === JSON.stringify(b ?? []);
+
+type ExcelCfRule = { type?: string; operator?: string; formulae?: unknown[]; style?: Record<string, any> };
+
+/** An ExcelJS conditional-format rule in the shared raw form (see formats/excel/rules). */
+function rawCf(rule: ExcelCfRule): RawCfRule {
+  const st = rule.style ?? {};
+  const out: RawCfRule = { type: rule.type ?? "", operator: rule.operator, formulae: (rule.formulae ?? []).map(String) };
+  if (st.border || st.numFmt || st.alignment || st.protection) out.extra = true;
+  const font = st.font as Record<string, any> | undefined;
+  if (font) {
+    for (const [k, v] of Object.entries(font)) if (v && k !== "bold" && k !== "color") out.extra = true;
+    if (font.bold) out.bold = true;
+    if (font.color) {
+      const argb = typeof font.color.argb === "string" ? font.color.argb : undefined;
+      if (argb && /^([0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}$/.test(argb)) out.color = argb.slice(-6).toUpperCase();
+      else out.extra = true;
+    }
+  }
+  const fill = st.fill as Record<string, any> | undefined;
+  if (fill) {
+    const argb = typeof fill.bgColor?.argb === "string" ? fill.bgColor.argb : undefined;
+    if (fill.type === "pattern" && argb && /^([0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}$/.test(argb)) out.fill = argb.slice(-6).toUpperCase();
+    else out.extra = true;
+  }
+  return out;
+}
+
+const ruleKey = (rect: { r0: number; r1: number; c0: number; c1: number }, rule: unknown) => `${rect.r0},${rect.r1},${rect.c0},${rect.c1}|${JSON.stringify(rule)}`;
+
+/** Take out the file's conditional formats that the starting state has (our kinds). */
+function dropOurConditional(ws: Worksheet, bs: SheetState) {
+  const internal = ws as unknown as { conditionalFormattings?: { ref: string; rules: ExcelCfRule[] }[] };
+  if (!internal.conditionalFormattings?.length || !bs.conditional?.length) return;
+  const known = new Set(bs.conditional.map(({ r0, r1, c0, c1, ...rule }) => ruleKey({ r0, r1, c0, c1 }, rule)));
+  internal.conditionalFormattings = internal.conditionalFormattings
+    .map((cf) => {
+      const rects = sqrefRects(cf.ref);
+      const rules = cf.rules.filter((r) => {
+        const rule = cfRule(rawCf(r));
+        return !(rule && rects?.every((rect) => known.has(ruleKey(rect, rule))));
+      });
+      return { ...cf, rules };
+    })
+    .filter((cf) => cf.rules.length);
+}
+
+/** Take out the file's data validations that the starting state has (our kinds). */
+function dropOurValidations(ws: Worksheet, bs: SheetState) {
+  const dv = (ws as unknown as { dataValidations?: { model: Record<string, { type?: string; operator?: string; formulae?: (string | number)[] } | undefined> } }).dataValidations;
+  if (!dv?.model || !bs.validations?.length) return;
+  for (const [addr, v] of Object.entries(dv.model)) {
+    const rects = v ? sqrefRects(addr.replace(/^.*!/, "")) : undefined;
+    const rule = v ? dvRule({ type: v.type, operator: v.operator, formulae: v.formulae ?? [] }) : undefined;
+    if (!rects || !rule) continue;
+    const key = JSON.stringify(rule);
+    const inside = (x: { r0: number; r1: number; c0: number; c1: number }) =>
+      bs.validations!.some((b) => b.r0 <= x.r0 && b.r1 >= x.r1 && b.c0 <= x.c0 && b.c1 >= x.c1 && JSON.stringify(b.rule) === key);
+    if (rects.every(inside)) delete dv.model[addr];
+  }
+}
+
+/**
+ * The draft's sheet-level formatting: conditional formats and data validations when they differ
+ * from the starting state `bs` (all of them for a new sheet), frozen panes likewise; then cell styles.
+ */
+function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined) {
+  if (!bs || !sameRules(bs.conditional, fs.conditional)) applyConditional(ws, fs);
+  if (!bs || !sameRules(bs.validations, fs.validations)) applyValidations(ws, fs);
+  if (JSON.stringify(fs.freeze ?? null) !== JSON.stringify(bs?.freeze ?? null)) {
+    const { rows, cols } = fs.freeze ?? { rows: 0, cols: 0 };
+    // Keep the view's other settings (zoom, gridlines, selection).
+    const { xSplit: _x, ySplit: _y, topLeftCell: _t, ...view } = (ws.views?.[0] ?? {}) as Record<string, unknown>;
+    ws.views = [
+      (rows || cols ? { ...view, state: "frozen", xSplit: cols, ySplit: rows, topLeftCell: `${colLetterOf(cols)}${rows + 1}` } : { ...view, state: "normal" }) as never,
+    ];
   }
   fs.styles.forEach((rec, r) => {
     if (!rec) return;
@@ -460,8 +535,9 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
   }
   shiftDataValidations(ws, rowAt, colAt);
   if (dropped.length) warnings.push(`工作表「${fs.name}」的合并单元格 ${dropped.slice(0, 5).join("、")} 因行列变化已取消合并`);
-  const cf = (ws as unknown as { conditionalFormattings?: unknown[] }).conditionalFormattings;
-  if (cf?.length) warnings.push(`工作表「${fs.name}」的条件格式按原区域保留，行列变化后请在 Excel 中核对范围`);
+  // Our kinds of rules move with the draft; others stay where they were.
+  const cf = (ws as unknown as { conditionalFormattings?: { rules: ExcelCfRule[] }[] }).conditionalFormattings;
+  if (cf?.some((x) => x.rules.some((r) => !cfRule(rawCf(r))))) warnings.push(`工作表「${fs.name}」的条件格式按原区域保留，行列变化后请在 Excel 中核对范围`);
   return warnings;
 }
 

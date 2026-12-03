@@ -14,7 +14,7 @@ const actionSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("style"),
     range,
-    style: cellStyleSchema.describe("要设置的格式；去掉填充用 fill: 'none'，去掉文字颜色用 color: 'auto'，去掉对齐用 align: 'general'，clear: true 表示清除全部格式（字段设为 null 只撤回本次未保存的设置，不会去掉文件里已有的格式）"),
+    style: cellStyleSchema.describe("要设置的格式；去掉填充用 fill: 'none'，去掉文字颜色用 color: 'auto'，去掉对齐用 align: 'general'，去掉数字格式用 numFmt: 'General'，clear: true 表示清除全部格式（字段设为 null 只撤回本次未保存的设置，不会去掉文件里已有的格式）"),
   }),
   z.object({
     type: z.literal("conditional"),

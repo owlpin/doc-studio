@@ -82,8 +82,8 @@ export default defineTool({
         `${out.nextCol ? `（列过多，只读了前 ${out.columns.length} 列，从 ${out.nextCol} 列继续读取）` : ""}\n${toMarkdownTable(cols, rows)}` +
         (out.formulas.length ? `\n公式：\n${out.formulas.join("\n")}` : "") +
         (out.styles.length ? `\n草稿中设置的格式：\n${out.styles.join("\n")}` : "") +
-        (out.conditional.length ? `\n草稿中添加的条件格式：\n${listed(out.conditional)}` : "") +
-        (out.validations.length ? `\n草稿中添加的数据验证：\n${listed(out.validations)}` : "") +
+        (out.conditional.length ? `\n条件格式：\n${listed(out.conditional)}` : "") +
+        (out.validations.length ? `\n数据验证：\n${listed(out.validations)}` : "") +
         (out.freeze ? `\n冻结窗格：前 ${out.freeze.rows} 行、前 ${out.freeze.cols} 列` : ""),
     };
   },

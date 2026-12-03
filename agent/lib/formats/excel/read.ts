@@ -2,7 +2,9 @@ import { randomBytes } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import v8 from "node:v8";
+import type { ConditionalFormat, DataValidation } from "../../drafts/ops";
 import { colLetter } from "./a1";
+import { parseConditional, parseDxfs, parseFreeze, parseValidations } from "./rules";
 
 export type Cell = string | number | boolean | null;
 
@@ -24,6 +26,12 @@ export type SheetGrid = {
    * `rows` like `formulas`. Sparse; undefined for CSV.
    */
   fileStyles?: (Record<number, FileStyle> | undefined)[];
+  /** Frozen panes in the file. */
+  freeze?: { rows: number; cols: number };
+  /** The file's conditional formats of the kinds the draft can add (others are left out). */
+  conditional?: ConditionalFormat[];
+  /** The file's data validations of the kinds the draft can add (others are left out). */
+  validations?: DataValidation[];
 };
 
 /**
@@ -42,7 +50,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 5;
+const GRID_FORMAT = 6;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -111,14 +119,14 @@ async function persist(filePath: string, st: { size: number; mtimeMs: number }, 
 async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
   const XLSX = await import("xlsx");
   const buf = await readFile(filePath);
-  const opts = { cellFormula: true, cellNF: true, cellStyles: true, cellDates: false, dense: true, sheetStubs: true } as const;
+  const opts = { cellFormula: true, cellNF: true, cellStyles: true, bookFiles: true, cellDates: false, dense: true, sheetStubs: true } as const;
   const csv = filePath.toLowerCase().endsWith(".csv");
   const wb = csv
     ? XLSX.read(decodeText(buf), { ...opts, type: "string" })
     : XLSX.read(buf, { ...opts, type: "buffer" });
 
-  // SheetJS keeps only a cell's fill: alignment and font come from the cell's style index.
-  const xfStyles = csv ? undefined : xfIndexStyles(XLSX, buf, wb);
+  // What SheetJS leaves out: a cell's alignment and font, frozen panes, conditional formats, validations.
+  const extrasOf = csv ? () => ({}) as SheetExtras : sheetExtras(XLSX, wb);
   const hiddenFlags = wb.Workbook?.Sheets ?? [];
   // Older Mac workbooks count days from 1904: serial 0 is 1904-01-01, not 1900-01-00.
   const date1904 = Boolean((wb.Workbook?.WBProps as { date1904?: boolean } | undefined)?.date1904);
@@ -168,7 +176,8 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         }
         rows.push(row);
       }
-      xfStyles?.(i, (r, c, style) => {
+      const extras = extrasOf(i);
+      extras.styles?.((r, c, style) => {
         if (r >= rowCount || c >= colCount) return;
         const row = (fileStyles[r] ??= {});
         row[c] = { ...row[c], ...style };
@@ -187,6 +196,9 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         referencedSheets: [...refs].filter((r) => r.toLowerCase() !== name.toLowerCase()),
         formulas,
         ...(csv ? {} : { fileStyles }),
+        ...(extras.freeze ? { freeze: extras.freeze } : {}),
+        ...(extras.conditional ? { conditional: extras.conditional } : {}),
+        ...(extras.validations ? { validations: extras.validations } : {}),
       };
     }),
     definedNames: ((wb.Workbook?.Names ?? []) as { Name: string; Ref: string }[]).map((n) => ({ name: n.Name, ref: n.Ref })),
@@ -243,22 +255,32 @@ function xfStyle(xf: Xf, fonts: Font[]): FileStyle | undefined {
   return Object.keys(o).length ? o : undefined;
 }
 
+/** What a sheet's XML adds to SheetJS's parse: cell alignment and fonts, frozen panes, our kinds of rules. */
+type SheetExtras = {
+  /** Calls `each` with the alignment / font of every cell whose style sets them. */
+  styles?: (each: (r: number, c: number, style: FileStyle) => void) => void;
+  freeze?: { rows: number; cols: number };
+  conditional?: ConditionalFormat[];
+  validations?: DataValidation[];
+};
+
 /**
- * For an .xlsx whose styles set alignment or fonts, a function that calls `each` with that
- * formatting for every styled cell of sheet `i` (in workbook order). Read from the sheet XML's
- * style indexes, which SheetJS doesn't keep on cells. Undefined when no style needs it.
+ * Per sheet (in workbook order), what SheetJS leaves out of an .xlsx: a cell's alignment and font
+ * (it keeps only the fill), frozen panes, conditional formats and data validations. Read from the
+ * zip entries SheetJS already inflated (`bookFiles`).
  */
-function xfIndexStyles(XLSX: typeof import("xlsx"), buf: Buffer, wb: import("xlsx").WorkBook) {
-  const styles = (wb as { Styles?: { CellXf?: Xf[]; Fonts?: Font[] } }).Styles;
-  const byXf = (styles?.CellXf ?? []).map((xf) => xfStyle(xf, styles?.Fonts ?? []));
-  if (!byXf.some(Boolean) || buf[0] !== 0x50 || buf[1] !== 0x4b) return undefined; // nothing to add, or not a zip
+function sheetExtras(XLSX: typeof import("xlsx"), wb: import("xlsx").WorkBook): (i: number) => SheetExtras {
+  const files = (wb as { files?: Record<string, { content?: Uint8Array }> }).files;
+  const bytes = (p: string) => {
+    const c = files?.[p]?.content;
+    return c ? Buffer.from(c.buffer, c.byteOffset, c.byteLength) : undefined;
+  };
+  const text = (p: string) => bytes(p)?.toString("utf8") ?? "";
   try {
-    const CFB = (XLSX as unknown as { CFB: { read: (b: Buffer, o: { type: string }) => unknown; find: (c: unknown, p: string) => { content?: Uint8Array } | null } }).CFB;
-    const zip = CFB.read(buf, { type: "buffer" });
-    const text = (p: string) => {
-      const e = CFB.find(zip, `/${p}`);
-      return e?.content ? new TextDecoder().decode(e.content) : "";
-    };
+    const styles = (wb as { Styles?: { CellXf?: Xf[]; Fonts?: Font[] } }).Styles;
+    const byXf = (styles?.CellXf ?? []).map((xf) => xfStyle(xf, styles?.Fonts ?? []));
+    const anyXf = byXf.some(Boolean);
+    let dxfs: ReturnType<typeof parseDxfs> | undefined;
     const targets = new Map<string, string>();
     for (const m of text("xl/_rels/workbook.xml.rels").matchAll(/<Relationship\b[^>]*>/g)) {
       const id = /\bId="([^"]+)"/.exec(m[0])?.[1];
@@ -269,31 +291,57 @@ function xfIndexStyles(XLSX: typeof import("xlsx"), buf: Buffer, wb: import("xls
       const id = /\s(?:\w+:)?id="([^"]+)"/.exec(m[0])?.[1];
       return id ? targets.get(id) : undefined;
     });
-    return (i: number, each: (r: number, c: number, style: FileStyle) => void) => {
+    return (i) => {
       const p = paths[i];
-      if (!p) return;
-      let r = -1;
-      let c = -1;
-      for (const m of text(p).matchAll(/<(row|c)\b([^>]*)>/g)) {
-        const attrs = m[2]!;
-        const ref = /\br="([^"]+)"/.exec(attrs)?.[1];
-        if (m[1] === "row") {
-          r = ref ? Number(ref) - 1 : r + 1;
-          c = -1;
-          continue;
+      const xml = p ? bytes(p) : undefined;
+      if (!xml) return {};
+      try {
+        // Panes come before the cells, rules after them: only those ends are decoded.
+        const start = xml.indexOf("<sheetData");
+        const end = xml.lastIndexOf("</sheetData>");
+        const head = xml.subarray(0, start < 0 ? xml.length : start).toString("utf8");
+        const tail = end < 0 ? "" : xml.subarray(end).toString("utf8");
+        const out: SheetExtras = {};
+        const freeze = parseFreeze(head);
+        if (freeze) out.freeze = freeze;
+        if (tail.includes("<conditionalFormatting")) {
+          dxfs ??= parseDxfs(text("xl/styles.xml"));
+          const cf = parseConditional(tail, dxfs);
+          if (cf.length) out.conditional = cf;
         }
-        if (ref) {
-          const a = XLSX.utils.decode_cell(ref);
-          r = a.r;
-          c = a.c;
-        } else c++;
-        const s = /\bs="(\d+)"/.exec(attrs)?.[1];
-        const style = s ? byXf[Number(s)] : undefined;
-        if (style) each(r, c, style);
+        if (tail.includes("<dataValidation")) {
+          const dv = parseValidations(tail);
+          if (dv.length) out.validations = dv;
+        }
+        if (anyXf)
+          out.styles = (each) => {
+            let r = -1;
+            let c = -1;
+            for (const m of xml.toString("utf8").matchAll(/<(row|c)\b([^>]*)>/g)) {
+              const attrs = m[2]!;
+              const ref = /\br="([^"]+)"/.exec(attrs)?.[1];
+              if (m[1] === "row") {
+                r = ref ? Number(ref) - 1 : r + 1;
+                c = -1;
+                continue;
+              }
+              if (ref) {
+                const a = XLSX.utils.decode_cell(ref);
+                r = a.r;
+                c = a.c;
+              } else c++;
+              const s = /\bs="(\d+)"/.exec(attrs)?.[1];
+              const style = s ? byXf[Number(s)] : undefined;
+              if (style) each(r, c, style);
+            }
+          };
+        return out;
+      } catch {
+        return {};
       }
     };
   } catch {
-    return undefined;
+    return () => ({});
   }
 }
 

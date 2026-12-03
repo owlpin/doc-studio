@@ -313,3 +313,98 @@ describe("the file's own fill and number format", () => {
     expect(((await openDoc(docId)).getWorksheet("S")!.getCell("C4").fill as any).fgColor.argb).toBe("FFFFF2CC");
   });
 });
+
+describe("saved number formats, frozen panes, conditional formats and validations", () => {
+  const saved = async (docId: string) => {
+    if ((await drafts().drafts.read(docId))?.entries.length) await drafts().save(docId);
+  };
+  const sheet = async (docId: string) => (await openDoc(docId)).getWorksheet("S")! as any;
+  const pink = { fill: { type: "pattern", pattern: "solid", bgColor: { argb: "FFFFC7CE" } } };
+
+  it("常规 removes a saved number format", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([[1234.5]]);
+      ws.getCell("A1").numFmt = "#,##0.00";
+    });
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 0, style: { numFmt: "General" } }]);
+    await saved(docId);
+    expect((await sheet(docId)).getCell("A1").numFmt ?? "General").toBe("General");
+    expect((await drafts().preview(docId, "S")).styles).toEqual([]);
+  });
+
+  it("frozen panes show after saving, and unfreezing keeps the view's other settings", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["h"], [1]]);
+      ws.views = [{ zoomScale: 150 } as any];
+    });
+    await add(docId, [{ kind: "freeze", sheet: "S", rows: 1, cols: 1 }]);
+    await saved(docId);
+    expect((await drafts().preview(docId, "S")).freeze).toEqual({ rows: 1, cols: 1 });
+    await add(docId, [{ kind: "freeze", sheet: "S", rows: 0, cols: 0 }]);
+    await saved(docId);
+    expect((await drafts().preview(docId, "S")).freeze).toBeNull();
+    const view = (await sheet(docId)).views[0];
+    expect([view.state, view.zoomScale]).toEqual(["normal", 150]);
+  });
+
+  it("conditional formats show after saving, follow inserted rows, and clearing removes them from the file", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["n"], [5], [50]]);
+      // Not one of ours (a theme color): shown nowhere, left in the file.
+      ws.addConditionalFormatting({ ref: "A2:A3", rules: [{ priority: 1, type: "cellIs", operator: "lessThan", formulae: ["0"], style: { font: { color: { theme: 4 } } } } as any] });
+    });
+    const rule = { when: { type: "compare", op: "gt", value: 10 }, style: { fill: "FFC7CE", bold: true } };
+    await add(docId, [{ kind: "addConditional", sheet: "S", r0: 1, r1: 2, c0: 0, c1: 0, rule }]);
+    await saved(docId);
+    let p = await drafts().preview(docId, "S");
+    expect(p.conditional).toEqual([{ r0: 1, r1: 2, c0: 0, c1: 0, ...rule }]);
+    // A row inserted above: the rule moves with its cells, in the preview and in the file.
+    await add(docId, [{ kind: "insertRows", sheet: "S", at: 0, count: 1 }]);
+    await saved(docId);
+    p = await drafts().preview(docId, "S");
+    expect(p.conditional).toEqual([{ r0: 2, r1: 3, c0: 0, c1: 0, ...rule }]);
+    expect((await sheet(docId)).conditionalFormattings.map((c: any) => c.ref).sort()).toEqual(["A2:A3", "A3:A4"]);
+    await add(docId, [{ kind: "clearConditional", sheet: "S", r0: 0, r1: 9, c0: 0, c1: 9 }]);
+    await saved(docId);
+    expect((await drafts().preview(docId, "S")).conditional).toEqual([]);
+    const left = (await sheet(docId)).conditionalFormattings;
+    expect(left.length).toBe(1);
+    expect(left[0].rules[0].operator).toBe("lessThan");
+  });
+
+  it("data validations show after saving and clearing removes them from the file", async () => {
+    const docId = await importWorkbook((wb) => wb.addWorksheet("S").addRows([["n", "k"], [5, "a"]]));
+    await add(docId, [
+      { kind: "addValidation", sheet: "S", r0: 1, r1: 5, c0: 0, c1: 0, rule: { type: "number", min: 0, max: 100, integer: true } },
+      { kind: "addValidation", sheet: "S", r0: 1, r1: 5, c0: 1, c1: 1, rule: { type: "list", values: ["a", "b"] } },
+    ]);
+    await saved(docId);
+    const p = await drafts().preview(docId, "S");
+    expect(p.validations).toEqual([
+      { r0: 1, r1: 5, c0: 0, c1: 0, rule: { type: "number", min: 0, max: 100, integer: true } },
+      { r0: 1, r1: 5, c0: 1, c1: 1, rule: { type: "list", values: ["a", "b"] } },
+    ]);
+    await add(docId, [{ kind: "clearValidation", sheet: "S", r0: 3, r1: 5, c0: 0, c1: 1 }]);
+    await saved(docId);
+    expect((await drafts().preview(docId, "S")).validations.map((v: any) => [v.r0, v.r1, v.c0])).toEqual([[1, 2, 0], [1, 2, 1]]);
+    expect(Object.keys((await sheet(docId)).dataValidations.model).sort()).toEqual(["A2", "A3", "B2", "B3"]); // ExcelJS lists them per cell
+  });
+
+  it("rules the draft didn't change are left exactly as they are in the file", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["n"], [5]]);
+      (ws as any).dataValidations.add("A2", { type: "list", formulae: ['"x,y"'], showErrorMessage: true, error: "自定义提示" } as any);
+      ws.addConditionalFormatting({ ref: "A2", rules: [{ priority: 3, type: "cellIs", operator: "greaterThan", formulae: ["1"], style: pink } as any] });
+    });
+    await add(docId, [{ kind: "setCells", sheet: "S", cells: [{ r: 1, c: 0, v: 6 }] }]);
+    await saved(docId);
+    const ws = await sheet(docId);
+    expect(ws.dataValidations.model.A2.error).toBe("自定义提示");
+    expect(ws.conditionalFormattings[0].rules[0].priority).toBe(3);
+    expect((await drafts().preview(docId, "S")).conditional.length).toBe(1);
+  });
+});

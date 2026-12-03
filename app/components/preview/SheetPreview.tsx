@@ -741,8 +741,9 @@ function FormulaBar({
 
 const COLORS = ["000000", "595959", "C00000", "E36C09", "BF8F00", "00B050", "0070C0", "7030A0"];
 const FILLS = ["FFF2CC", "FCE4D6", "E2EFDA", "DDEBF7", "EDE7F6", "F2F2F2", "FFFF00", "FFC7CE"];
-const NUM_FORMATS: [string, string | null][] = [
-  ["常规", null],
+const NUM_FORMATS: [string, string][] = [
+  // General (not null): also removes a number format saved in the file.
+  ["常规", "General"],
   ["数值 0.00", "0.00"],
   ["千分位 1,234", "#,##0"],
   ["千分位 1,234.00", "#,##0.00"],
@@ -842,14 +843,14 @@ function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: 
         title="数字格式"
         disabled={disabled}
         className="h-6 rounded bg-transparent px-1 text-xs outline-none hover:bg-accent disabled:opacity-40"
-        value={style?.numFmt ?? ""}
+        value={style?.numFmt && style.numFmt !== "General" ? style.numFmt : "General"}
         onChange={(e) => {
-          const fmt = NUM_FORMATS.find(([, f]) => (f ?? "") === e.target.value);
+          const fmt = NUM_FORMATS.find(([, f]) => f === e.target.value);
           if (fmt) onApply({ numFmt: fmt[1] }, `数字格式「${fmt[0].split(" ")[0]}」`);
         }}
       >
         {NUM_FORMATS.map(([label, f]) => (
-          <option key={label} value={f ?? ""}>
+          <option key={label} value={f}>
             {label}
           </option>
         ))}
