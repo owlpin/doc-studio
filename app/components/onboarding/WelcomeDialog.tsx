@@ -52,7 +52,7 @@ export function WelcomeDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="text-xl">欢迎使用 Doc Studio</DialogTitle>
-          <DialogDescription>用对话处理 Excel 和 Word。AI 改了哪里都会标出来，满意再保存，原文件始终不会被改动。</DialogDescription>
+          <DialogDescription>用对话处理 Excel 和 Word。AI 改了哪里都会标出来，你点「保存」之前，电脑上的原文件不会被改动。</DialogDescription>
         </DialogHeader>
 
         <div className="grid gap-2">

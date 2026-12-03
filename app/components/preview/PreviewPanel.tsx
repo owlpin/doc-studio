@@ -1,4 +1,4 @@
-import { AlertCircle, Check, Columns2, Download, FileSpreadsheet, History, Loader2, Redo2, Sparkles, Undo2, X } from "lucide-react";
+import { AlertCircle, Check, Columns2, Download, FileSpreadsheet, History, Loader2, Redo2, Save, Sparkles, Undo2, X } from "lucide-react";
 import { lazy, memo, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Markdown } from "@/components/Markdown";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { ClientAppIcon, clientAppLabel, useClientApp } from "@/hooks/useClientAp
 import { BACKSPACE_KEY, ENTER_KEY, isMac, MOD, modOnly, openLayer, typingText } from "@/lib/keys";
 import { docIcon } from "../docs/docIcon";
 import { changeSummary, changeTime, HistoryPanel, isMark, type HistorySelection } from "./HistoryPanel";
+import { SaveConflictDialog } from "./SaveConflictDialog";
 import type { SheetSelection } from "./SheetPreview";
 
 const SheetPreview = lazy(() => import("./SheetPreview"));
@@ -55,6 +56,7 @@ type WordPreview = Extract<DocPreview, { kind: "word" }>;
 export type WordSelection = { from: string; to: string; text: string };
 export type PreviewSelection = { docId: string; sheet: string; sel: SheetSelection } | { docId: string; word: WordSelection };
 
+const SAVE_KEY = isMac ? "⌘S" : "Ctrl+S";
 const SAVE_AS_KEY = isMac ? "⇧⌘S" : "Ctrl+Shift+S";
 const OPEN_EXTERNAL_KEY = isMac ? "⇧⌘O" : "Ctrl+Shift+O";
 const AI_BUSY = "有 AI 对话正在修改文档，完成后再试";
@@ -283,6 +285,49 @@ function PreviewPanelImpl({
     onSave(doc.id, excel?.sheet);
   }
 
+  /** The document whose 保存 found its original changed elsewhere (the conflict dialog is open). */
+  const [conflict, setConflict] = useState<string | null>(null);
+  useEffect(() => setConflict(null), [doc?.id]);
+
+  /**
+   * 保存: write the working copy to the original on the computer. When the original changed elsewhere
+   * since, the conflict dialog asks; `force` saves over it (its content kept in the history first).
+   */
+  function saveOriginal(force = false) {
+    if (!doc?.link || !bridge) return;
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再保存");
+    if (aiBusy) return flash(AI_BUSY);
+    const { id, name } = doc;
+    void mutate(async () => {
+      try {
+        await bridge!.saveToOriginal(id, force);
+      } catch (e) {
+        if ((e as Error).message.includes("[LINK_CONFLICT]")) return setConflict(id);
+        throw e;
+      }
+      setConflict(null);
+      flash(force ? `已保存到原文件「${name}」，覆盖前的原文件内容在变更记录里` : `已保存到原文件「${name}」`);
+    });
+  }
+
+  /** 更新副本: the working copy takes the original's current content. `asked`: the user already agreed. */
+  function pullOriginal(asked = false) {
+    if (!doc?.link || !bridge) return;
+    if (mode === "review") return flash("先接受或拒绝 AI 提议的修改，再更新副本");
+    if (aiBusy) return flash(AI_BUSY);
+    if (
+      !asked &&
+      doc.link.unsaved &&
+      !window.confirm(`用电脑上的原文件替换「${doc.name}」的副本？\n\n副本里还没保存的修改会被替换，之后仍可在变更记录里找回。`)
+    )
+      return;
+    const id = doc.id;
+    void mutate(async () => {
+      await bridge!.pullOriginal(id);
+      setConflict(null);
+    }, "已更新为电脑上的原文件");
+  }
+
   const pending = drafted?.draft.entries.filter((e) => e.status === "pending") ?? [];
   // Only what the user sees: a proposal the AI added meanwhile makes the backend refuse (shown as a notice).
   const accept = () => {
@@ -316,7 +361,11 @@ function PreviewPanelImpl({
   shortcuts.current = {
     menu: (cmd) => {
       if (!doc) return;
-      if (cmd === "saveAs") {
+      if (cmd === "save") {
+        // A document not bound to a file on the computer is saved with Save As.
+        if (doc.link && !doc.link.missing) saveOriginal();
+        else exportDoc();
+      } else if (cmd === "saveAs") {
         exportDoc();
       } else if (cmd === "openExternal") {
         onOpenExternal(doc.id);
@@ -390,20 +439,47 @@ function PreviewPanelImpl({
             </IconButton>
           )}
           {(doc.format === "word" || doc.format === "excel") && (
-            <IconButton label={historyOpen ? "关闭变更记录" : "变更记录：每次修改都会自动保存，可以逐条对比、撤销或恢复"} onClick={() => setHistoryOpen(!historyOpen)}>
+            <IconButton label={historyOpen ? "关闭变更记录" : "变更记录：每次修改都会记下来，可以逐条对比、撤销或恢复"} onClick={() => setHistoryOpen(!historyOpen)}>
               <History className={cn(historyOpen && "text-primary")} />
             </IconButton>
           )}
           <IconButton
             label={
               doc.link
-                ? `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 打开电脑上的原文件，在其中保存后自动同步${pendingCount ? "（请先接受或拒绝 AI 提议的修改）" : ""}`
+                ? `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）· 打开电脑上的原文件，在其中保存后同步到这里${pendingCount ? "（请先接受或拒绝 AI 提议的修改）" : doc.link.unsaved ? "（请先保存这里的修改）" : ""}`
                 : `${clientAppLabel(clientApp)}（${OPEN_EXTERNAL_KEY}）${pendingCount ? "，含待确认的 AI 修改" : ""} · 在其中保存后自动导入，记入变更记录`
             }
             onClick={() => onOpenExternal(doc.id)}
           >
             <ClientAppIcon app={clientApp} />
           </IconButton>
+          {doc.link && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span>
+                  <Button
+                    size="xs"
+                    className="ml-1"
+                    disabled={!doc.link.unsaved || doc.link.missing || mode === "review" || busy || aiBusy}
+                    onClick={() => saveOriginal()}
+                  >
+                    <Save /> 保存
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>
+                {doc.link.missing
+                  ? "找不到电脑上的原文件，请先重新定位"
+                  : !doc.link.unsaved
+                    ? "已和电脑上的原文件一致"
+                    : mode === "review"
+                      ? "先接受或拒绝 AI 提议的修改，再保存"
+                      : aiBusy
+                        ? AI_BUSY
+                        : `把修改写入电脑上的原文件（${SAVE_KEY}）`}
+              </TooltipContent>
+            </Tooltip>
+          )}
           <Tooltip>
             <TooltipTrigger asChild>
               <span>
@@ -431,6 +507,35 @@ function PreviewPanelImpl({
               onReject={rejectChange}
             />
           )}
+
+          {doc.link?.outsideChanged && !doc.link.missing && (
+            <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-3 py-1.5">
+              <AlertCircle className="size-3.5 shrink-0 text-amber-600" />
+              <span className="min-w-0 flex-1 text-xs">
+                电脑上的原文件在别处被修改过，和这里的副本不一致{doc.link.unsaved ? "；副本里还有没保存的修改" : ""}。
+              </span>
+              <Button variant="outline" size="xs" disabled={busy || aiBusy || mode === "review"} onClick={() => pullOriginal()} title={aiBusy ? AI_BUSY : "用原文件的内容替换副本（副本的修改留在变更记录里）"}>
+                更新副本
+              </Button>
+              {doc.link.unsaved && (
+                <Button variant="ghost" size="xs" disabled={busy || aiBusy || mode === "review"} onClick={() => saveOriginal()} title={aiBusy ? AI_BUSY : "把副本写入原文件"}>
+                  保存到原文件…
+                </Button>
+              )}
+            </div>
+          )}
+          <SaveConflictDialog
+            name={doc.name}
+            open={conflict === doc.id}
+            busy={busy}
+            onPull={() => pullOriginal(true)}
+            onOverwrite={() => saveOriginal(true)}
+            onSaveAs={() => {
+              setConflict(null);
+              exportDoc();
+            }}
+            onClose={() => setConflict(null)}
+          />
 
           {picked && (
             <div className="flex shrink-0 items-center gap-2 border-b bg-amber-500/10 px-3 py-1.5">

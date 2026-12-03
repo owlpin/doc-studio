@@ -372,6 +372,15 @@ function DocRowBody({
               {fold.count} 个衍生
             </span>
           )}
+          {!missing && doc.link?.outsideChanged ? (
+            <span className="shrink-0 rounded bg-amber-500/15 px-1 text-[10px] leading-4 text-amber-700 dark:text-amber-400" title="电脑上的原文件在别处被修改过，和副本不一致">
+              原文件已变
+            </span>
+          ) : (
+            !missing &&
+            doc.link?.unsaved &&
+            !draft && <span className="size-1.5 shrink-0 rounded-full bg-foreground/40" title="有修改还没保存到电脑上的原文件" />
+          )}
           {draft && (
             <span
               className={cn("size-1.5 shrink-0 rounded-full", draft.pending ? "bg-amber-500" : "bg-sky-500")}

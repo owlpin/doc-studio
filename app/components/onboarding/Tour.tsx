@@ -24,7 +24,7 @@ const STEPS: Step[] = [
     targets: ["doc-list"],
     side: "right",
     title: "每次修改都有记录",
-    body: "AI 的每次修改都会自动保存，并记进这个文档的变更记录，可以随时逐条对比、撤销或恢复。AI 生成的报告、拆分出的表格等新文件，挂在原文件下面，和它共用一段对话。",
+    body: "AI 的每次修改都会记进这个文档的变更记录，可以随时逐条对比、撤销或恢复。AI 生成的报告、拆分出的表格等新文件，挂在原文件下面，和它共用一段对话。",
   },
   {
     targets: ["chat-input"],
@@ -36,7 +36,7 @@ const STEPS: Step[] = [
     targets: ["preview-toolbar", "preview"],
     side: "bottom",
     title: "查看 AI 的修改",
-    body: `AI 的修改直接生效并自动保存，不满意按撤销（${MOD}Z）。点「变更记录」能看到每次改了什么；要把文件存到电脑上，点右上角「另存为」。也能用 Excel / WPS / Word 打开继续编辑。`,
+    body: `AI 的修改直接生效，不满意按撤销（${MOD}Z）。点「变更记录」能看到每次改了什么；满意了点右上角「保存」（${MOD}S）写回电脑上的原文件，或「另存为」存成新文件。也能用 Excel / WPS / Word 打开继续编辑。`,
   },
   {
     targets: ["settings"],

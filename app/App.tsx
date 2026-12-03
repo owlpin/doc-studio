@@ -484,6 +484,17 @@ export function App() {
     if (!location.hash.includes("doc=") && shouldShowOnboarding(allDocs.length)) setOnboarding("welcome");
   }, [docsLoaded, allDocs.length]);
   useEffect(() => bridge?.onMenuCommand((cmd) => cmd === "tour" && setOnboarding("welcome")), []);
+  // An outside edit pulled into a working copy that had nothing unsaved: say so once.
+  const allDocsRef = useRef(allDocs);
+  allDocsRef.current = allDocs;
+  useEffect(
+    () =>
+      bridge?.onOriginalPulled((id) => {
+        const name = allDocsRef.current.find((d) => d.id === id)?.name;
+        flash(name ? `已同步「${name}」在电脑上的修改` : "已同步电脑上原文件的修改");
+      }),
+    [flash],
+  );
   const endOnboarding = useCallback(() => {
     markOnboardingDone();
     setOnboarding(null);
