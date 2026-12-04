@@ -1,0 +1,31 @@
+# Microsoft Store package (MSIX/appx), built on Windows: electron-builder's appx target needs the Windows SDK
+# tools, which only run there. Run it by hand (Actions → Store package → Run workflow) and download the .appx from
+# the run's artifacts, then upload it in Partner Center. Unsigned: the Store signs it.
+name: Store package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  appx:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:store
+        env:
+          # No code signing here: the Store signs the package.
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: doc-studio-store-appx
+          path: release/*.appx
+          if-no-files-found: error
+          retention-days: 30
