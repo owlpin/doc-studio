@@ -14,11 +14,6 @@ export function PrivacyPage() {
         Doc Studio 由 {OPERATOR}提供。更新日期：{UPDATED}。如有疑问，请发邮件到 {CONTACT_EMAIL}。
       </p>
 
-      <div className="rounded-lg border border-amber-500/40 bg-amber-500/[0.07] px-4 py-3 text-[13px]">
-        <b>Owlpin Gateway 仅供测试使用。</b>
-        它的可用性、模型和额度都不作保证，可能随时调整或停止服务。日常和正式使用，请在「设置 → 模型」中接入你自己的官方 API（DeepSeek、通义千问等），请求直接发给模型服务商，不经过我们的服务器。
-      </div>
-
       <Section title="隐私说明">
         <H>保存在你电脑上的内容</H>
         <ul>

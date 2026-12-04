@@ -3,7 +3,8 @@ import type { ApiProvider } from "./store";
 /**
  * Official model APIs the user can add with their own API key. All of them speak the OpenAI Chat Completions
  * protocol (`/chat/completions`, `/models`). `models` is a starting list shown before the vendor's own list is
- * fetched (or when it can't be); any model name can also be typed in.
+ * fetched (or when it can't be), and added to that list (vendors leave some models out of it, such as 智谱's free
+ * flash ones); any model name can also be typed in.
  */
 export type ApiProviderInfo = {
   id: ApiProvider;
@@ -24,8 +25,8 @@ export const API_PROVIDER_INFO: readonly ApiProviderInfo[] = [
     baseURL: "https://api.deepseek.com/v1",
     homepage: "https://platform.deepseek.com/api_keys",
     models: [
-      { id: "deepseek-chat", context: 128_000 },
-      { id: "deepseek-reasoner", context: 128_000 },
+      { id: "deepseek-v4-flash", context: 1_000_000 },
+      { id: "deepseek-v4-pro", context: 1_000_000 },
     ],
   },
   {
@@ -34,10 +35,9 @@ export const API_PROVIDER_INFO: readonly ApiProviderInfo[] = [
     baseURL: "https://dashscope.aliyuncs.com/compatible-mode/v1",
     homepage: "https://bailian.console.aliyun.com/?tab=model#/api-key",
     models: [
-      { id: "qwen-max", context: 32_000 },
-      { id: "qwen-plus", context: 128_000 },
-      { id: "qwen-turbo", context: 128_000 },
-      { id: "qwen-vl-max", context: 128_000 },
+      { id: "qwen3.8-max", context: 1_000_000 },
+      { id: "qwen3.7-plus", context: 1_000_000 },
+      { id: "qwen-plus" },
     ],
   },
   {
@@ -46,8 +46,8 @@ export const API_PROVIDER_INFO: readonly ApiProviderInfo[] = [
     baseURL: "https://api.moonshot.cn/v1",
     homepage: "https://platform.moonshot.cn/console/api-keys",
     models: [
-      { id: "kimi-latest", context: 128_000 },
-      { id: "moonshot-v1-128k", context: 128_000 },
+      { id: "kimi-k2.6", context: 256_000 },
+      { id: "kimi-k2.7-code", context: 256_000 },
     ],
   },
   {
@@ -56,9 +56,11 @@ export const API_PROVIDER_INFO: readonly ApiProviderInfo[] = [
     baseURL: "https://open.bigmodel.cn/api/paas/v4",
     homepage: "https://open.bigmodel.cn/usercenter/apikeys",
     models: [
-      { id: "glm-4.6", context: 128_000 },
-      { id: "glm-4.5-air", context: 128_000 },
-      { id: "glm-4.5v", context: 64_000 },
+      { id: "glm-5.2", context: 200_000 },
+      { id: "glm-5.1", context: 200_000 },
+      { id: "glm-5-turbo", context: 200_000 },
+      // Free, but not in the vendor's /models list.
+      { id: "glm-4.7-flash", context: 200_000 },
     ],
   },
   {

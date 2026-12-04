@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { bridge, type ApiProfileView, type ApiProviderView, type ModelOption, type SettingsView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
+import { ModelCombo } from "./ModelCombo";
 import { cleanIpcError, ModelSelect, Notice, type Result } from "./shared";
 
 /**
@@ -161,19 +162,13 @@ export function ApiForm({
           <label htmlFor={`${uid}-model`} className={label}>
             模型
           </label>
-          <Input
+          <ModelCombo
             id={`${uid}-model`}
-            className="h-8 font-mono text-xs"
-            list={`${uid}-models`}
             value={model}
-            placeholder={suggestions[0]?.id ?? "模型名"}
-            onChange={(e) => setModel(e.target.value)}
+            options={suggestions.map((m) => m.id)}
+            placeholder={suggestions[0] ? `输入或选择，如 ${suggestions[0].id}` : "输入模型名"}
+            onChange={setModel}
           />
-          <datalist id={`${uid}-models`}>
-            {suggestions.map((m) => (
-              <option key={m.id} value={m.id} />
-            ))}
-          </datalist>
           <Button
             variant="outline"
             size="sm"
@@ -185,7 +180,7 @@ export function ApiForm({
             <RefreshCw className={cn(busy === "models" && "animate-spin")} /> 获取列表
           </Button>
         </div>
-        {provider.hint && <p className="pl-22 text-[11px] text-muted-foreground">{provider.hint}</p>}
+        <p className="pl-22 text-[11px] text-muted-foreground">{provider.hint ?? "可从列表选择，也可以直接输入模型名"}</p>
 
         <div className="flex items-center gap-2">
           <label htmlFor={`${uid}-ctx`} className={label}>

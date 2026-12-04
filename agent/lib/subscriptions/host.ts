@@ -372,8 +372,8 @@ export async function createApiModel(baseURL: string, key: string, model: string
 }
 
 /**
- * The vendor's model list (`GET /models`), falling back to the preset's when the vendor has none or the
- * request fails; throws only when there is nothing to offer.
+ * The vendor's model list (`GET /models`) with the preset's added, or the preset's alone when the vendor has
+ * none or the request fails; throws only when there is nothing to offer.
  */
 export async function listApiModels(provider: ApiProvider, baseURL: string, key: string): Promise<ModelOption[]> {
   const preset = apiProviderInfo(provider).models;
@@ -387,7 +387,8 @@ export async function listApiModels(provider: ApiProvider, baseURL: string, key:
     if (!res.ok) throw new Error(`获取模型列表失败（HTTP ${res.status}）`);
     const body = (await res.json()) as { data?: { id?: unknown }[] };
     const ids = (body.data ?? []).map((m) => m.id).filter((id): id is string => typeof id === "string" && id.length > 0);
-    if (ids.length) return [...new Set(ids)].sort((a, b) => a.localeCompare(b)).map(toOption);
+    // The preset's models too: a vendor's list can leave some out (智谱 lists no free flash model).
+    if (ids.length) return [...new Set([...ids, ...preset.map((m) => m.id)])].sort((a, b) => a.localeCompare(b)).map(toOption);
     if (preset.length) return preset.map((m) => toOption(m.id));
     throw new Error("接口没有返回模型列表，请直接填写模型名");
   } catch (e) {

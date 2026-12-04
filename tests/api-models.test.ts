@@ -26,7 +26,7 @@ const profile = (over: Record<string, unknown> = {}) => ({
   provider: "deepseek" as const,
   name: "DeepSeek",
   baseURL: "https://api.deepseek.com/v1",
-  model: "deepseek-chat",
+  model: "deepseek-v4-flash",
   keyHint: "sk-…1234",
   keyVersion: 1,
   ...over,
@@ -42,7 +42,7 @@ describe("official API profiles", () => {
 
   it("uses the chosen API, with the preset's context window", async () => {
     writeSubscriptions({ model: {}, auth: {}, active: "api:api_abc123", apis: [profile()] });
-    expect(await resolveActive()).toEqual({ id: "api:api_abc123", label: "DeepSeek", model: "deepseek-chat", contextWindow: 128_000 });
+    expect(await resolveActive()).toEqual({ id: "api:api_abc123", label: "DeepSeek", model: "deepseek-v4-flash", contextWindow: 1_000_000 });
     writeSubscriptions({ model: {}, auth: {}, active: "api:api_abc123", apis: [profile({ contextWindow: 64_000 })] });
     expect((await resolveActive()).contextWindow).toBe(64_000);
   });
@@ -64,14 +64,14 @@ describe("official API profiles", () => {
         id: "1",
         object: "chat.completion",
         created: 0,
-        model: "deepseek-chat",
+        model: "deepseek-v4-flash",
         choices: [{ index: 0, message: { role: "assistant", content: "你好" }, finish_reason: "stop" }],
       });
     }) as typeof fetch;
     const model = await createActiveModel(await resolveActive());
     const { text } = await generateText({ model, prompt: "hi" });
     expect(text).toBe("你好");
-    expect(seen).toEqual({ url: "https://api.deepseek.com/v1/chat/completions", auth: "Bearer sk-secret-1234", model: "deepseek-chat" });
+    expect(seen).toEqual({ url: "https://api.deepseek.com/v1/chat/completions", auth: "Bearer sk-secret-1234", model: "deepseek-v4-flash" });
   });
 
   it("caches a key until its version changes", async () => {
@@ -87,8 +87,12 @@ describe("official API profiles", () => {
   });
 
   it("lists the vendor's models, falls back to the preset, and reports a bad key", async () => {
-    globalThis.fetch = (async () => Response.json({ data: [{ id: "deepseek-reasoner" }, { id: "deepseek-chat" }] })) as typeof fetch;
-    expect((await listApiModels("deepseek", "https://api.deepseek.com/v1", "k")).map((m) => m.id)).toEqual(["deepseek-chat", "deepseek-reasoner"]);
+    globalThis.fetch = (async () => Response.json({ data: [{ id: "deepseek-v4-pro" }, { id: "deepseek-chat" }] })) as typeof fetch;
+    expect((await listApiModels("deepseek", "https://api.deepseek.com/v1", "k")).map((m) => m.id)).toEqual(["deepseek-chat", "deepseek-v4-flash", "deepseek-v4-pro"]);
+    globalThis.fetch = (async () => Response.json({ data: [{ id: "glm-5" }] })) as typeof fetch;
+    const zhipu = (await listApiModels("zhipu", "https://open.bigmodel.cn/api/paas/v4", "k")).map((m) => m.id);
+    expect(zhipu).toContain("glm-5");
+    expect(zhipu).toContain("glm-4.7-flash");
     globalThis.fetch = (async () => new Response("down", { status: 500 })) as typeof fetch;
     expect((await listApiModels("deepseek", "https://api.deepseek.com/v1", "k")).length).toBeGreaterThan(0);
     await expect(listApiModels("custom", "https://x.test/v1", "k")).rejects.toThrow(/HTTP 500/);
