@@ -94,6 +94,10 @@ function withMarks(tpl: TextRun, marks: Marks): TextRun {
 
 /** Explicit bold/italic of a unit (from markup), or its full formatting (manual edits), applied to the formatting it inherits. */
 function unitStyle(tpl: TextRun, u: Unit): TextRun {
+  if (u.link !== undefined && (u.link ?? undefined) !== tpl.link) {
+    const { link: _l, href: _h, ...rest } = tpl;
+    tpl = u.link ? { ...rest, link: u.link } : rest;
+  }
   const marks: Marks = {};
   if (u.marks) {
     const over = marks as Record<string, unknown>;
@@ -102,6 +106,8 @@ function unitStyle(tpl: TextRun, u: Unit): TextRun {
       const want = u.marks[k];
       if (k === "size") {
         if ((cur || 0) !== (want || 0)) over[k] = want || 0;
+      } else if (k === "font") {
+        if ((cur || "") !== (want || "")) over[k] = want || "";
       } else if (k === "color" || k === "highlight") {
         if (String(cur || "").toUpperCase() !== String(want || "").toUpperCase()) over[k] = want || "";
       } else if (!!cur !== !!want) over[k] = !!want;
@@ -192,7 +198,7 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
     let tpl = prev ?? next ?? firstText ?? EMPTY_RUN;
     // New text continues a hyperlink only when it lands inside one.
     if (tpl.link && next?.link !== tpl.link) {
-      const { link: _link, ...rest } = tpl;
+      const { link: _link, href: _href, ...rest } = tpl;
       tpl = rest;
     }
     out.push({ k: "c", s: u.s, run: unitStyle(tpl, u) });
@@ -209,13 +215,13 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
  * of a cell). They are rewritten as one sequence joined by separators, so text and objects
  * keep their formatting even when they move to a neighbouring paragraph (Enter, Backspace).
  */
-function splitEdit(olds: Para[], parts: EditUnit[][]): Run[][] {
+function splitEdit(olds: Para[], parts: EditUnit[][], links = false): Run[][] {
   const joined: Para = {
     ...olds[0]!,
     runs: olds.flatMap((p, k) => (k ? [{ t: SPLIT, m: {} }, ...p.runs] : p.runs)),
     mark: olds.find((p) => p.mark)?.mark,
   };
-  const units = parts.flatMap((u, k): Unit[] => (k ? [{ s: SPLIT, inline: false }, ...editUnitsToUnits(u)] : editUnitsToUnits(u)));
+  const units = parts.flatMap((u, k): Unit[] => (k ? [{ s: SPLIT, inline: false }, ...editUnitsToUnits(u, links)] : editUnitsToUnits(u, links)));
   const pieces: Run[][] = [[]];
   for (const r of rewritePara(joined, units, true).runs) {
     if (!isText(r) || !r.t.includes(SPLIT)) {
@@ -641,7 +647,7 @@ function applyEdit(state: WordState, op: Extract<WordOp, { kind: "edit" }>): str
     // Which old paragraph each new one is: by position when their number is the same; after Enter or a
     // merge, the untouched ones before and after the change are matched by their text first, so the
     // paragraphs after it keep their own alignment, list and style instead of their neighbour's.
-    const news = splitEdit(old, op.paras);
+    const news = splitEdit(old, op.paras, op.links);
     const textOf = (runs: Run[]) => runs.map((x) => (isText(x) ? x.t : isInline(x) ? x.inline : "")).join("");
     const least = Math.min(old.length, news.length);
     let head = 0;
@@ -678,7 +684,7 @@ function applyEdit(state: WordState, op: Extract<WordOp, { kind: "edit" }>): str
   const tail = merged.at(-1) ?? p;
   const section = hasSection(tail);
   if (merged.length && [p, ...merged.slice(0, -1)].some(hasSection)) throw new Error("分节符处的两段不能合并。");
-  const pieces = splitEdit([p, ...merged], op.paras);
+  const pieces = splitEdit([p, ...merged], op.paras, op.links);
   const n = pieces.length;
   // Enter at the end of a heading starts body text, as in Word.
   const toBody = n > 1 && !pieces[n - 1]!.length && p.role !== "p" && p.role !== "quote";

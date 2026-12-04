@@ -21,7 +21,7 @@ export const marksSchema = z
 
 /** A piece of a manually edited paragraph: text with its formatting, or an object kept by its placeholder. */
 export const editUnitSchema = z.union([
-  z.object({ t: z.string(), m: marksSchema.omit({ font: true }).optional() }),
+  z.object({ t: z.string(), m: marksSchema.optional(), l: z.string().optional() }),
   z.object({ inline: z.string() }),
 ]);
 
@@ -75,6 +75,8 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
     paras: z.array(z.array(editUnitSchema)).min(1),
     merge: z.array(z.string()).optional(),
     prefix: z.string(),
+    /** The units carry their hyperlinks (`l`): text without one ends up in none. */
+    links: z.boolean().optional(),
   }),
 ]);
 

@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Highlighter,
   Italic,
+  Link,
   List,
   ListOrdered,
   Strikethrough,
@@ -17,8 +18,8 @@ import { type ReactNode, useEffect, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { cn } from "@/lib/utils";
 import type { Para } from "../../../agent/lib/formats/word/model";
-import type { EditMarks } from "../../../agent/lib/formats/word/text";
 import { HIGHLIGHT } from "./DocxPreview";
+import type { CaretMarks } from "./wordSchema";
 
 const COLORS = ["000000", "595959", "C00000", "E36C09", "BF8F00", "00B050", "0070C0", "7030A0"];
 /** Word's highlight colors (by name, as Word stores them). */
@@ -36,12 +37,17 @@ const SIZES: [number, string][] = [
   [26, "一号 26"],
   [36, "小初 36"],
 ];
+/** Fonts offered (the names Word stores; a document's other fonts are shown as they are). */
+const FONTS = ["宋体", "黑体", "微软雅黑", "楷体", "仿宋", "等线", "Times New Roman", "Arial", "Calibri"];
 const ROLES: [Para["role"], string][] = [
   ["p", "正文"],
   ["title", "标题"],
   ["h1", "标题 1"],
   ["h2", "标题 2"],
   ["h3", "标题 3"],
+  ["h4", "标题 4"],
+  ["h5", "标题 5"],
+  ["h6", "标题 6"],
   ["quote", "引用"],
 ];
 
@@ -57,19 +63,23 @@ export function WordToolbar({
   textActive,
   onMark,
   onStyle,
+  onLink,
   onParagraph,
 }: {
-  /** Formatting at the caret. */
-  marks: EditMarks;
+  /** Formatting at the caret (and where the link it's in goes). */
+  marks: CaretMarks;
   /** The paragraph the paragraph tools act on. */
   para?: Para;
   /** The editor is open (character tools act on its selection). */
   textActive: boolean;
   onMark: (m: "bold" | "italic" | "underline" | "strike") => void;
-  onStyle: (a: { color?: string | null; highlight?: string | null; size?: number | null }) => void;
+  onStyle: (a: { color?: string | null; highlight?: string | null; size?: number | null; font?: string | null }) => void;
+  /** Link the selection to an address; null: take the link off. */
+  onLink: (url: string | null) => void;
   onParagraph: (change: ParagraphChange, label: string) => void;
 }) {
-  const [open, setOpen] = useState<"color" | "highlight" | "size" | "role" | null>(null);
+  const [open, setOpen] = useState<"color" | "highlight" | "size" | "font" | "role" | "link" | null>(null);
+  const [url, setUrl] = useState("");
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(null);
@@ -87,7 +97,10 @@ export function WordToolbar({
       {children}
     </div>
   );
-  const toggle = (k: typeof open) => setOpen(open === k ? null : k);
+  const toggle = (k: typeof open) => {
+    if (k === "link" && open !== "link") setUrl(marks.link && marks.link !== "（链接）" ? marks.link : "");
+    setOpen(open === k ? null : k);
+  };
   const noText = !textActive;
   const sizeLabel = marks.size ? (SIZES.find(([n]) => n === marks.size)?.[1].split(" ")[0] ?? String(marks.size)) : "字号";
   const role = para ? (ROLES.find(([r]) => r === para.role)?.[1] ?? `标题 ${para.role.slice(1)}`) : "样式";
@@ -164,6 +177,31 @@ export function WordToolbar({
           )}
       </div>
       <div className="relative">
+        <button type="button" title="字体" disabled={noText} className={cn(btn(false), "w-20 justify-between text-xs")} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle("font")}>
+          <span className="truncate">{marks.font ?? "字体"}</span>
+          <ChevronDown />
+        </button>
+        {open === "font" &&
+          pop(
+            <div className="max-h-72 w-40 overflow-y-auto">
+              <button type="button" className="flex w-full rounded px-2 py-1 text-left text-sm hover:bg-accent" onClick={() => (setOpen(null), onStyle({ font: null }))}>
+                默认
+              </button>
+              {(marks.font && !FONTS.includes(marks.font) ? [marks.font, ...FONTS] : FONTS).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  className={cn("flex w-full rounded px-2 py-1 text-left text-sm hover:bg-accent", marks.font === f && "bg-accent")}
+                  style={{ fontFamily: `"${f}", sans-serif` }}
+                  onClick={() => (setOpen(null), onStyle({ font: f }))}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>,
+          )}
+      </div>
+      <div className="relative">
         <button type="button" title="字号" disabled={noText} className={cn(btn(false), "w-14 justify-between text-xs")} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle("size")}>
           <span className="truncate">{sizeLabel}</span>
           <ChevronDown />
@@ -185,6 +223,43 @@ export function WordToolbar({
                 </button>
               ))}
             </div>,
+          )}
+      </div>
+      <div className="relative">
+        <button type="button" title={marks.link ? `链接：${marks.link}` : "链接"} disabled={noText} className={btn(!!marks.link)} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle("link")}>
+          <Link />
+        </button>
+        {open === "link" &&
+          pop(
+            <form
+              className="flex w-72 flex-col gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setOpen(null);
+                if (url.trim()) onLink(url);
+              }}
+            >
+              <input
+                // The box takes the focus (to type in); the editor gets it back from onLink.
+                autoFocus
+                value={url}
+                placeholder="网址，如 example.com"
+                className="h-7 rounded border bg-background px-2 text-sm text-foreground outline-none focus:ring-1 focus:ring-primary/60"
+                onChange={(e) => setUrl(e.target.value)}
+                onMouseDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.key === "Escape" && setOpen(null)}
+              />
+              <div className="flex justify-end gap-1">
+                {marks.link && (
+                  <button type="button" className="rounded px-2 py-0.5 text-xs hover:bg-accent" onClick={() => (setOpen(null), onLink(null))}>
+                    移除链接
+                  </button>
+                )}
+                <button type="submit" disabled={!url.trim()} className="rounded bg-primary px-2 py-0.5 text-xs text-primary-foreground disabled:opacity-50">
+                  确定
+                </button>
+              </div>
+            </form>,
           )}
       </div>
       <span className="mx-1 h-4 w-px bg-border" />

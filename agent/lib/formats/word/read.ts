@@ -23,6 +23,8 @@ export type DocxPackage = {
   documentXml: string;
   /** document.xml relationship id -> zip path. */
   rels: Record<string, string>;
+  /** document.xml relationship id -> address, of external targets (hyperlinks). */
+  urls?: Record<string, string>;
 };
 
 export async function openDocx(src: string | Buffer): Promise<DocxPackage> {
@@ -37,16 +39,20 @@ export async function openDocx(src: string | Buffer): Promise<DocxPackage> {
   if (!main) throw new Error("这个文件不是 Word 文档（缺少 word/document.xml）。");
   const documentXml = await main.async("string");
   const rels: Record<string, string> = {};
+  const urls: Record<string, string> = {};
   const relsXml = await zip.file("word/_rels/document.xml.rels")?.async("string");
   if (relsXml) {
     const x = await xmldom();
     for (const r of Array.from(parseXml(x, relsXml).getElementsByTagName("Relationship") as unknown as ArrayLike<Element>)) {
       const target = r.getAttribute("Target") ?? "";
-      if (r.getAttribute("TargetMode") === "External") continue;
+      if (r.getAttribute("TargetMode") === "External") {
+        urls[r.getAttribute("Id") ?? ""] = target;
+        continue;
+      }
       rels[r.getAttribute("Id") ?? ""] = target.startsWith("/") ? target.slice(1) : path.posix.join("word", target);
     }
   }
-  return { zip, documentXml, rels };
+  return { zip, documentXml, rels, urls };
 }
 
 const cache = new Map<string, { mtimeMs: number; size: number; doc: WordDoc }>();
@@ -76,7 +82,7 @@ export async function parseDocx(pkg: DocxPackage): Promise<WordDoc> {
   const dom = parseXml(x, pkg.documentXml);
   const body = descendants(dom.documentElement, W_NS, "body")[0];
   if (!body) throw new Error("Word 文档没有正文。");
-  const ctx: Ctx = { x, rels: pkg.rels, styles: styles.styles, styleNum: styles.styleNum, numbering, n: { image: 0, note: 0, field: 0, object: 0 } };
+  const ctx: Ctx = { x, rels: pkg.rels, urls: pkg.urls ?? {}, styles: styles.styles, styleNum: styles.styleNum, numbering, n: { image: 0, note: 0, field: 0, object: 0 } };
   const blocks: Block[] = [];
   elements(body).forEach((el, o) => {
     if (isW(el, "sectPr")) return;
@@ -91,6 +97,7 @@ export async function parseDocx(pkg: DocxPackage): Promise<WordDoc> {
 type Ctx = {
   x: Xmldom;
   rels: Record<string, string>;
+  urls: Record<string, string>;
   styles: Record<string, StyleInfo>;
   /** styleId -> numId of lists defined by the style. */
   styleNum: Record<string, { numId: string; level: number }>;
@@ -274,7 +281,12 @@ function runParts(ctx: Ctx, r: Element, link: string | undefined, out: Run[]) {
     if (!text) return;
     const run: TextRun = { t: text, m: { ...m } };
     if (rPr) run.rPr = rPr;
-    if (link) run.link = link;
+    if (link) {
+      run.link = link;
+      const rid = (JSON.parse(link) as [string, string][]).find(([name]) => name === "r:id")?.[1];
+      const href = rid ? ctx.urls[rid] : undefined;
+      if (href) run.href = href;
+    }
     out.push(run);
     text = "";
   };

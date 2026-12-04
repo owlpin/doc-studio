@@ -107,7 +107,7 @@ export function diffDoc(before: SyncedItem[], now: DocItem[], newPrefix: () => s
     if (units.length > 1 || units[0]!.length) {
       const fill = newPrefix();
       news.slice(1).forEach((k, n) => (ids[k] = `${fill}${n + 1}`));
-      ops.push({ kind: "edit", id: first, paras: units, prefix: fill });
+      ops.push({ kind: "edit", id: first, paras: units, prefix: fill, links: true });
     }
   };
 
@@ -152,7 +152,7 @@ export function diffDoc(before: SyncedItem[], now: DocItem[], newPrefix: () => s
     if (!changed && !g.news.length) continue;
     const prefix = newPrefix();
     g.news.forEach((k, n) => (ids[k] = `${prefix}${n + 1}`));
-    ops.push({ kind: "edit", id: old.id, paras: [item.units ?? [], ...g.news.map((k) => now[k]!.units ?? [])], ...(merge.length ? { merge } : {}), prefix });
+    ops.push({ kind: "edit", id: old.id, paras: [item.units ?? [], ...g.news.map((k) => now[k]!.units ?? [])], ...(merge.length ? { merge } : {}), prefix, links: true });
   }
 
   // A locked paragraph can't be deleted: it comes back.

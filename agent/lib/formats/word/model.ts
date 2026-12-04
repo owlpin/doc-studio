@@ -35,6 +35,8 @@ export type TextRun = {
   set?: Marks;
   /** Hyperlink key (serialized attributes of the enclosing `<w:hyperlink>`). */
   link?: string;
+  /** Where the hyperlink goes, when the reader resolved it (a web address); for showing it only. */
+  href?: string;
 };
 
 /** Something that isn't text: an image, a footnote reference, a field, a page break… */

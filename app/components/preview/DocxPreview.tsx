@@ -4,7 +4,8 @@ import { MOD } from "@/lib/keys";
 import type { WordBlock, WordOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import type { InlineRun, Marks, Para, Run, TableBlock } from "../../../agent/lib/formats/word/model";
-import { type EditMarks, listNumbers } from "../../../agent/lib/formats/word/text";
+import { listNumbers } from "../../../agent/lib/formats/word/text";
+import type { CaretMarks } from "./wordSchema";
 import type { WordCellHandle } from "./WordCellEditor";
 import type { CaretPara, RenderCell, WordDocHandle } from "./WordDocEditor";
 import { renameBlockId, type WordRenames } from "../../../agent/lib/drafts/word-ops";
@@ -162,9 +163,9 @@ export default function DocxPreview({
     caretKey.current = key;
     setCaret(c);
   }, []);
-  const [marks, setMarks] = useState<EditMarks>({});
+  const [marks, setMarks] = useState<CaretMarks>({});
   const marksKey = useRef("{}");
-  const onMarks = useCallback((m: EditMarks) => {
+  const onMarks = useCallback((m: CaretMarks) => {
     const key = JSON.stringify(m);
     if (key === marksKey.current) return;
     marksKey.current = key;
@@ -287,7 +288,7 @@ export default function DocxPreview({
           paras={paras}
           images={images}
           at={cell.at}
-          onCommit={(units) => edit({ kind: "edit", id: cell.id, cell: { r, c }, paras: units, prefix: newPrefix() }, "编辑表格文字")}
+          onCommit={(units) => edit({ kind: "edit", id: cell.id, cell: { r, c }, paras: units, prefix: newPrefix(), links: true }, "编辑表格文字")}
           onClose={() => setCell(null)}
           onReady={onCellReady}
           onMarks={onMarks}
@@ -440,6 +441,7 @@ export default function DocxPreview({
           textActive
           onMark={(m) => (cell ? cellHandle.current?.toggle(m) : docHandle.current?.toggle(m))}
           onStyle={(a) => (cell ? cellHandle.current?.setStyle(a) : docHandle.current?.setStyle(a))}
+          onLink={(url) => (cell ? cellHandle.current?.setLink(url) : docHandle.current?.setLink(url))}
           onParagraph={(op, label) => {
             const ids = docHandle.current?.selectedParagraphs() ?? [];
             if (ids.length) onEdit?.({ kind: "style", ids, ...op }, label, gen);
@@ -519,6 +521,7 @@ export function markStyle(m: Marks): CSSProperties {
     color: m.color ? `#${m.color}` : undefined,
     backgroundColor: m.highlight ? (HIGHLIGHT[m.highlight] ?? (/^[0-9A-F]{6}$/i.test(m.highlight) ? `#${m.highlight}` : undefined)) : undefined,
     fontSize: m.size && m.size !== 10.5 && m.size !== 11 && m.size !== 12 ? `${Math.min(48, Math.max(8, m.size)) * 1.33}px` : undefined,
+    fontFamily: m.font ? `"${m.font.replace(/"/g, "")}", sans-serif` : undefined,
   };
 }
 

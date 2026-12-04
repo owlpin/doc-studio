@@ -13,13 +13,15 @@ import { useEffect, useRef } from "react";
 import type { Para } from "../../../agent/lib/formats/word/model";
 import { editMarks, type EditMarks, type EditUnit, paraUnits } from "../../../agent/lib/formats/word/text";
 import { CELL_EDITOR_ATTR, EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
-import { inlineRuns, marksAt, marksFor, normalizeUnits, paraContent, paraUnitsOf, WordInline, WordStyle } from "./wordSchema";
+import { inlineRuns, marksAt, marksFor, normalizeUnits, paraContent, paraUnitsOf, type CaretMarks, setLink, WordInline, WordLink, WordStyle } from "./wordSchema";
 
 /** What the toolbar can do to the open cell editor. */
 export type WordCellHandle = {
   toggle(mark: "bold" | "italic" | "underline" | "strike"): void;
   /** Set (a value) or clear (null) the color, highlight or size of the selection. */
-  setStyle(attrs: { color?: string | null; highlight?: string | null; size?: number | null }): void;
+  setStyle(attrs: { color?: string | null; highlight?: string | null; size?: number | null; font?: string | null }): void;
+  /** Link the selection (or the link at the caret) to an address; null: take the link off. */
+  setLink(url: string | null): void;
   /** Drop what hasn't been handed over (the table is being changed or deleted). */
   discard(): void;
   /** Hand the text over now. */
@@ -55,7 +57,7 @@ export default function WordCellEditor({
   onClose: () => void;
   onReady?: (handle: WordCellHandle | null) => void;
   /** Formatting at the caret / selection, for the toolbar. */
-  onMarks?: (marks: EditMarks) => void;
+  onMarks?: (marks: CaretMarks) => void;
   /** Text typed after the click, before the editor was ready: inserted at the caret. */
   typedAhead?: () => string;
 }) {
@@ -81,6 +83,7 @@ export default function WordCellEditor({
       HardBreak.configure({ keepMarks: true }),
       UndoRedo,
       WordStyle,
+      WordLink,
       WordInline.configure({ runs: () => runs, images: () => images }),
       Extension.create({
         name: "wordCellKeys",
@@ -146,6 +149,7 @@ export default function WordCellEditor({
     onReady({
       toggle: (mark) => editor.chain().focus().toggleMark(mark).run(),
       setStyle: (attrs) => editor.chain().focus().setMark("wordStyle", attrs).run(),
+      setLink: (url) => setLink(editor, url),
       commit: () => commitRef.current(),
       discard: () => {
         clearTimeout(timer.current);

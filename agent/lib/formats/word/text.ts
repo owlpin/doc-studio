@@ -208,6 +208,8 @@ export type Unit = {
   italic?: boolean;
   /** The character formatting it must end up with (manual edits): every key of EDIT_MARKS, absent = off/default. */
   marks?: EditMarks;
+  /** The hyperlink it must end up in (manual edits that carry links): a link key, null = none, absent = as before. */
+  link?: string | null;
 };
 
 /**
@@ -267,12 +269,33 @@ export function parseInlineMarkup(
 
 // ---- manual edits (the preview's editor) ----
 
-/** The character formatting the preview's editor can change; other formatting (font…) is kept as is. */
-export const EDIT_MARKS = ["bold", "italic", "underline", "strike", "color", "highlight", "size"] as const;
+/** The character formatting the preview's editor can change; other formatting is kept as is. */
+export const EDIT_MARKS = ["bold", "italic", "underline", "strike", "color", "highlight", "size", "font"] as const;
 export type EditMarks = Pick<Marks, (typeof EDIT_MARKS)[number]>;
 
-/** A piece of a manually edited paragraph: text with its formatting, or an object kept by its placeholder. */
-export type EditUnit = { t: string; m?: EditMarks } | { inline: string };
+/**
+ * A piece of a manually edited paragraph: text with its formatting (and the key of the hyperlink it
+ * is in, `l`), or an object kept by its placeholder.
+ */
+export type EditUnit = { t: string; m?: EditMarks; l?: string } | { inline: string };
+
+/** Key of a hyperlink the draft makes (the writer gives it a relationship): see `linkHref`. */
+export const urlLinkKey = (url: string) => JSON.stringify([["@url", url]]);
+
+/**
+ * Where a hyperlink goes, for showing it: a web address, `#bookmark`, or "" when not known. `href`: the
+ * address the reader resolved (a run's), for links of the file.
+ */
+export function linkHref(key: string, href?: string): string {
+  if (href) return href;
+  try {
+    const attrs = new Map(JSON.parse(key) as [string, string][]);
+    const anchor = attrs.get("w:anchor");
+    return attrs.get("@url") ?? (anchor ? `#${anchor}` : "");
+  } catch {
+    return "";
+  }
+}
 
 /** The editable formatting of `m`, without keys that are off or default. */
 export function editMarks(m: Marks): EditMarks {
@@ -295,16 +318,21 @@ export function paraUnits(p: Para): EditUnit[] {
       if (!r.t) continue;
       const m = editMarks(r.m);
       const last = out.at(-1);
-      if (last && "t" in last && sameEditMarks(last.m, m)) last.t += r.t;
-      else out.push(Object.keys(m).length ? { t: r.t, m } : { t: r.t });
+      if (last && "t" in last && sameEditMarks(last.m, m) && last.l === r.link) last.t += r.t;
+      else out.push({ t: r.t, ...(Object.keys(m).length ? { m } : {}), ...(r.link ? { l: r.link } : {}) });
     }
   }
   return out;
 }
 
-/** Edit units as characters for rewritePara. */
-export function editUnitsToUnits(units: EditUnit[]): Unit[] {
+/**
+ * Edit units as characters for rewritePara. `links`: the units carry their hyperlinks (text without
+ * `l` is in none); edits saved before links could be edited don't, and keep the links text had.
+ */
+export function editUnitsToUnits(units: EditUnit[], links = false): Unit[] {
   return units.flatMap((u): Unit[] =>
-    "inline" in u ? [{ s: u.inline, inline: true }] : Array.from(u.t.replace(/\r/g, "")).map((s) => ({ s, inline: false, marks: u.m ?? {} })),
+    "inline" in u
+      ? [{ s: u.inline, inline: true }]
+      : Array.from(u.t.replace(/\r/g, "")).map((s) => ({ s, inline: false, marks: u.m ?? {}, ...(links ? { link: u.l ?? null } : {}) })),
   );
 }

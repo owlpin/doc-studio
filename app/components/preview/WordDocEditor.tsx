@@ -19,12 +19,14 @@ import { type EditMarks, listNumbers } from "../../../agent/lib/formats/word/tex
 import { BlockView, type CellContent, paraClass } from "./DocxPreview";
 import { type DocItem, diffDoc, refusedMerge, type SyncedItem } from "./wordDocSync";
 import { CELL_EDITOR_ATTR, EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
-import { inlineRuns, marksAt, paraContent, paraUnitsOf, WordInline, WordStyle } from "./wordSchema";
+import { inlineRuns, marksAt, paraContent, paraUnitsOf, type CaretMarks, setLink, WordInline, WordLink, WordStyle } from "./wordSchema";
 
 /** What the toolbar and the preview can do to the open document editor. */
 export type WordDocHandle = {
   toggle(mark: "bold" | "italic" | "underline" | "strike"): void;
-  setStyle(attrs: { color?: string | null; highlight?: string | null; size?: number | null }): void;
+  setStyle(attrs: { color?: string | null; highlight?: string | null; size?: number | null; font?: string | null }): void;
+  /** Link the selection (or the link at the caret) to an address; null: take the link off. */
+  setLink(url: string | null): void;
   /** Hand over what was typed now. */
   commit(): void;
   /** The paragraphs in the selection, by block id (handing over first, so new paragraphs have one). */
@@ -86,7 +88,7 @@ export default function WordDocEditor({
   gen: number;
   onEdit: (ops: WordOp[], label: string, gen: number) => void;
   onReady?: (handle: WordDocHandle | null) => void;
-  onMarks?: (marks: EditMarks) => void;
+  onMarks?: (marks: CaretMarks) => void;
   onCaret?: (para: CaretPara | null) => void;
   /** Undo / redo with nothing left in the editor's own history: the draft's. */
   onHistory?: (cmd: "undo" | "redo") => void;
@@ -128,6 +130,7 @@ export default function WordDocEditor({
       Gapcursor,
       Dropcursor,
       WordStyle,
+      WordLink,
       WordInline.configure({ runs: () => store.runs, images: () => store.images }),
       WordBlockNode.configure({ store: () => store }),
       ListMarkers,
@@ -284,6 +287,7 @@ export default function WordDocEditor({
     onReady({
       toggle: (mark) => editor.chain().focus().toggleMark(mark).run(),
       setStyle: (attrs) => editor.chain().focus().setMark("wordStyle", attrs).run(),
+      setLink: (url) => setLink(editor, url),
       commit: () => commitRef.current(),
       selectedParagraphs: () => selectedParagraphsRef.current(),
     });

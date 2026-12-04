@@ -10,6 +10,7 @@ import {
   parseXml,
   PKG_REL_NS,
   PPR_ORDER,
+  R_NS,
   RPR_ORDER,
   serialize,
   setOrdered,
@@ -119,6 +120,10 @@ class Writer {
   /** Paragraph styles of this output (the parsed document's, plus any added here; the parse itself is shared and must not change). */
   private styleMap: WordDoc["styles"];
   private listNum = new Map<Para, string>();
+  /** Relationship ids of document.xml (those of the file, then those added here). */
+  private relIds = new Set<string>();
+  /** Hyperlinks the draft made: address -> the relationship id given to it, to add on save. */
+  private newLinks = new Map<string, string>();
 
   constructor(
     private x: Xmldom,
@@ -140,9 +145,37 @@ class Writer {
     if (s) this.styles = parseXml(this.x, s);
     const n = await this.pkg.zip.file("word/numbering.xml")?.async("string");
     if (n) this.numbering = parseXml(this.x, n);
+    const r = await this.pkg.zip.file("word/_rels/document.xml.rels")?.async("string");
+    if (r) for (const rel of Array.from(parseXml(this.x, r).getElementsByTagName("Relationship") as unknown as ArrayLike<Element>)) this.relIds.add(rel.getAttribute("Id") ?? "");
+  }
+
+  /** The relationship id of a hyperlink to `url` the draft made (added to the package on save). */
+  private linkRel(url: string): string {
+    let id = this.newLinks.get(url);
+    if (id) return id;
+    let n = this.relIds.size + 1;
+    while (this.relIds.has(`rId${n}`)) n++;
+    id = `rId${n}`;
+    this.relIds.add(id);
+    this.newLinks.set(url, id);
+    return id;
   }
 
   async saveParts() {
+    // Hyperlinks first: a part added below takes the next free relationship id after them.
+    if (this.newLinks.size) {
+      const relsPath = "word/_rels/document.xml.rels";
+      const rels = parseXml(this.x, (await this.pkg.zip.file(relsPath)?.async("string")) ?? `<Relationships xmlns="${PKG_REL_NS}"/>`);
+      for (const [url, id] of this.newLinks) {
+        const rel = rels.createElementNS(PKG_REL_NS, "Relationship");
+        rel.setAttribute("Id", id);
+        rel.setAttribute("Type", `${R_NS}/hyperlink`);
+        rel.setAttribute("Target", url);
+        rel.setAttribute("TargetMode", "External");
+        rels.documentElement.appendChild(rel);
+      }
+      this.pkg.zip.file(relsPath, serialize(this.x, rels));
+    }
     if (this.stylesChanged && this.styles) {
       if (!this.pkg.zip.file("word/styles.xml"))
         await this.addPart("word/styles.xml", "styles", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
@@ -339,7 +372,13 @@ class Writer {
         target = el;
         if (link) {
           const h = wEl(this.dom, "hyperlink");
-          for (const [name, value] of JSON.parse(link) as [string, string][]) h.setAttribute(name, value);
+          for (const [name, value] of JSON.parse(link) as [string, string][]) {
+            // A link the draft made: to a web address, through a relationship of its own.
+            if (name === "@url") {
+              h.setAttributeNS(R_NS, "r:id", this.linkRel(value));
+              h.setAttributeNS(W_NS, "w:history", "1");
+            } else h.setAttribute(name, value);
+          }
           el.appendChild(h);
           target = h;
         }

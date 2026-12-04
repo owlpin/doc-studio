@@ -64,6 +64,7 @@ async function mount(initial: Block[]) {
       return out;
     },
     commit: () => act(async () => handle!.commit()),
+    handle: () => handle!,
     /** The draft applies what was sent; the preview shows the result. */
     apply: async () => {
       const next = structuredClone(blocks);
@@ -288,5 +289,47 @@ describe("whole-document editor", () => {
     expect(t.nodes()).toEqual([["b1", "正文一"], ["b2", "正文二"], ["b0", "标题"]]);
     expect(t.editor.state.doc.child(2).attrs.role).toBe("h1");
     await t.unmount();
+  });
+
+  it("links: shown with where they go, made on a selection, taken off; the edit carries them", async () => {
+    const key = JSON.stringify([["r:id", "rId9"]]);
+    const t = await mount([P("b0", "", { runs: [{ t: "看", m: {} }, { t: "这里", m: {}, link: key, href: "https://a.example/" }, { t: "和官网", m: {} }] })]);
+    t.caret(0, 2);
+    t.editor.commands.setTextSelection({ from: 5, to: 7 });
+    t.handle().setLink("b.example");
+    await t.commit();
+    const l = JSON.stringify([["@url", "https://b.example"]]);
+    expect(t.sent[0]!.ops).toEqual([
+      expect.objectContaining({
+        kind: "edit",
+        id: "b0",
+        links: true,
+        paras: [[{ t: "看" }, { t: "这里", l: key }, { t: "和" }, { t: "官网", l, m: { underline: true, color: "0563C1" } }]],
+      }),
+    ]);
+    await t.apply();
+    // The caret in the old link, nothing selected: the link comes off all of it.
+    t.caret(0, 2);
+    t.handle().setLink(null);
+    await t.commit();
+    expect(t.sent[0]!.ops).toEqual([expect.objectContaining({ paras: [[{ t: "看这里和" }, { t: "官网", l, m: { underline: true, color: "0563C1" } }]] })]);
+    await t.unmount();
+  });
+
+  it("the font of a selection, as an edit", async () => {
+    const t = await mount([P("b0", "正文")]);
+    t.editor.commands.setTextSelection({ from: 1, to: 2 });
+    t.handle().setStyle({ font: "黑体" });
+    await t.commit();
+    expect(t.sent[0]!.ops).toEqual([expect.objectContaining({ paras: [[{ t: "正", m: { font: "黑体" } }, { t: "文" }]] })]);
+    await t.unmount();
+  });
+
+  it("the link box takes an address as typed or adds what it lacks", async () => {
+    const { normalizeUrl } = await import("../app/components/preview/wordSchema");
+    expect(normalizeUrl(" example.com ")).toBe("https://example.com");
+    expect(normalizeUrl("http://x.cn/a")).toBe("http://x.cn/a");
+    expect(normalizeUrl("a@b.cn")).toBe("mailto:a@b.cn");
+    expect(normalizeUrl("#_Toc1")).toBe("#_Toc1");
   });
 });
