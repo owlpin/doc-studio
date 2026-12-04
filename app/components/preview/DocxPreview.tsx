@@ -69,6 +69,8 @@ export type DocxPreviewProps = {
   onEdit?: (op: WordOp | WordOp[], label: string, gen: number) => void;
   /** Undo / redo of the draft (the document editor's own history is used up). */
   onHistory?: (cmd: "undo" | "redo") => void;
+  /** Something the user tried that can't be done (e.g. joining paragraphs at a section break). */
+  onNotice?: (message: string) => void;
   /** Saves of manual edits the block ids reflect, and the renames of each (see the Word preview's `gen`). */
   gen?: number;
   renames?: WordRenames[];
@@ -137,9 +139,12 @@ export default function DocxPreview({
   renames = [],
   commitRef,
   onHistory,
+  onNotice,
 }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
-  const canEdit = editable && !!onEdit && !print;
+  /** The document is shown in the editor (read-only while it can't be changed, so it isn't started again). */
+  const live = !!onEdit && !print;
+  const canEdit = editable && live;
   const docHandle = useRef<WordDocHandle | null>(null);
   const onDocReady = useCallback((h: WordDocHandle | null) => {
     docHandle.current = h;
@@ -191,8 +196,8 @@ export default function DocxPreview({
   }, [commitRef]);
   const [menu, setMenu] = useState<{ x: number; y: number; id: string; r: number } | null>(null);
   useEffect(() => {
-    if (canEdit) void loadDocEditor().catch(() => {});
-  }, [canEdit]);
+    if (live) void loadDocEditor().catch(() => {});
+  }, [live]);
   // The cell editor takes a moment to start the first time: keep what's typed meanwhile and hand it over.
   const typed = useRef("");
   const takeTyped = useCallback(() => {
@@ -364,7 +369,7 @@ export default function DocxPreview({
           setMenu({ x: e.clientX, y: e.clientY, id, r: Number(td.getAttribute("data-r")) });
         }}
       >
-        {canEdit ? (
+        {live ? (
           <Suspense fallback={staticBlocks()}>
             <WordDocEditor
               blocks={blocks}
@@ -375,8 +380,10 @@ export default function DocxPreview({
               onMarks={onMarks}
               onCaret={onCaret}
               onHistory={onHistory}
+              onNotice={onNotice}
               renderCell={renderCell}
               editingTable={cell?.id}
+              editable={canEdit}
             />
           </Suspense>
         ) : blocks.length === 0 ? (

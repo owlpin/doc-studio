@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyWordOps } from "../agent/lib/drafts/word-engine";
 import type { Block, Para } from "../agent/lib/formats/word/model";
 import { paraUnits, type EditUnit } from "../agent/lib/formats/word/text";
-import { type DocItem, diffDoc, type SyncedItem } from "../app/components/preview/wordDocSync";
+import { type DocItem, diffDoc, refusedMerge, type SyncedItem } from "../app/components/preview/wordDocSync";
 
 const P = (id: string, t: string, extra: Partial<Para> = {}): Para => ({ type: "p", id, role: "p", runs: t ? [{ t, m: {} }] : [], ...extra });
 const T = (id: string): Block => ({ type: "table", id, rows: [{ cells: [{ paras: [P(`${id}.0.0.0`, "格")] }] }] });
@@ -79,8 +79,30 @@ describe("whole-document editor → draft ops", () => {
     roundTrip([P("b0", "a"), P("b1", "b")], [p("b0", "a"), p("b1", "b"), p("b0", "a")]);
   });
 
-  it("a paragraph moved above an earlier one is new; the original goes", () => {
-    roundTrip([P("b0", "a"), P("b1", "b"), P("b2", "c")], [p("b2", "c"), p("b0", "a"), p("b1", "b")]);
+  it("a paragraph dragged elsewhere is moved, not made again (it keeps its style and the rest)", () => {
+    const blocks = [P("b0", "a"), P("b1", "标题", { role: "h1" }), P("b2", "c"), P("b3", "d")];
+    const ops = roundTrip(blocks, [p("b0", "a"), p("b2", "c"), p("b3", "d"), p("b1", "标题")]);
+    expect(ops).toEqual([{ kind: "move", ids: ["b1"], after: "b3" }]);
+    // To the top: before the first block that stays.
+    expect(roundTrip(blocks, [p("b3", "d"), p("b0", "a"), p("b1", "标题"), p("b2", "c")])).toEqual([{ kind: "move", ids: ["b3"], before: "b0" }]);
+  });
+
+  it("a moved paragraph with new paragraphs typed after it", () => {
+    roundTrip([P("b0", "a"), P("b1", "b"), P("b2", "c")], [p("b1", "b"), p(null, "新"), p("b0", "a"), p("b2", "c")]);
+  });
+
+  it("a paragraph out of order and changed is new; the original goes", () => {
+    const ops = roundTrip([P("b0", "a"), P("b1", "b"), P("b2", "c")], [p("b1", "b改"), p("b0", "a"), p("b2", "c")]);
+    expect(ops.map((o) => o.kind)).toEqual(["insert", "edit", "delete"]);
+  });
+
+  it("a merge the draft refuses (into a paragraph ending a section) is found before it's sent", () => {
+    const blocks = [P("b0", "节末"), P("b1", "下一节")];
+    const section = new Set(["b0"]);
+    expect(refusedMerge(items(blocks), [p("b0", "节末下一节")], section)).toMatch(/分节符/);
+    // The paragraph ending the section may itself be joined into the one before it.
+    expect(refusedMerge(items([P("a0", "前"), ...blocks]), [p("a0", "前节末"), p("b1", "下一节")], section)).toBeNull();
+    expect(refusedMerge(items(blocks), [p("b0", "节末改"), p("b1", "下一节")], section)).toBeNull();
   });
 
   it("a locked paragraph deleted in the editor isn't deleted in the draft", () => {

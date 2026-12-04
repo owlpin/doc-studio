@@ -31,6 +31,8 @@ async function mount(initial: Block[]) {
   const root = createRoot(box);
   let blocks = initial;
   let gen = 0;
+  let editable = true;
+  const notices: string[] = [];
   const sent: { ops: WordOp[]; gen: number }[] = [];
   let handle: WordDocHandle | null = null;
   const render = () =>
@@ -41,6 +43,8 @@ async function mount(initial: Block[]) {
         gen,
         onEdit: (ops: WordOp[], _label: string, g: number) => void sent.push({ ops, gen: g }),
         onReady: (h: WordDocHandle | null) => void (handle = h),
+        onNotice: (m: string) => void notices.push(m),
+        editable,
       }),
     );
   await act(async () => render());
@@ -48,6 +52,11 @@ async function mount(initial: Block[]) {
   const t = {
     editor,
     sent,
+    notices,
+    setEditable: async (on: boolean) => {
+      editable = on;
+      await act(async () => render());
+    },
     /** Top-level nodes: [block id, text]. */
     nodes: () => {
       const out: [string | null, string][] = [];
@@ -203,6 +212,81 @@ describe("whole-document editor", () => {
     view.dom.dispatchEvent(input);
     expect(input.defaultPrevented).toBe(true);
     expect(t.nodes()).toEqual([["b0", "a"], ["b1", "atom"], ["b2", "c"]]);
+    await t.unmount();
+  });
+
+  it("joining across a section break is refused in the editor, so nothing typed is lost", async () => {
+    const t = await mount([P("b0", "第一节末", { pPr: '<w:pPr><w:sectPr><w:pgSz w:w="11906"/></w:sectPr></w:pPr>' }), P("b1", "第二节")]);
+    t.caret(1, 0);
+    t.editor.commands.joinBackward();
+    expect(t.nodes()).toEqual([["b0", "第一节末"], ["b1", "第二节"]]);
+    expect(t.notices).toEqual([expect.stringMatching(/分节符/)]);
+    // Other typing still works.
+    t.editor.commands.insertContent("改");
+    await t.commit();
+    expect(t.sent[0]!.ops).toEqual([expect.objectContaining({ kind: "edit", id: "b1", paras: [[{ t: "改第二节" }]] })]);
+    await t.unmount();
+  });
+
+  it("a paragraph the draft wrote back differently is changed in place: the editor's history stays", async () => {
+    const t = await mount([P("b0", "一"), P("b1", "二")]);
+    t.caret(1, 1);
+    t.editor.commands.insertContent("三");
+    await t.commit();
+    // The draft gave the typed text the paragraph's formatting.
+    await t.load([P("b0", "一"), { ...P("b1", ""), runs: [{ t: "二三", m: { bold: true } }] }]);
+    expect(t.editor.state.doc.child(1).firstChild!.marks.map((m) => m.type.name)).toEqual(["bold"]);
+    expect(t.editor.state.selection.$from.parentOffset).toBe(2);
+    expect(t.editor.can().undo()).toBe(true);
+    await t.unmount();
+  });
+
+  it("read-only for a while (the AI, an undo): the editor stays, its history starts again", async () => {
+    const t = await mount([P("b0", "一")]);
+    t.caret(0, 1);
+    t.editor.commands.insertContent("二");
+    await t.setEditable(false);
+    // What was typed was handed over before.
+    expect(t.sent[0]!.ops).toEqual([expect.objectContaining({ kind: "edit", id: "b0", paras: [[{ t: "一二" }]] })]);
+    expect(t.editor.isEditable).toBe(false);
+    await t.apply();
+    await t.load([P("b0", "AI 写的"), P("b1", "新段")]);
+    await t.setEditable(true);
+    expect(t.editor.isEditable).toBe(true);
+    expect(t.nodes()).toEqual([["b0", "AI 写的"], ["b1", "新段"]]);
+    expect(t.editor.can().undo()).toBe(false);
+    await t.unmount();
+  });
+
+  it("Tab and Shift+Tab change the level of the list paragraphs selected", async () => {
+    const t = await mount([P("b0", "一", { list: { ordered: true, level: 0, numId: "1" } }), P("b1", "二", { list: { ordered: true, level: 0, numId: "1" } }), P("b2", "正文")]);
+    t.caret(1, 0);
+    t.editor.view.someProp("handleKeyDown", (f) => f(t.editor.view, new KeyboardEvent("keydown", { key: "Tab" })));
+    expect(t.sent[0]!.ops).toEqual([{ kind: "style", ids: ["b1"], level: 1 }]);
+    await t.apply();
+    expect(t.editor.state.doc.child(1).attrs.list.level).toBe(1);
+    t.editor.view.someProp("handleKeyDown", (f) => f(t.editor.view, new KeyboardEvent("keydown", { key: "Tab", shiftKey: true })));
+    expect(t.sent[0]!.ops).toEqual([{ kind: "style", ids: ["b1"], level: 0 }]);
+    // Not in a list: a tab character.
+    t.caret(2, 0);
+    t.editor.view.someProp("handleKeyDown", (f) => f(t.editor.view, new KeyboardEvent("keydown", { key: "Tab" })));
+    expect(t.nodes()[2]).toEqual(["b2", "\t正文"]);
+    await t.unmount();
+  });
+
+  it("a paragraph dragged elsewhere is a move: the draft keeps it whole (style included)", async () => {
+    const t = await mount([P("b0", "标题", { role: "h1" }), P("b1", "正文一"), P("b2", "正文二")]);
+    const { state } = t.editor;
+    const heading = state.doc.child(0);
+    // What a drop does: the dragged node (with its attributes) taken out and put back elsewhere.
+    const tr = state.tr.delete(0, heading.nodeSize);
+    tr.insert(tr.doc.content.size, heading);
+    t.editor.view.dispatch(tr);
+    await t.commit();
+    expect(t.sent[0]!.ops).toEqual([{ kind: "move", ids: ["b0"], after: "b2" }]);
+    await t.apply();
+    expect(t.nodes()).toEqual([["b1", "正文一"], ["b2", "正文二"], ["b0", "标题"]]);
+    expect(t.editor.state.doc.child(2).attrs.role).toBe("h1");
     await t.unmount();
   });
 });

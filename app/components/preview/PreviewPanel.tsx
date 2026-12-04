@@ -720,6 +720,7 @@ function PreviewPanelImpl({
                 gen={word!.gen}
                 renames={word!.renames}
                 commitRef={wordCommit}
+                onNotice={flash}
                 onHistory={(cmd) => {
                   if (cmd === "undo" && drafted?.draft.canUndo) undo();
                   else if (cmd === "redo" && drafted?.draft.canRedo) redo();
