@@ -565,6 +565,26 @@ export default function SheetPreview({
       case "clear":
         if (!hasContent(s)) return;
         return onEdit([{ kind: "clearRange", ...s }], `清除 ${rangeLabel(s)}`);
+      // Sorted by the clicked column: rows below the header (found by the draft), titles above stay.
+      case "sortAsc":
+      case "sortDesc": {
+        const c = menu.c ?? s.c0;
+        const desc = action === "sortDesc";
+        return onEdit([{ kind: "sortRows", col: c, desc }], `按 ${colLetter(c)} 列${desc ? "降序" : "升序"}排序`);
+      }
+      // As Excel's 冻结窗格: the rows above and the columns left of the clicked cell stay in view.
+      case "freezeHere": {
+        const rows = menu.r ?? 0;
+        const cols = menu.c ?? 0;
+        if (!rows && !cols) return;
+        return onEdit([{ kind: "freeze", rows, cols }], `冻结至 ${addr(rows, cols)} 左上方`);
+      }
+      case "freezeTop":
+        return onEdit([{ kind: "freeze", rows: 1, cols: 0 }], "冻结首行");
+      case "freezeFirstCol":
+        return onEdit([{ kind: "freeze", rows: 0, cols: 1 }], "冻结首列");
+      case "unfreeze":
+        return onEdit([{ kind: "freeze", rows: 0, cols: 0 }], "取消冻结");
     }
   }
 
@@ -765,11 +785,11 @@ export default function SheetPreview({
         )}
         {menu && (
           <div
-            className="fixed z-50 min-w-40 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-            style={{ left: Math.min(menu.x, window.innerWidth - 180), top: Math.min(menu.y, window.innerHeight - (editable ? 300 : 60)) }}
+            className="fixed z-50 max-h-[calc(100vh-16px)] min-w-40 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
+            style={{ left: Math.min(menu.x, window.innerWidth - 200), top: Math.max(8, Math.min(menu.y, window.innerHeight - (editable ? 520 : 60))) }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            {menuItems(menu, Boolean(onPin), editable)
+            {menuItems(menu, Boolean(onPin), editable, Boolean(freeze?.rows || freeze?.cols))
               .filter(([k], i, arr) => !(k === "-" && (i === 0 || i === arr.length - 1 || arr[i - 1]![0] === "-")))
               .map(([key, label], i) =>
                 key === "-" ? (
@@ -838,13 +858,18 @@ export default function SheetPreview({
 }
 
 /** Context-menu entries: [action, label]; "-" is a separator. */
-function menuItems(m: Menu, canPin: boolean, editable: boolean): [string, string][] {
+function menuItems(m: Menu, canPin: boolean, editable: boolean, frozen: boolean): [string, string][] {
   const items: [string, string][] = [];
   if (canPin && (m.c !== null || m.r !== null)) items.push(["pin", "加入会话"]);
   if (!editable) return items;
   if (m.r !== null) items.push(["-", ""], ["rowAbove", "在上方插入行"], ["rowBelow", "在下方插入行"], ["rowDelete", "删除行"]);
   if (m.c !== null) items.push(["-", ""], ["colLeft", "在左侧插入列"], ["colRight", "在右侧插入列"], ["colDelete", "删除列"]);
   items.push(["-", ""], ["clear", "清除内容"]);
+  if (m.c !== null) items.push(["-", ""], ["sortAsc", "按此列升序排序"], ["sortDesc", "按此列降序排序"]);
+  items.push(["-", ""]);
+  if (m.r !== null && m.c !== null && (m.r > 0 || m.c > 0)) items.push(["freezeHere", "冻结到此单元格左上方"]);
+  items.push(["freezeTop", "冻结首行"], ["freezeFirstCol", "冻结首列"]);
+  if (frozen) items.push(["unfreeze", "取消冻结"]);
   return items;
 }
 
