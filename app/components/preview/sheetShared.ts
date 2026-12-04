@@ -236,6 +236,15 @@ export function useRowStore(p: RowStoreParams) {
     setTick((t) => t + 1);
   }, []);
 
-  return { cell, ensure, hold, patch, tick };
+  /** Every loaded cell with a style: [row, col, style]. */
+  const styledCells = useCallback(function* (): Generator<[number, number, CellStyle]> {
+    for (const ch of chunks.current.values())
+      for (const [key, st] of ch.styles) {
+        const i = key.indexOf(":");
+        yield [Number(key.slice(0, i)), Number(key.slice(i + 1)), st];
+      }
+  }, []);
+
+  return { cell, ensure, hold, patch, tick, styledCells };
 }
 

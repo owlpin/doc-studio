@@ -3,6 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { bridge } from "@/lib/bridge";
 import { Button } from "@/components/ui/button";
 
+/** How a value shows in the list: blank as （空白）; leading / trailing spaces made visible (" 华南" is not "华南"). */
+const label = (t: string) => (t === "" ? "（空白）" : t !== t.trim() ? `“${t}”` : t);
+
 type Values = Awaited<ReturnType<NonNullable<typeof bridge>["filterValues"]>>;
 
 export function SheetFilterPopover({
@@ -61,7 +64,7 @@ export function SheetFilterPopover({
 
   const shown = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (data?.values ?? []).filter((v) => !q || (v.text || "（空白）").toLowerCase().includes(q));
+    return (data?.values ?? []).filter((v) => !q || label(v.text).toLowerCase().includes(q));
   }, [data, search]);
   const allShownChecked = shown.length > 0 && shown.every((v) => checked.has(v.text));
 
@@ -77,7 +80,9 @@ export function SheetFilterPopover({
       className="fixed z-50 flex w-64 flex-col gap-2 rounded-md border bg-popover p-2 text-sm text-popover-foreground shadow-md"
       style={{ left: Math.max(8, Math.min(x, window.innerWidth - 272)), top: Math.max(8, Math.min(y, window.innerHeight - 380)) }}
     >
-      <div className="truncate text-xs text-muted-foreground">筛选「{colName}」</div>
+      <div className="truncate text-xs text-muted-foreground">
+        筛选「{data?.header !== null && data?.header !== undefined && data.header !== "" ? String(data.header) : colName}」
+      </div>
       <input
         autoFocus
         className="h-7 rounded border bg-background px-2 text-xs outline-none focus:border-ring"
@@ -119,7 +124,7 @@ export function SheetFilterPopover({
                     })
                   }
                 />
-                <span className="min-w-0 flex-1 truncate">{v.text || "（空白）"}</span>
+                <span className="min-w-0 flex-1 truncate whitespace-pre">{label(v.text)}</span>
                 <span className="text-muted-foreground tabular-nums">{v.count}</span>
               </label>
             ))}

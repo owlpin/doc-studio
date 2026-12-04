@@ -36,6 +36,8 @@ export function SheetFindBar({
   const [whole, setWhole] = useState(false);
   const [found, setFound] = useState<{ hits: [number, number][]; total: number } | null>(null);
   const [at, setAt] = useState(-1);
+  /** The match at `at` was gone to (else the next Enter goes to it rather than past it). */
+  const [visited, setVisited] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => setShowReplace((x) => x || replaceMode), [replaceMode]);
   useEffect(() => input.current?.select(), []);
@@ -62,8 +64,12 @@ export function SheetFindBar({
       const i = a ? res.hits.findIndex(([r, c]) => r > a.r || (r === a.r && c >= a.c)) : 0;
       const next = res.hits.length ? Math.max(0, i) : -1;
       setAt(next);
+      setVisited(false);
       // Just replaced one: on to the next match.
-      if (afterReplace.current && next >= 0) onGoRef.current(res.hits[next]![0], res.hits[next]![1]);
+      if (afterReplace.current && next >= 0) {
+        setVisited(true);
+        onGoRef.current(res.hits[next]![0], res.hits[next]![1]);
+      }
       afterReplace.current = false;
     }, 200);
     return () => {
@@ -77,6 +83,7 @@ export function SheetFindBar({
     if (!hits.length) return;
     const next = ((i % hits.length) + hits.length) % hits.length;
     setAt(next);
+    setVisited(true);
     onGo(hits[next]![0], hits[next]![1]);
   };
 
@@ -121,7 +128,8 @@ export function SheetFindBar({
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              go(e.shiftKey ? at - 1 : at + (found?.hits.length && at >= 0 ? 1 : 0));
+              // The first Enter goes to the match shown in the count, the next ones on from it.
+              go(!visited ? at : e.shiftKey ? at - 1 : at + 1);
             }
           }}
         />

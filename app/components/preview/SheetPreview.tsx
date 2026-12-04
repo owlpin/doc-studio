@@ -48,6 +48,8 @@ const widthToPx = (w: number) => Math.max(MIN_COL_PX, Math.min(MAX_COL_PX, Math.
 const pxToWidth = (px: number) => Math.min(255, Math.max(0.5, Math.round((px / PX_PER_CHAR) * 100) / 100));
 /** The grid's row height; a height from the file (points) is its pixels plus the room the grid's rows have around text. */
 const ROW_PX = 34;
+/** The grid's horizontal padding inside a cell (Glide's cellHorizontalPadding). */
+const CELL_PAD = 8;
 const heightToPx = (pt: number) => Math.max(8, Math.round((pt * 4) / 3) + 14);
 /** Pixel size of a font size in points: the default 11 pt is the grid's 13 px. */
 const fontPx = (pt: number | null | undefined) => (pt ? Math.max(6, Math.round((pt * 13) / 11)) : 13);
@@ -317,12 +319,15 @@ export default function SheetPreview({
   /** Row heights in pixels (rows the file sets a height for; the rest are ROW_PX). */
   const rowsHidden = useMemo(() => new Set(hiddenRows ?? []), [hiddenRows]);
   const colsHidden = useMemo(() => new Set(hiddenCols ?? []), [hiddenCols]);
+  // Rows with wrapped text and no height of their own grow to fit it, as Excel's automatic row height.
+  const [autoHeights, setAutoHeights] = useState<ReadonlyMap<number, number>>(new Map());
   // Hidden rows are 0 px high.
   const heights = useMemo(() => {
     const m = new Map((rowHeights ?? []).map(([r, pt]) => [r, heightToPx(pt)]));
+    for (const [r, px] of autoHeights) if (!m.has(r)) m.set(r, px);
     for (const r of rowsHidden) m.set(r, 0);
     return m;
-  }, [rowHeights, rowsHidden]);
+  }, [rowHeights, rowsHidden, autoHeights]);
   const rowHeight = useCallback((r: number) => heights.get(r) ?? ROW_PX, [heights]);
   const displayRows = rowCount + (editable ? PAD_ROWS : 0);
 
@@ -347,6 +352,27 @@ export default function SheetPreview({
       }),
     ];
   }, [dataCols, displayRows, widths, colWidths, colsHidden]);
+
+  useEffect(() => {
+    const fixed = new Set((rowHeights ?? []).map(([r]) => r));
+    const ctx = document.createElement("canvas").getContext("2d");
+    if (!ctx) return;
+    const next = new Map<number, number>();
+    for (const [r, c, st] of store.styledCells()) {
+      if (!st.wrap || fixed.has(r) || rowsHidden.has(r) || mergeAt(r, c)) continue;
+      const info = cell(r, c);
+      if (!info.loaded || info.v === null) continue;
+      const size = fontPx(st.fontSize);
+      ctx.font = `${st.italic ? "italic " : ""}${st.bold ? "bold " : ""}${size}px ${st.fontName ? `"${st.fontName}", ` : ""}${FONT}`;
+      const width = ((columns[c + 1] as { width?: number } | undefined)?.width ?? ROOMY_COL_PX) - 2 * CELL_PAD;
+      const lines = wrapLines(formatValue(info.v, st.numFmt ?? undefined), Math.max(1, width), (t) => ctx.measureText(t).width).length;
+      const px = lines * Math.round(size * 1.35) + 10;
+      if (px > ROW_PX) next.set(r, Math.max(next.get(r) ?? 0, px));
+    }
+    setAutoHeights((cur) => (cur.size === next.size && [...next].every(([r, px]) => cur.get(r) === px) ? cur : next));
+    // tick: rows loaded or edited
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick, rev, columns, rowHeights, rowsHidden, mergeAt]);
 
   const getCellContent = useCallback(
     ([col, r]: Item): GridCell => {
@@ -408,7 +434,15 @@ export default function SheetPreview({
       };
       // Wrapped or top / bottom aligned text is drawn by drawCell; underline too.
       const custom = Boolean(style?.wrap || (style?.valign && style.valign !== "middle"));
-      const border = style?.border && Object.values(style.border).some((b) => b && b !== "none") ? style.border : undefined;
+      let border = style?.border && Object.values(style.border).some((b) => b && b !== "none") ? style.border : undefined;
+      // A line shared with the cell on the left / above is drawn by that cell only (else it shows twice).
+      if (border) {
+        const line = (b: unknown) => Boolean(b) && b !== "none";
+        const left = c > 0 && line(border.left) ? cell(r, c - 1) : undefined;
+        const up = r > 0 && line(border.top) ? cell(r - 1, c) : undefined;
+        if (left?.loaded && line(left.style?.border?.right)) border = { ...border, left: undefined };
+        if (up?.loaded && line(up.style?.border?.bottom)) border = { ...border, top: undefined };
+      }
       // The filter's header row has a dropdown button in each of its columns.
       const filterBtn = filter && r === filter.r0 && col - 1 >= filter.c0 && col - 1 <= filter.c1 ? (filter.criteria[col - 1] ? "on" : "off") : undefined;
       if ((shown && (custom || style?.underline)) || border || filterBtn)
@@ -430,6 +464,8 @@ export default function SheetPreview({
   // What the grid can't draw itself (underline), drawn over its cell.
   // What the grid can't draw itself: wrapped text, top / bottom alignment, underline.
   const drawCell = useCallback<NonNullable<DataEditorProps["drawCell"]>>((args, drawContent) => {
+    // A hidden row (0 px high) or column: nothing of it shows (the grid would still draw its text, centred on the line).
+    if (args.rect.height < 1 || args.rect.width < 1) return;
     const deco = decorations.get(args.cell);
     if (!deco?.custom) drawContent();
     if (!deco || args.cell.kind !== GridCellKind.Text) return;
@@ -1381,7 +1417,8 @@ function FormatBar({
     </div>
   );
   return (
-    <div className="flex h-8 shrink-0 items-center gap-0.5 border-b px-2 text-muted-foreground">
+    // Wraps onto a second line when the preview is narrow (the controls keep their size).
+    <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-0.5 border-b px-2 py-0.5 text-muted-foreground [&>*]:shrink-0">
       <button type="button" title={`加粗（${MOD}B）`} disabled={disabled} className={btn(Boolean(style?.bold))} onClick={() => onApply({ bold: !style?.bold }, style?.bold ? "取消加粗" : "加粗")}>
         <Bold />
       </button>
