@@ -308,6 +308,24 @@ function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined, 
       }
     }
   }
+  // Hidden rows and columns: the layout moved the file's along with their rows; set the draft's.
+  {
+    const rowsNow = new Set<number>();
+    ws.eachRow({ includeEmpty: true }, (row, rn) => row.hidden && rowsNow.add(rn - 1));
+    const rh = fs.rowHidden ?? [];
+    const lastHidden = Math.max(-1, ...rowsNow);
+    for (let r = 0; r < Math.max(rh.length, lastHidden + 1); r++) {
+      const want = Boolean(rh[r]);
+      if (want !== rowsNow.has(r)) ws.getRow(r + 1).hidden = want;
+    }
+    const ch = fs.colHidden ?? [];
+    // Columns with settings but no cells (a hidden empty column) count too.
+    const colTotal = Math.max(ch.length, ws.columnCount, (ws as unknown as { _columns?: unknown[] })._columns?.length ?? 0);
+    for (let c = 0; c < colTotal; c++) {
+      const col = ws.getColumn(c + 1);
+      if (Boolean(ch[c]) !== Boolean(col.hidden)) col.hidden = Boolean(ch[c]);
+    }
+  }
   // Column widths set in the draft (the rest are where the layout put them, already as the draft has them).
   fs.colWidths?.forEach((w, c) => {
     const col = ws.getColumn(c + 1);

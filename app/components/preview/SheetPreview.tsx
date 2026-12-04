@@ -106,6 +106,9 @@ type Props = {
   colWidths?: (number | null)[];
   /** [row, height in points] of rows with a height of their own. */
   rowHeights?: [number, number][];
+  /** Hidden rows and columns (0-based). */
+  hiddenRows?: number[];
+  hiddenCols?: number[];
   /** Merged ranges ("A1:C1"). */
   merges?: string[];
   conditional?: ConditionalFormat[];
@@ -151,6 +154,27 @@ export function colLetter(i: number) {
   return s;
 }
 const addr = (r: number, c: number) => `${colLetter(c)}${r + 1}`;
+/**
+ * The grid moved the active cell onto a hidden row or column (arrow keys, Tab): move on past the hidden
+ * ones in the same direction, or stay where it was when there's nothing visible that way.
+ */
+function skipHidden(next: GridSelection, prev: GridSelection, rows: Set<number>, cols: Set<number>, nRows: number, nCols: number): GridSelection {
+  const cur = next.current;
+  if (!cur || (!rows.has(cur.cell[1]) && !cols.has(cur.cell[0] - 1))) return next;
+  const [pc, pr] = prev.current?.cell ?? cur.cell;
+  let [c, r] = cur.cell;
+  const dr = Math.sign(r - pr) || 1;
+  const dc = Math.sign(c - pc) || 1;
+  while (rows.has(r) && r >= 0 && r < nRows) r += dr;
+  while (cols.has(c - 1) && c >= 1 && c < nCols) c += dc;
+  if (r < 0 || r >= nRows || c < 1 || c >= nCols) return prev;
+  if (r === cur.cell[1] && c === cur.cell[0]) return next;
+  const moved = r !== cur.cell[1] || c !== cur.cell[0];
+  return moved && cur.range.width === 1 && cur.range.height === 1
+    ? { ...next, current: { ...cur, cell: [c, r], range: { x: c, y: r, width: 1, height: 1 } } }
+    : next;
+}
+
 /** "B2:D3" -> 0-based inclusive range. */
 function parseRange(a1: string): SheetSelection | undefined {
   const p = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(a1.toUpperCase());
@@ -219,6 +243,8 @@ export default function SheetPreview({
   freeze,
   colWidths,
   rowHeights,
+  hiddenRows,
+  hiddenCols,
   merges,
   conditional,
   validations,
@@ -251,7 +277,14 @@ export default function SheetPreview({
 
   const dataCols = Math.max(colCount + (editable ? PAD_COLS : 0), 1);
   /** Row heights in pixels (rows the file sets a height for; the rest are ROW_PX). */
-  const heights = useMemo(() => new Map((rowHeights ?? []).map(([r, pt]) => [r, heightToPx(pt)])), [rowHeights]);
+  const rowsHidden = useMemo(() => new Set(hiddenRows ?? []), [hiddenRows]);
+  const colsHidden = useMemo(() => new Set(hiddenCols ?? []), [hiddenCols]);
+  // Hidden rows are 0 px high.
+  const heights = useMemo(() => {
+    const m = new Map((rowHeights ?? []).map(([r, pt]) => [r, heightToPx(pt)]));
+    for (const r of rowsHidden) m.set(r, 0);
+    return m;
+  }, [rowHeights, rowsHidden]);
   const rowHeight = useCallback((r: number) => heights.get(r) ?? ROW_PX, [heights]);
   const displayRows = rowCount + (editable ? PAD_ROWS : 0);
 
@@ -271,10 +304,11 @@ export default function SheetPreview({
       { id: "#", title: "", width: Math.max(44, String(displayRows).length * 9 + 18) },
       ...Array.from({ length: dataCols }, (_, i) => {
         const w = colWidths?.[i];
+        if (colsHidden.has(i)) return { id: String(i), title: colLetter(i), width: 0 };
         return { id: String(i), title: colLetter(i), width: widths[String(i)] ?? (w ? widthToPx(w) : fallback) };
       }),
     ];
-  }, [dataCols, displayRows, widths, colWidths]);
+  }, [dataCols, displayRows, widths, colWidths, colsHidden]);
 
   const getCellContent = useCallback(
     ([col, r]: Item): GridCell => {
@@ -663,6 +697,20 @@ export default function SheetPreview({
     return false;
   };
 
+  /**
+   * Hidden rows / columns a 取消隐藏 on `span` shows: those inside it and right next to it (as in
+   * Excel, selecting the rows around hidden ones and unhiding shows them).
+   */
+  const hiddenIn = (axis: "row" | "col", span: SheetSelection) => {
+    const set = axis === "row" ? rowsHidden : colsHidden;
+    const [a, b] = axis === "row" ? [span.r0, span.r1] : [span.c0, span.c1];
+    const out: number[] = [];
+    for (let i = a - 1; i >= 0 && set.has(i); i--) out.push(i);
+    for (let i = a; i <= b; i++) if (set.has(i)) out.push(i);
+    for (let i = b + 1; set.has(i); i++) out.push(i);
+    return out.sort((x, y) => x - y);
+  };
+
   /** The rows / columns a menu acts on: the selection when the click was inside it, else what was clicked. */
   const menuSpan = (m: Menu) => {
     const inRows = selection && m.r !== null && m.r >= selection.r0 && m.r <= selection.r1;
@@ -719,6 +767,20 @@ export default function SheetPreview({
         return onEdit([{ kind: "freeze", rows: 0, cols: 1 }], "冻结首列");
       case "unfreeze":
         return onEdit([{ kind: "freeze", rows: 0, cols: 0 }], "取消冻结");
+      case "rowHide":
+        return onEdit([{ kind: "hideRows", at: s.r0, count: nr, hidden: true }], nr > 1 ? `隐藏第 ${s.r0 + 1}-${s.r1 + 1} 行` : `隐藏第 ${s.r0 + 1} 行`);
+      case "colHide":
+        return onEdit([{ kind: "hideCols", at: s.c0, count: nc, hidden: true }], nc > 1 ? `隐藏 ${colLetter(s.c0)}-${colLetter(s.c1)} 列` : `隐藏 ${colLetter(s.c0)} 列`);
+      case "rowShow":
+      case "colShow": {
+        const axis = action === "rowShow" ? "row" : "col";
+        const list = hiddenIn(axis, s);
+        if (!list.length) return;
+        return onEdit(
+          list.map((i) => ({ kind: axis === "row" ? ("hideRows" as const) : ("hideCols" as const), at: i, count: 1, hidden: false })),
+          axis === "row" ? `取消隐藏 ${list.length} 行` : `取消隐藏 ${list.length} 列`,
+        );
+      }
     }
   }
 
@@ -887,7 +949,7 @@ export default function SheetPreview({
           smoothScrollY
           getCellsForSelection={getCellsForSelection}
           gridSelection={gridSelection}
-          onGridSelectionChange={setGridSelection}
+          onGridSelectionChange={(next) => setGridSelection((prev) => skipHidden(next, prev, rowsHidden, colsHidden, displayRows, dataCols + 1))}
           onCellsEdited={editable ? onCellsEdited : undefined}
           onPaste={editable ? onPaste : false}
           onDelete={() => {
@@ -968,7 +1030,7 @@ export default function SheetPreview({
             style={{ left: Math.min(menu.x, window.innerWidth - 200), top: Math.max(8, Math.min(menu.y, window.innerHeight - (editable ? 520 : 60))) }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            {menuItems(menu, Boolean(onPin), editable, Boolean(freeze?.rows || freeze?.cols))
+            {menuItems(menu, Boolean(onPin), editable, Boolean(freeze?.rows || freeze?.cols), { rows: hiddenIn("row", menuSpan(menu)).length > 0, cols: hiddenIn("col", menuSpan(menu)).length > 0 })
               .filter(([k], i, arr) => !(k === "-" && (i === 0 || i === arr.length - 1 || arr[i - 1]![0] === "-")))
               .map(([key, label], i) =>
                 key === "-" ? (
@@ -1013,8 +1075,14 @@ export default function SheetPreview({
             {editable ? "双击或直接输入编辑，右键插入/删除行列" : (readOnlyReason ?? "只读预览 · 需要修改请告诉 AI")}
           </span>
         )}
+        {(rowsHidden.size > 0 || colsHidden.size > 0) && (
+          <span className="ml-auto shrink-0" title="选中隐藏处两侧的行或列，右键「取消隐藏」">
+            已隐藏{rowsHidden.size ? ` ${rowsHidden.size} 行` : ""}
+            {colsHidden.size ? ` ${colsHidden.size} 列` : ""}
+          </span>
+        )}
         {selection && (selection.r1 > selection.r0 || selection.c1 > selection.c0) && (
-          <span className="ml-auto shrink-0">
+          <span className={cn("shrink-0", !(rowsHidden.size || colsHidden.size) && "ml-auto")}>
             {selection.r1 - selection.r0 + 1} 行 × {selection.c1 - selection.c0 + 1} 列
           </span>
         )}
@@ -1024,7 +1092,7 @@ export default function SheetPreview({
             title={`加入会话（${MOD}L），可继续选择其他区域或文件`}
             className={cn(
               "flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 text-foreground hover:bg-accent",
-              !(selection.r1 > selection.r0 || selection.c1 > selection.c0) && "ml-auto",
+              !(selection.r1 > selection.r0 || selection.c1 > selection.c0) && !(rowsHidden.size || colsHidden.size) && "ml-auto",
             )}
             onClick={onPin}
           >
@@ -1037,12 +1105,14 @@ export default function SheetPreview({
 }
 
 /** Context-menu entries: [action, label]; "-" is a separator. */
-function menuItems(m: Menu, canPin: boolean, editable: boolean, frozen: boolean): [string, string][] {
+function menuItems(m: Menu, canPin: boolean, editable: boolean, frozen: boolean, hidden: { rows: boolean; cols: boolean }): [string, string][] {
   const items: [string, string][] = [];
   if (canPin && (m.c !== null || m.r !== null)) items.push(["pin", "加入会话"]);
   if (!editable) return items;
-  if (m.r !== null) items.push(["-", ""], ["rowAbove", "在上方插入行"], ["rowBelow", "在下方插入行"], ["rowDelete", "删除行"]);
-  if (m.c !== null) items.push(["-", ""], ["colLeft", "在左侧插入列"], ["colRight", "在右侧插入列"], ["colDelete", "删除列"]);
+  if (m.r !== null) items.push(["-", ""], ["rowAbove", "在上方插入行"], ["rowBelow", "在下方插入行"], ["rowDelete", "删除行"], ["rowHide", "隐藏行"]);
+  if (m.r !== null && hidden.rows) items.push(["rowShow", "取消隐藏行"]);
+  if (m.c !== null) items.push(["-", ""], ["colLeft", "在左侧插入列"], ["colRight", "在右侧插入列"], ["colDelete", "删除列"], ["colHide", "隐藏列"]);
+  if (m.c !== null && hidden.cols) items.push(["colShow", "取消隐藏列"]);
   items.push(["-", ""], ["clear", "清除内容"]);
   if (m.c !== null) items.push(["-", ""], ["sortAsc", "按此列升序排序"], ["sortDesc", "按此列降序排序"]);
   items.push(["-", ""]);

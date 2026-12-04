@@ -39,6 +39,9 @@ export type DocPreview =
       freeze: { rows: number; cols: number } | null;
       /** Column widths in Excel's units (characters), by column; null: the default width. */
       colWidths: (number | null)[];
+      /** Hidden rows and columns (0-based). */
+      hiddenRows: number[];
+      hiddenCols: number[];
       /** [row, height in points] of rows with a height of their own. */
       rowHeights: [number, number][];
       /** Merged ranges ("A1:C1"). */

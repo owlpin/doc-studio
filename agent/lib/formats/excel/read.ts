@@ -28,6 +28,9 @@ export type SheetGrid = {
   fileStyles?: (Record<number, FileStyle> | undefined)[];
   /** Frozen panes in the file. */
   freeze?: { rows: number; cols: number };
+  /** Hidden rows / columns (true at their index; sparse). As the draft has them once it changed them. */
+  rowHidden?: boolean[];
+  colHidden?: boolean[];
   /** Row heights set in the file, in points (null: the default height). Undefined for CSV. */
   rowHeights?: (number | null)[];
   /** Column widths set in the file, in Excel's units (characters; null: the default width). Undefined for CSV. */
@@ -70,7 +73,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 10;
+const GRID_FORMAT = 11;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -213,6 +216,13 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         row?.hpt && Number.isFinite(row.hpt) ? row.hpt : null,
       );
       while (rowHeights.length && rowHeights.at(-1) === null) rowHeights.pop();
+      const flags = (list: ({ hidden?: boolean } | undefined)[] | undefined) => {
+        const out: boolean[] = [];
+        (list ?? []).forEach((x, i) => x?.hidden && (out[i] = true));
+        return out.length ? out : undefined;
+      };
+      const rowHidden = csv ? undefined : flags(ws["!rows"] as never);
+      const colHidden = csv ? undefined : flags(ws["!cols"] as never);
       return {
         name,
         hidden: Boolean(hiddenFlags[i]?.Hidden),
@@ -226,6 +236,8 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         ...(csv ? {} : { fileStyles }),
         ...(colWidths.length && !csv ? { colWidths } : {}),
         ...(rowHeights.length && !csv ? { rowHeights } : {}),
+        ...(rowHidden ? { rowHidden } : {}),
+        ...(colHidden ? { colHidden } : {}),
         ...(extras.freeze ? { freeze: extras.freeze } : {}),
         ...(extras.conditional ? { conditional: extras.conditional } : {}),
         ...(extras.validations ? { validations: extras.validations } : {}),

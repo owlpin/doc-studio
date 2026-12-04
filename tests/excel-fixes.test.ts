@@ -635,3 +635,32 @@ describe("borders", () => {
     expect((await styleAt(docId, 0, 0))?.border).toEqual({ top: { style: "thin", color: "FF0000" }, left: { style: "thin" }, right: { style: "dashed" } });
   });
 });
+
+describe("hidden rows and columns", () => {
+  it("shows the file's, hides and shows again, follow inserts and sorting, and are saved", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["名", "分"], ["a", 3], ["b", 1], ["c", 2]]);
+      ws.getRow(3).hidden = true; // b
+      ws.getColumn(3).hidden = true;
+    });
+    const p0 = await drafts().preview(docId, "S");
+    expect([p0.hiddenRows, p0.hiddenCols]).toEqual([[2], [2]]);
+
+    await add(docId, [{ kind: "hideRows", sheet: "S", at: 3, count: 1, hidden: true }]); // c
+    await add(docId, [{ kind: "hideCols", sheet: "S", at: 2, count: 1, hidden: false }]);
+    await add(docId, [{ kind: "hideCols", sheet: "S", at: 0, count: 1, hidden: true }]);
+    // Sorted by 分 ascending: b(1), c(2), a(3) — the hidden ones go with their rows.
+    await add(docId, [{ kind: "sortRows", sheet: "S", col: 1, desc: false }]);
+    await add(docId, [{ kind: "insertRows", sheet: "S", at: 1, count: 1 }]);
+    const p1 = await drafts().preview(docId, "S");
+    expect([p1.hiddenRows, p1.hiddenCols]).toEqual([[2, 3], [0]]);
+
+    await drafts().save(docId);
+    const ws = (await openDoc(docId)).getWorksheet("S")!;
+    expect([1, 2, 3, 4, 5].map((r) => Boolean(ws.getRow(r).hidden))).toEqual([false, false, true, true, false]);
+    expect([1, 2, 3].map((c) => Boolean(ws.getColumn(c).hidden))).toEqual([true, false, false]);
+    const p2 = await drafts().preview(docId, "S");
+    expect([p2.hiddenRows, p2.hiddenCols]).toEqual([[2, 3], [0]]);
+  });
+});

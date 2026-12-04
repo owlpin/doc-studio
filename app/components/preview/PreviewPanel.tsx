@@ -752,6 +752,8 @@ function PreviewPanelImpl({
                     rowCount={excel.rowCount}
                     freeze={excel.freeze}
                     colWidths={excel.colWidths}
+                    hiddenRows={excel.hiddenRows}
+                    hiddenCols={excel.hiddenCols}
                     rowHeights={excel.rowHeights}
                     merges={excel.merges}
                     conditional={excel.conditional}

@@ -176,6 +176,9 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     c0: z.number().int().min(0),
     c1: z.number().int().min(0),
   }),
+  /** Hide (or show again) rows at..at+count-1 / columns. */
+  z.object({ kind: z.literal("hideRows"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1), hidden: z.boolean() }),
+  z.object({ kind: z.literal("hideCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1), hidden: z.boolean() }),
   /** Column width of columns c0..c1, in Excel's units (characters, as in the file). */
   z.object({
     kind: z.literal("colWidth"),

@@ -297,6 +297,7 @@ export function applyOp(state: DraftState, op: DraftOp): string {
         s.styles.splice(at, op.count);
         s.rowOrigin.splice(at, op.count);
       }
+      s.rowHidden = spliceFlags(s.rowHidden, at, op.kind === "insertRows" ? op.count : -op.count);
       shiftAllFormulas(state, s.name, "row", at, op.kind === "insertRows" ? op.count : -op.count);
       shiftConditional(s, "row", at, op.kind === "insertRows" ? op.count : -op.count);
       shiftMerges(s, "row", at, op.kind === "insertRows" ? op.count : -op.count);
@@ -314,6 +315,7 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       }
       if (insert) spliceAll(s.colOrigin, at, 0, new Array<null>(op.count).fill(null));
       else s.colOrigin.splice(at, op.count);
+      s.colHidden = spliceFlags(s.colHidden, at, insert ? op.count : -op.count);
       if (s.colWidths?.length) {
         // New columns take the width of the column to their left, as the saved file does.
         const widths = [...s.colWidths];
@@ -412,6 +414,19 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       s.merges = [...kept, range];
       s.mergesEdited = true;
       return `合并 ${range}`;
+    }
+    case "hideRows":
+    case "hideCols": {
+      const key = op.kind === "hideRows" ? "rowHidden" : "colHidden";
+      // Replaced, not mutated: the array is shared with the states this one was copied from.
+      const flags = [...(s[key] ?? [])];
+      for (let i = op.at; i < op.at + op.count; i++) {
+        if (op.hidden) flags[i] = true;
+        else delete flags[i];
+      }
+      s[key] = trimFlags(flags);
+      const what = op.kind === "hideRows" ? `第 ${op.at + 1}${op.count > 1 ? `-${op.at + op.count}` : ""} 行` : `${colLetter(op.at)}${op.count > 1 ? `-${colLetter(op.at + op.count - 1)}` : ""} 列`;
+      return `${op.hidden ? "隐藏" : "取消隐藏"}${what}`;
     }
     case "colWidth": {
       // Replaced, not mutated: the array is shared with the states this one was copied from.
@@ -600,6 +615,14 @@ function sortRowsOp(s: SheetState, col: number, desc: boolean): string {
     return out;
   });
   const styles = sorted.map((r) => s.styles[r]);
+  if (s.rowHidden?.length) {
+    const hidden = [...s.rowHidden];
+    sorted.forEach((src, i) => {
+      if (s.rowHidden![src]) hidden[h + 1 + i] = true;
+      else delete hidden[h + 1 + i];
+    });
+    s.rowHidden = trimFlags(hidden);
+  }
   while (s.formulas.length < end) s.formulas.push(undefined);
   while (s.styles.length < end) s.styles.push(undefined);
   spliceAll(s.styles, h + 1, idx.length, styles);
@@ -797,6 +820,23 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
     ...table.rows.map((row) => remapRecord(s.styles[rowSource.get(row)!], colMap)),
     ...footerSrc.map((r) => remapRecord(s.styles[r], colMap)),
   ];
+  // Hidden rows and columns follow theirs too.
+  if (s.rowHidden?.length) {
+    const old = s.rowHidden;
+    const src = [...Array.from({ length: h }, (_, i) => i), h, ...table.rows.map((r) => rowSource.get(r)!), ...footerSrc];
+    const hidden: boolean[] = [];
+    src.forEach((o, r) => o !== undefined && old[o] && (hidden[r] = true));
+    s.rowHidden = trimFlags(hidden);
+  }
+  if (s.colHidden?.length) {
+    const old = s.colHidden;
+    const hidden: boolean[] = [];
+    for (let c = 0; c < width2; c++) {
+      const oc = c < newWidth ? origins[c] : c;
+      if (oc !== undefined && old[oc]) hidden[c] = true;
+    }
+    s.colHidden = trimFlags(hidden);
+  }
   // Column widths follow their columns too (new ones have the default).
   if (s.colWidths?.length) {
     const old = s.colWidths;
@@ -826,6 +866,23 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
 // Case-insensitive: a formula typed as =sum(a1:a3) refers to A1:A3 too.
 const REF_RE =
   /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?/iy;
+
+/** Sparse true-flags without trailing holes; undefined when none is set. */
+function trimFlags(flags: boolean[]): boolean[] | undefined {
+  let n = flags.length;
+  while (n > 0 && !flags[n - 1]) n--;
+  flags.length = n;
+  return n ? flags : undefined;
+}
+
+/** Flags after inserting (delta > 0) or deleting (delta < 0) entries at `at`; inserted ones are unset. */
+function spliceFlags(flags: boolean[] | undefined, at: number, delta: number): boolean[] | undefined {
+  if (!flags?.length || at >= flags.length) return flags;
+  const out = [...flags];
+  if (delta > 0) out.splice(at, 0, ...new Array<boolean>(delta));
+  else out.splice(at, -delta);
+  return trimFlags(out.map((x) => x || undefined) as boolean[]);
+}
 
 /** "B2:D3" -> 0-based inclusive rectangle. */
 export function mergeRect(m: string): { r0: number; r1: number; c0: number; c1: number } | undefined {
@@ -1219,6 +1276,8 @@ function changedAreas(ops: DraftOp[]): Area[] {
       case "clearValidation":
       case "freeze":
       case "colWidth":
+      case "hideRows":
+      case "hideCols":
       case "unmerge":
       case "moveSheet":
         break; // display only

@@ -67,7 +67,7 @@ function touchedRows(ops: DraftOp[]): number[] | null {
     if (o.kind === "setCells") for (const c of o.cells) rows.push(c.r);
     else if (o.kind === "clearRange") for (let r = o.r0; r <= o.r1; r++) rows.push(r);
     else if (o.kind === "format" && o.grow) return null; // may add rows and columns
-    else if (o.kind === "format" || o.kind === "freeze" || o.kind === "colWidth" || o.kind === "unmerge" || o.kind === "addConditional" || o.kind === "clearConditional" || o.kind === "addValidation" || o.kind === "clearValidation") continue; // never changes values
+    else if (o.kind === "format" || o.kind === "freeze" || o.kind === "colWidth" || o.kind === "unmerge" || o.kind === "hideRows" || o.kind === "hideCols" || o.kind === "addConditional" || o.kind === "clearConditional" || o.kind === "addValidation" || o.kind === "clearValidation") continue; // never changes values
     else return null;
   }
   return rows;
@@ -457,6 +457,8 @@ export class DraftService {
       colCount: s.colCount,
       freeze: s.freeze ?? null,
       colWidths: s.colWidths ?? [],
+      hiddenRows: (s.rowHidden ?? []).flatMap((x, r) => (x ? [r] : [])),
+      hiddenCols: (s.colHidden ?? []).flatMap((x, c) => (x ? [c] : [])),
       // [row, points] of the rows the file sets a height for, where they are now.
       rowHeights: s.rowHeights ? s.rowOrigin.flatMap((o, r) => (o !== null && s.rowHeights![o] ? [[r, s.rowHeights![o]!] as [number, number]] : [])) : [],
       merges: s.merges,
