@@ -518,3 +518,38 @@ describe("column widths", () => {
     expect((await drafts().preview(docId, "S")).colWidths).toEqual([20, 12.5, 8]);
   });
 });
+
+describe("merged cells", () => {
+  const saved = async (docId: string) => {
+    if ((await drafts().drafts.read(docId))?.entries.length) await drafts().save(docId);
+  };
+  const fileMerges = async (docId: string) =>
+    Object.values(((await openDoc(docId)).getWorksheet("S") as any)._merges as Record<string, { range: string }>)
+      .map((m) => m.range)
+      .sort();
+
+  it("merges keep only the top-left value, follow inserted rows, and unmerging removes the file's merge", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["标题", "x", null], ["a", "b", "c"], ["d", "e", "f"]]);
+      ws.mergeCells("A3:B3");
+    });
+    expect((await drafts().preview(docId, "S")).merges).toEqual(["A3:B3"]);
+
+    await add(docId, [{ kind: "merge", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 2 }]);
+    const p = await drafts().preview(docId, "S");
+    expect(p.merges.sort()).toEqual(["A1:C1", "A3:B3"]);
+    expect(p.rows[0]).toEqual(["标题", null, null]);
+    await add(docId, [{ kind: "insertRows", sheet: "S", at: 1, count: 1 }]);
+    await saved(docId);
+    expect(await fileMerges(docId)).toEqual(["A1:C1", "A4:B4"]);
+    expect((await drafts().preview(docId, "S")).merges.sort()).toEqual(["A1:C1", "A4:B4"]);
+
+    // Unmerging the file's own merge (any cell of it), and merging over an existing merge replaces it.
+    await add(docId, [{ kind: "unmerge", sheet: "S", r0: 3, r1: 3, c0: 1, c1: 1 }]);
+    await add(docId, [{ kind: "merge", sheet: "S", r0: 0, r1: 1, c0: 0, c1: 0 }]);
+    await saved(docId);
+    expect(await fileMerges(docId)).toEqual(["A1:A2"]);
+    await expect(add(docId, [{ kind: "merge", sheet: "S", r0: 2, r1: 2, c0: 1, c1: 1 }])).rejects.toThrow(/至少需要两个单元格/);
+  });
+});

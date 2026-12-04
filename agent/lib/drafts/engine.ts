@@ -13,6 +13,8 @@ import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "./op
  * Invariant: every row array has exactly `colCount` cells.
  */
 export type SheetState = SheetGrid & {
+  /** `merges` were changed by merge / unmerge ops: the saved file gets exactly these merges. */
+  mergesEdited?: boolean;
   formulas: (Record<number, string> | undefined)[];
   /** Formatting overrides (on top of the file's style), row-aligned and moving with rows like formulas. */
   styles: (Record<number, CellStyle> | undefined)[];
@@ -371,6 +373,43 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       // Like Excel's "clear rules from selected cells": rules keep applying outside the selection.
       s.conditional = subtractRect(s.conditional ?? [], op);
       return `清除 ${colLetter(op.c0)}${op.r0 + 1}:${colLetter(op.c1)}${op.r1 + 1} 的条件格式`;
+    }
+    case "merge":
+    case "unmerge": {
+      const r1 = Math.max(op.r0, op.r1);
+      const c1 = Math.max(op.c0, op.c1);
+      const overlaps = (m: string) => {
+        const x = mergeRect(m);
+        return !!x && x.r0 <= r1 && x.r1 >= op.r0 && x.c0 <= c1 && x.c1 >= op.c0;
+      };
+      const kept = s.merges.filter((m) => !overlaps(m));
+      const range = `${colLetter(op.c0)}${op.r0 + 1}:${colLetter(c1)}${r1 + 1}`;
+      if (op.kind === "unmerge") {
+        if (kept.length === s.merges.length) return `${range} 没有合并单元格`;
+        s.merges = kept;
+        s.mergesEdited = true;
+        return `取消合并 ${range}`;
+      }
+      if (op.r0 === r1 && op.c0 === c1) throw new Error("合并至少需要两个单元格");
+      // Only the top-left value stays, as in Excel.
+      growCols(s, c1 + 1);
+      growRows(s, r1 + 1);
+      for (let r = op.r0; r <= r1; r++) {
+        const row = s.rows[r]!;
+        const f = s.formulas[r];
+        if (!row.some((v, c) => c >= op.c0 && c <= c1 && (r !== op.r0 || c !== op.c0) && (v !== null || f?.[c] !== undefined))) continue;
+        const w = rowW(s, r);
+        const fw = f ? formulasW(s, r, false) : undefined;
+        for (let c = op.c0; c <= c1; c++) {
+          if (r === op.r0 && c === op.c0) continue;
+          w[c] = null;
+          if (fw) delete fw[c];
+        }
+      }
+      recount(s);
+      s.merges = [...kept, range];
+      s.mergesEdited = true;
+      return `合并 ${range}`;
     }
     case "colWidth": {
       // Replaced, not mutated: the array is shared with the states this one was copied from.
@@ -786,6 +825,15 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
 const REF_RE =
   /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?/iy;
 
+/** "B2:D3" -> 0-based inclusive rectangle. */
+export function mergeRect(m: string): { r0: number; r1: number; c0: number; c1: number } | undefined {
+  const p = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(m.toUpperCase());
+  if (!p) return undefined;
+  const [a, b] = [colIndex(p[1]!), colIndex(p[3]!)];
+  const [x, y] = [Number(p[2]) - 1, Number(p[4]) - 1];
+  return { r0: Math.min(x, y), r1: Math.max(x, y), c0: Math.min(a, b), c1: Math.max(a, b) };
+}
+
 function colIndex(letters: string): number {
   let n = 0;
   for (const ch of letters.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
@@ -1169,8 +1217,12 @@ function changedAreas(ops: DraftOp[]): Area[] {
       case "clearValidation":
       case "freeze":
       case "colWidth":
+      case "unmerge":
       case "moveSheet":
         break; // display only
+      case "merge":
+        out.push({ sheet: op.sheet.toLowerCase(), r0: op.r0, r1: op.r1, c0: op.c0, c1: op.c1 });
+        break;
       case "renameSheet":
         out.push(wholeSheet(op.sheet), wholeSheet(op.name));
         break;

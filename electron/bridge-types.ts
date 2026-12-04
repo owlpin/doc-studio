@@ -39,6 +39,8 @@ export type DocPreview =
       freeze: { rows: number; cols: number } | null;
       /** Column widths in Excel's units (characters), by column; null: the default width. */
       colWidths: (number | null)[];
+      /** Merged ranges ("A1:C1"). */
+      merges: string[];
       /** Conditional formats added in the draft. */
       conditional: ConditionalFormat[];
       /** Data validations added in the draft. */

@@ -752,6 +752,7 @@ function PreviewPanelImpl({
                     rowCount={excel.rowCount}
                     freeze={excel.freeze}
                     colWidths={excel.colWidths}
+                    merges={excel.merges}
                     conditional={excel.conditional}
                     validations={excel.validations}
                     colCount={excel.colCount}

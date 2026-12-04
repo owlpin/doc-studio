@@ -293,6 +293,21 @@ function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined, 
       (rows || cols ? { ...view, state: "frozen", xSplit: cols, ySplit: rows, topLeftCell: `${colLetterOf(cols)}${rows + 1}` } : { ...view, state: "normal" }) as never,
     ];
   }
+  // Merges changed in the draft: the file gets exactly the draft's (moved with their rows and columns).
+  if (fs.mergesEdited) {
+    const internal = ws as unknown as { _merges: Record<string, { range: string }> };
+    const want = new Set(fs.merges.map((m) => m.toUpperCase()));
+    const have = Object.values(internal._merges ?? {}).map((m) => m.range.toUpperCase());
+    for (const m of have) if (!want.has(m)) ws.unMergeCells(m);
+    for (const m of want) {
+      if (have.includes(m)) continue;
+      try {
+        ws.mergeCells(m);
+      } catch {
+        /* overlaps a merge of the file kept above: left as it is */
+      }
+    }
+  }
   // Column widths set in the draft (the rest are where the layout put them, already as the draft has them).
   fs.colWidths?.forEach((w, c) => {
     const col = ws.getColumn(c + 1);

@@ -137,6 +137,24 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     c0: z.number().int().min(0),
     c1: z.number().int().min(0),
   }),
+  /** Merge the range into one cell (only the top-left value is kept, as in Excel); merges it overlaps are undone first. */
+  z.object({
+    kind: z.literal("merge"),
+    sheet: z.string(),
+    r0: z.number().int().min(0),
+    r1: z.number().int().min(0),
+    c0: z.number().int().min(0),
+    c1: z.number().int().min(0),
+  }),
+  /** Undo the merges overlapping the range. */
+  z.object({
+    kind: z.literal("unmerge"),
+    sheet: z.string(),
+    r0: z.number().int().min(0),
+    r1: z.number().int().min(0),
+    c0: z.number().int().min(0),
+    c1: z.number().int().min(0),
+  }),
   /** Column width of columns c0..c1, in Excel's units (characters, as in the file). */
   z.object({
     kind: z.literal("colWidth"),

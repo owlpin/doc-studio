@@ -13,7 +13,7 @@ import {
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, TableCellsMerge, TableCellsSplit } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
@@ -63,6 +63,8 @@ type Props = {
   freeze?: { rows: number; cols: number } | null;
   /** Column widths in Excel's units (characters), by column; null: the default width. */
   colWidths?: (number | null)[];
+  /** Merged ranges ("A1:C1"). */
+  merges?: string[];
   conditional?: ConditionalFormat[];
   validations?: DataValidation[];
   diff: SheetDiff | null;
@@ -106,6 +108,14 @@ export function colLetter(i: number) {
   return s;
 }
 const addr = (r: number, c: number) => `${colLetter(c)}${r + 1}`;
+/** "B2:D3" -> 0-based inclusive range. */
+function parseRange(a1: string): SheetSelection | undefined {
+  const p = /^([A-Z]+)(\d+):([A-Z]+)(\d+)$/.exec(a1.toUpperCase());
+  if (!p) return undefined;
+  const col = (s: string) => [...s].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+  const [a, b, x, y] = [col(p[1]!), col(p[3]!), Number(p[2]) - 1, Number(p[4]) - 1];
+  return { r0: Math.min(x, y), r1: Math.max(x, y), c0: Math.min(a, b), c1: Math.max(a, b) };
+}
 export const rangeLabel = (s: SheetSelection) =>
   s.r0 === s.r1 && s.c0 === s.c1 ? addr(s.r0, s.c0) : `${addr(s.r0, s.c0)}:${addr(s.r1, s.c1)}`;
 
@@ -165,6 +175,7 @@ export default function SheetPreview({
   colCount,
   freeze,
   colWidths,
+  merges,
   conditional,
   validations,
   diff,
@@ -186,6 +197,13 @@ export default function SheetPreview({
   const changed = useMemo(() => new Map((diff?.changed ?? []).map(([r, c, old]) => [`${r}:${c}`, old])), [diff]);
   const addedRows = useMemo(() => new Set(diff?.addedRows ?? []), [diff]);
   const addedCols = useMemo(() => new Set(diff?.addedCols ?? []), [diff]);
+
+  /** Merged rectangles, and the one covering a cell. */
+  const mergeRects = useMemo(() => (merges ?? []).map(parseRange).filter((x): x is SheetSelection => !!x), [merges]);
+  const mergeAt = useCallback(
+    (r: number, c: number) => mergeRects.find((m) => r >= m.r0 && r <= m.r1 && c >= m.c0 && c <= m.c1),
+    [mergeRects],
+  );
 
   const dataCols = Math.max(colCount + (editable ? PAD_COLS : 0), 1);
   const displayRows = rowCount + (editable ? PAD_ROWS : 0);
@@ -230,10 +248,17 @@ export default function SheetPreview({
           },
         };
       }
-      const c = col - 1;
-      const info = cell(r, c);
+      // A merged range shows its top-left cell; each of its rows is drawn as one cell spanning its
+      // columns (the grid can't span rows: the rows below the first are drawn blank in its colors).
+      const m = mergeAt(r, col - 1);
+      const c = m ? (r === m.r0 ? m.c0 : col - 1) : col - 1;
+      const info = m && r > m.r0 ? cell(m.r0, m.c0) : cell(r, c);
       if (!info.loaded) return { kind: GridCellKind.Loading, allowOverlay: false };
-      const { v, f, style } = info;
+      const { style } = info;
+      const blankRow = Boolean(m && r > m.r0);
+      const v = blankRow ? null : info.v;
+      const f = blankRow ? undefined : info.f;
+      const span = m && m.c1 > m.c0 ? ([m.c0 + 1, m.c1 + 1] as const) : undefined;
       const shown = v !== null ? formatValue(v, style?.numFmt ?? undefined) : f ? `=${f}` : "";
       const key = `${r}:${c}`;
       const bg = r < rowCount && (addedRows.has(r) || addedCols.has(c)) && (v !== null || f) ? colors.added : changed.has(key) ? colors.changed : undefined;
@@ -254,15 +279,16 @@ export default function SheetPreview({
         kind: GridCellKind.Text,
         data: f ? `=${f}` : v === null ? "" : String(v),
         displayData: shown,
-        allowOverlay: editable,
-        readonly: !editable,
+        allowOverlay: editable && !blankRow,
+        readonly: !editable || blankRow,
+        span,
         contentAlign: style?.align && style.align !== "general" ? style.align : typeof v === "number" ? "right" : undefined,
         themeOverride: Object.keys(theme).length ? theme : undefined,
       };
     },
     // tick: re-render when fetched chunks arrive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations, editable],
+    [cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations, editable, mergeAt],
   );
 
   // Copy needs every selected row, including ones never scrolled into view.
@@ -338,8 +364,11 @@ export default function SheetPreview({
         return lines.get(key)!;
       };
       for (const { location, value } of items) {
-        const [col, r] = location;
+        let [col, r] = location;
         if (col === 0) continue;
+        // Typed into a merged range: the value is its top-left cell's.
+        const m = !fill ? mergeAt(r, col - 1) : undefined;
+        if (m) [col, r] = [m.c0 + 1, m.r0];
         const text = value.kind === GridCellKind.Text ? value.data : String((value as { data?: unknown }).data ?? "");
         let parsed = parseInput(text);
         const inFill = fill && col >= fill.dst.x && col < fill.dst.x + fill.dst.width && r >= fill.dst.y && r < fill.dst.y + fill.dst.height;
@@ -358,7 +387,7 @@ export default function SheetPreview({
       commitCells(cells, fill ? "填充" : undefined);
       return true;
     },
-    [cell, commitCells],
+    [cell, commitCells, mergeAt],
   );
 
   // Pasted here rather than by the grid, which drops whatever falls past the rows and columns it shows
@@ -593,8 +622,10 @@ export default function SheetPreview({
   const activeInfo = useMemo(() => {
     if (!active || active[0] === 0) return null;
     type Info = { address: string; content: string; old?: string; raw: string; result?: string; cell?: { r: number; c: number } };
-    const r = active[1];
-    const c = active[0] - 1;
+    // A merged range is its top-left cell.
+    const m = mergeAt(active[1], active[0] - 1);
+    const r = m ? m.r0 : active[1];
+    const c = m ? m.c0 : active[0] - 1;
     const info = cell(r, c);
     if (!info.loaded) return { address: addr(r, c), content: "加载中…", raw: "" } as Info;
     const { v, f } = info;
@@ -608,7 +639,7 @@ export default function SheetPreview({
       cell: { r, c },
     } as Info;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, cell, tick, changed]);
+  }, [active, cell, tick, changed, mergeAt]);
 
   const activeInvalid = useMemo(() => {
     const at = activeInfo?.cell;
@@ -646,6 +677,38 @@ export default function SheetPreview({
     },
     [selection, editable, onEdit],
   );
+  /** The selection overlaps a merged range (the merge button then undoes it). */
+  const selectionMerged = useMemo(
+    () => !!selection && mergeRects.some((m) => m.r0 <= selection.r1 && m.r1 >= selection.r0 && m.c0 <= selection.c1 && m.c1 >= selection.c0),
+    [selection, mergeRects],
+  );
+  // 合并后居中 as in Excel: merge and center, or undo the merges in the selection.
+  const toggleMerge = useCallback(() => {
+    if (!selection || !editable || !onEdit) return;
+    const label = rangeLabel(selection);
+    if (selectionMerged) return onEdit([{ kind: "unmerge", ...selection }], `取消合并 ${label}`);
+    if (selection.r0 === selection.r1 && selection.c0 === selection.c1) return;
+    const n = (selection.r1 - selection.r0 + 1) * (selection.c1 - selection.c0 + 1);
+    if (n > 100_000) return void window.alert("选区太大，不能合并");
+    let others = false;
+    for (let r = selection.r0; r <= selection.r1 && !others; r++)
+      for (let c = selection.c0; c <= selection.c1; c++) {
+        if (r === selection.r0 && c === selection.c0) continue;
+        const info = cell(r, c);
+        if (!info.loaded || info.v !== null || info.f) {
+          others = true;
+          break;
+        }
+      }
+    if (others && !window.confirm("合并后只保留左上角单元格的内容，其他单元格的内容会被删除。继续合并？")) return;
+    onEdit(
+      [
+        { kind: "merge", ...selection },
+        { kind: "format", ...selection, style: { align: "center" }, grow: true },
+      ],
+      `合并后居中 ${label}`,
+    );
+  }, [selection, selectionMerged, editable, onEdit, cell]);
   const onGridKeyDown = useCallback(
     (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; key: string; preventDefault: () => void; cancel?: () => void }) => {
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || !editable) return;
@@ -689,7 +752,7 @@ export default function SheetPreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {editable && <FormatBar style={activeStyle} disabled={!selection} onApply={applyFormat} />}
+      {editable && <FormatBar style={activeStyle} disabled={!selection} onApply={applyFormat} merged={selectionMerged} onMerge={toggleMerge} />}
       <FormulaBar
         address={activeInfo?.address ?? ""}
         raw={activeInfo?.raw ?? ""}
@@ -944,7 +1007,20 @@ const NUM_FORMATS: [string, string][] = [
 ];
 
 /** Formatting toolbar acting on the current selection. */
-function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: boolean; onApply: (s: CellStyle, what: string) => void }) {
+function FormatBar({
+  style,
+  disabled,
+  onApply,
+  merged,
+  onMerge,
+}: {
+  style?: CellStyle;
+  disabled: boolean;
+  onApply: (s: CellStyle, what: string) => void;
+  /** The selection has merged cells: the merge button undoes them. */
+  merged: boolean;
+  onMerge: () => void;
+}) {
   const [open, setOpen] = useState<"color" | "fill" | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -1046,6 +1122,9 @@ function FormatBar({ style, disabled, onApply }: { style?: CellStyle; disabled: 
         ))}
         {style?.numFmt && !NUM_FORMATS.some(([, f]) => f === style.numFmt) && <option value={style.numFmt}>{style.numFmt}</option>}
       </select>
+      <button type="button" title={merged ? "取消合并单元格" : "合并后居中"} disabled={disabled} className={btn(merged)} onClick={onMerge}>
+        {merged ? <TableCellsSplit /> : <TableCellsMerge />}
+      </button>
       <button type="button" title="清除格式" disabled={disabled} className={btn(false)} onClick={() => onApply({ clear: true }, "清除格式")}>
         <RemoveFormatting />
       </button>
