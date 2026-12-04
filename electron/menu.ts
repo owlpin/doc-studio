@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, shell } from "electron";
 import type { MenuCommand, SettingsPage } from "./bridge-types";
 import { systemSummary } from "./diagnostics";
-import { CREDITS_SHOP_URL, feedbackUrl, OWLPIN_BILLING_URL } from "./links";
+import { CREDITS_SHOP_URL, feedbackUrl, HELP_URL, OWLPIN_BILLING_URL } from "./links";
 import { isStoreApp } from "./store-app";
 import { checkNow } from "./updater";
 
@@ -123,6 +123,7 @@ export function installMenu({ isDev, onExportDiagnostics }: { isDev: boolean; on
       role: "help",
       label: "帮助",
       submenu: [
+        { id: "help", label: "帮助中心", click: () => void shell.openExternal(HELP_URL) },
         { id: "tour", label: "功能导览", click: () => sendCommand("tour") },
         { type: "separator" },
         { label: "充值积分…", click: () => void shell.openExternal(OWLPIN_BILLING_URL) },

@@ -1,3 +1,6 @@
+/** 帮助中心（官网），在系统浏览器打开。 */
+export const HELP_URL = "https://doc-studio.owlpin.cn/help";
+
 /** 意见反馈表单（金数据），在系统浏览器打开。 */
 export const FEEDBACK_URL = "https://mjparfoz.jsjform.com/f/TYYjvn";
 

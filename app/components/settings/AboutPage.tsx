@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { installUpdate, useUpdate } from "@/hooks/useUpdate";
 import { bridge, type SettingsView } from "@/lib/bridge";
-import { feedbackUrl } from "../../../electron/links";
+import { feedbackUrl, HELP_URL } from "../../../electron/links";
 
 /** Where users reach the developer (feedback, buying credits). */
 const CONTACT_EMAIL = "moxxo@qq.com";
@@ -18,6 +18,16 @@ export function AboutPage({ view }: { view: SettingsView }) {
         </Row>
         <Row label="更新">
           <UpdateRow />
+        </Row>
+        <Row label="帮助中心">
+          <div className="flex items-start gap-2">
+            <span className="min-w-0 flex-1 text-muted-foreground">使用教程和常见问题</span>
+            <Button asChild variant="ghost" size="sm" className="-my-1 h-7 shrink-0">
+              <a href={HELP_URL} target="_blank" rel="noreferrer">
+                <ExternalLink /> 打开
+              </a>
+            </Button>
+          </div>
         </Row>
         <Row label="联系我们">
           <ContactRow />
