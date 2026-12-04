@@ -76,6 +76,15 @@ export function parseInput(text: string): { v: Cell; f?: string } {
   return { v: text };
 }
 
+/**
+ * Whether typed input (from parseInput) leaves the cell as it is. A formula cell's value is its computed
+ * result while parsed input has none: only the formulas are compared then.
+ */
+export function sameInput(cur: { v: Cell; f?: string }, input: { v: Cell; f?: string }): boolean {
+  if (cur.f || input.f) return cur.f === input.f;
+  return cur.v === input.v;
+}
+
 /** Previous value for the status line; quoted when whitespace is what changed. */
 export function showOld(v: Cell): string {
   if (v === null || v === "") return "（空）";

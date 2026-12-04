@@ -276,16 +276,22 @@ function PreviewPanelImpl({
    * may show an optimistic value that didn't apply).
    */
   const applyOps = useCallback(
-    async (ops: DraftOp[], label: string): Promise<boolean> => {
-      if (!doc || !bridge) return false;
-      try {
-        await bridge.drafts.apply(doc.id, label, ops);
-        return true;
-      } catch (e) {
-        flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-        await loadRef.current();
-        return false;
-      }
+    (ops: DraftOp[], label: string): Promise<boolean> => {
+      if (!doc || !bridge) return Promise.resolve(false);
+      const id = doc.id;
+      // Queued like Word edits: undo, export and the like wait for the edits made before them.
+      const run = applyQueue.current.then(async () => {
+        try {
+          await bridge!.drafts.apply(id, label, ops);
+          return true;
+        } catch (e) {
+          flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+          if (shownId.current === id) await loadRef.current();
+          return false;
+        }
+      });
+      applyQueue.current = run;
+      return run;
     },
     [doc, flash],
   );

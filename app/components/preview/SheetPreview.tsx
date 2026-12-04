@@ -18,7 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
-import { hexOf, CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
+import { hexOf, CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, sameInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
 import { cn } from "@/lib/utils";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
@@ -27,6 +27,9 @@ export type SheetOp = DraftOp extends infer O ? (O extends { sheet: string } ? O
 /** Empty rows / columns shown past the data while editing, to type into. */
 const PAD_ROWS = 50;
 const PAD_COLS = 5;
+/** Excel's sheet size: a paste stops at its edge. */
+const MAX_ROWS = 1_048_576;
+const MAX_COLS = 16_384;
 
 /** 0-based, inclusive, in sheet coordinates. */
 export type SheetSelection = { r0: number; c0: number; r1: number; c1: number };
@@ -295,13 +298,35 @@ export default function SheetPreview({
           continue;
         }
         const cur = cell(r, col - 1);
-        if (cur.loaded && parsed.v === cur.v && parsed.f === cur.f) continue; // unchanged
+        if (cur.loaded && sameInput(cur, parsed)) continue; // unchanged
         cells.push({ r, c: col - 1, ...parsed });
       }
       commitCells(cells);
       return true;
     },
     [cell, commitCells],
+  );
+
+  // Pasted here rather than by the grid, which drops whatever falls past the rows and columns it shows
+  // (only PAD_ROWS / PAD_COLS past the data): the sheet grows to hold the whole block, as in Excel.
+  const onPaste = useCallback(
+    ([col, r0]: Item, values: readonly (readonly string[])[]) => {
+      if (!editable) return false;
+      const c0 = Math.max(0, col - 1);
+      const cells: CellEdit[] = [];
+      for (let i = 0; i < values.length && r0 + i < MAX_ROWS; i++) {
+        const row = values[i]!;
+        for (let j = 0; j < row.length && c0 + j < MAX_COLS; j++) {
+          const parsed = parseInput(row[j]!);
+          const cur = cell(r0 + i, c0 + j);
+          if (cur.loaded && sameInput(cur, parsed)) continue;
+          cells.push({ r: r0 + i, c: c0 + j, ...parsed });
+        }
+      }
+      commitCells(cells);
+      return false;
+    },
+    [editable, cell, commitCells],
   );
 
   // ---- selection (controlled: Glide needs this when we also listen to changes)
@@ -472,7 +497,7 @@ export default function SheetPreview({
       if (!at || !editable) return;
       const parsed = parseInput(text);
       const cur = cell(at.r, at.c);
-      if (cur.loaded && parsed.v === cur.v && parsed.f === cur.f) return;
+      if (cur.loaded && sameInput(cur, parsed)) return;
       commitCells([{ r: at.r, c: at.c, ...parsed }]);
     },
     [activeInfo, editable, cell, commitCells],
@@ -560,7 +585,7 @@ export default function SheetPreview({
           gridSelection={gridSelection}
           onGridSelectionChange={setGridSelection}
           onCellsEdited={editable ? onCellsEdited : undefined}
-          onPaste={editable}
+          onPaste={editable ? onPaste : false}
           onDelete={() => {
             // One clearRange op instead of an edit per cell (a whole column can be 100k cells).
             if (!editable || !selection || !onEdit) return false;

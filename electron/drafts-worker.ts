@@ -176,10 +176,11 @@ const api = {
   suggestions: (docId: string, sheet?: string) => drafts.suggestions(docId, sheet),
   /** A manual edit from the spreadsheet or document preview; ops are validated here. Returns the entry id. */
   apply: async (docId: string, label: string, ops: unknown, gen?: number) => {
-    const s = await serviceFor(docId);
     // In turn with saves (which rename Word blocks): the ids are translated with every rename before it.
-    const { entry } = await serial<{ entry: { id: string } }>(docId, () =>
-      s === word
+    // Queued before anything is awaited: an undo sent right after this edit must find it in the draft
+    // (its flush queues behind it), not overtake it.
+    const { entry } = await serial<{ entry: { id: string } }>(docId, async () =>
+      (await serviceFor(docId)) === word
         ? word.addEntry(
             docId,
             { author: "user", label, ops: renameWordOps(docId, wordOpSchema.array().min(1).parse(ops), typeof gen === "number" ? gen : wordGen(docId)) },
