@@ -197,7 +197,10 @@ const api = {
   undo: async (docId: string) => {
     await flush(docId);
     const s = await serviceFor(docId);
-    return s === word ? renumberWord(docId, () => undoHistory(store, word.drafts, docId)) : undoHistory(store, drafts.drafts, docId);
+    // A spreadsheet's manual edits saved together are taken back one at a time (see undoHistory).
+    return s === word
+      ? renumberWord(docId, () => undoHistory(store, word.drafts, docId))
+      : undoHistory(store, drafts.drafts, docId, (id, steps, out) => drafts.replaySteps(id, steps, out));
   },
   redo: async (docId: string) => {
     await flush(docId);

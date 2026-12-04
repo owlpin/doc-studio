@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import path from "node:path";
-import type { DocChange, DocHistory, DocMeta, DocumentStore } from "../document-store";
+import type { DocChange, DocHistory, DocMeta, DocumentStore, HistoryStep } from "../document-store";
 import type { DraftFile } from "./ops";
 import type { DraftStore } from "./store";
 
@@ -18,13 +18,15 @@ export async function saveInPlace<Op>(
   write: (outPath: string) => Promise<string[]>,
   change: Omit<DocChange, "at">,
   ext: string = m.meta.ext,
+  /** The change's steps, when it is several (see HistoryStep): undo then takes it back one at a time. */
+  steps?: HistoryStep[],
 ): Promise<{ meta: DocMeta; warnings: string[] } | null> {
   const tmp = path.join(path.dirname(m.path), `save-${randomBytes(4).toString("hex")}.${ext}`);
   try {
     const warnings = await write(tmp);
     let meta = m.meta;
     const saved = await drafts.removeIfUnchanged(m.meta.id, m.draft?.version, async () => {
-      meta = await docs.overwrite(m.meta.id, tmp, change, { ext });
+      meta = await docs.overwrite(m.meta.id, tmp, change, { ext, steps });
     });
     return saved ? { meta, warnings } : null;
   } finally {
@@ -84,13 +86,24 @@ export async function restoreBackup<Op>(docs: DocumentStore, drafts: DraftStore<
 }
 
 /**
- * Undo the latest change: back to the content before it. The undo is recorded too, and redo takes
- * it back. Undoing again goes further back (undos themselves are not undone by undo).
+ * Writes the content of backup `backupId` with `steps` replayed on it to `outPath(ext)` (the extension
+ * it chose); returns that path and extension.
  */
-export async function undoHistory<Op>(docs: DocumentStore, drafts: DraftStore<Op>, docId: string): Promise<DocMeta> {
+export type ReplaySteps = (backupId: string, steps: HistoryStep[], outPath: (ext: string) => string) => Promise<{ path: string; ext: string }>;
+
+/**
+ * Undo the latest change: back to the content before it. The undo is recorded too, and redo takes
+ * it back. Undoing again goes further back (undos themselves are not undone by undo). With `replay`,
+ * a change made of several steps (manual edits saved together) is taken back one step at a time: the
+ * content becomes the backup with all but its last step replayed, and the change stays on the undo
+ * stack with the steps left.
+ */
+export async function undoHistory<Op>(docs: DocumentStore, drafts: DraftStore<Op>, docId: string, replay?: ReplaySteps): Promise<DocMeta> {
   const h = await docs.history(docId);
   const target = h.undo.at(-1);
   if (!target) throw new Error("没有可以撤销的修改");
+  const steps = replay ? await docs.readSteps(target) : null;
+  if (replay && steps) return undoStep(docs, drafts, docId, target, steps, replay);
   const undone = (await docs.get(target)).change?.summary.replace(/^重做：/, "");
   return putBack(docs, drafts, docId, target, { kind: "undo", summary: undone ? `撤销：${undone}` : "撤销" }, (cur, b) => ({
     undo: cur.undo.filter((id) => id !== target),
@@ -108,4 +121,37 @@ export async function redoHistory<Op>(docs: DocumentStore, drafts: DraftStore<Op
     undo: [...cur.undo, b],
     redo: cur.redo.filter((id) => id !== target),
   }));
+}
+
+/** Take back the last of the steps of the change on backup `target` (see undoHistory). */
+async function undoStep<Op>(
+  docs: DocumentStore,
+  drafts: DraftStore<Op>,
+  docId: string,
+  target: string,
+  steps: HistoryStep[],
+  replay: ReplaySteps,
+): Promise<DocMeta> {
+  const draft = await drafts.read(docId);
+  if (draft?.entries.length) throw unsaved();
+  const keep = steps.slice(0, -1);
+  const last = steps.at(-1)!;
+  const dir = path.dirname(docs.filePath(await docs.get(docId)));
+  const tag = randomBytes(4).toString("hex");
+  const out = await replay(target, keep, (ext) => path.join(dir, `undo-${tag}.${ext}`));
+  try {
+    let meta: DocMeta | undefined;
+    await drafts.removeIfUnchanged(docId, draft?.version, async () => {
+      // The change stays on the undo stack (with the steps left); what it replaced goes on redo.
+      meta = await docs.overwrite(docId, out.path, { kind: "undo", summary: `撤销：${last.label}` }, {
+        ext: out.ext,
+        stack: (cur, b) => ({ undo: cur.undo, redo: [...cur.redo, b] }),
+      });
+      await docs.keepSteps(target, keep);
+    });
+    if (!meta) throw unsaved();
+    return meta;
+  } finally {
+    await rm(out.path, { force: true });
+  }
 }

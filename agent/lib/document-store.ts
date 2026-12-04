@@ -54,6 +54,13 @@ export type DocChange = {
   at: string;
 };
 
+/**
+ * One step of a change made of several (manual edits saved together): replaying the first k steps on
+ * the backup gives the content after k of them, so undo can take the change back one step at a time.
+ * Kept next to the backup (`steps.json`), not in its meta: the ops can be large.
+ */
+export type HistoryStep = { id: string; label: string; ops: unknown[] };
+
 /** Undo/redo stacks of a document (`docs/<id>/history.json`): ids of its backups, newest last. */
 export type DocHistory = { undo: string[]; redo: string[] };
 
@@ -285,11 +292,16 @@ export class DocumentStore {
     id: string,
     sourcePath: string,
     change: Omit<DocChange, "at"> = { kind: "edit", summary: "" },
-    opts: { ext?: string; stack?: (h: DocHistory, backupId: string) => DocHistory } = {},
+    opts: {
+      ext?: string;
+      stack?: (h: DocHistory, backupId: string) => DocHistory;
+      /** The change's steps (see HistoryStep), when it is made of several. */
+      steps?: HistoryStep[];
+    } = {},
   ): Promise<DocMeta> {
     const meta = { ...(await this.rawMeta(id)), name: (await this.get(id)).name };
     const at = new Date().toISOString();
-    const backupId = await this.writeBackup(id, meta, this.filePath(meta), { ...change, at });
+    const backupId = await this.writeBackup(id, meta, this.filePath(meta), { ...change, at }, opts.steps);
     const ext = opts.ext && opts.ext !== meta.ext ? opts.ext : undefined;
     const next = ext ? await this.replaceWithType(id, sourcePath, ext, at) : await this.replaceFile(id, sourcePath, { savedAt: at });
     const history = await this.history(id);
@@ -314,7 +326,7 @@ export class DocumentStore {
   }
 
   /** A backup of `id` holding `sourcePath`: a plain workspace document (no link), named after the current name. */
-  private async writeBackup(id: string, meta: DocMeta, sourcePath: string, change: DocChange): Promise<string> {
+  private async writeBackup(id: string, meta: DocMeta, sourcePath: string, change: DocChange, steps?: HistoryStep[]): Promise<string> {
     const backupId = newId();
     const backupDir = this.dirOf(backupId);
     await mkdir(backupDir, { recursive: true });
@@ -332,6 +344,7 @@ export class DocumentStore {
         source: meta.source.kind === "derived" ? meta.source : { kind: "derived", parentIds: [], tool: "backup", summary: "保存前的备份" },
       };
       delete backup.savedAt;
+      if (steps && steps.length > 1) await writeJsonAtomic(path.join(backupDir, "steps.json"), steps);
       await writeJsonAtomic(path.join(backupDir, "meta.json"), backup);
     } catch (error) {
       await rm(backupDir, { recursive: true, force: true });
@@ -347,6 +360,29 @@ export class DocumentStore {
     if (meta.rootId === id) return this.get(id);
     await writeJsonAtomic(path.join(this.dirOf(id), "meta.json"), { ...meta, rootId: id });
     return this.get(id);
+  }
+
+  /** The steps of the change recorded on backup `backupId` (null: one step, or not recorded). */
+  async readSteps(backupId: string): Promise<HistoryStep[] | null> {
+    try {
+      const steps = JSON.parse(await readFile(path.join(this.dirOf(backupId), "steps.json"), "utf8")) as unknown;
+      return Array.isArray(steps) && steps.length > 1 ? (steps as HistoryStep[]) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The change on backup `backupId` now has only `steps` (its last ones were undone): its summary follows. */
+  async keepSteps(backupId: string, steps: HistoryStep[]): Promise<void> {
+    const meta = await this.rawMeta(backupId);
+    if (!meta.change) return;
+    const file = path.join(this.dirOf(backupId), "steps.json");
+    if (steps.length > 1) await writeJsonAtomic(file, steps);
+    else await rm(file, { force: true });
+    await writeJsonAtomic(path.join(this.dirOf(backupId), "meta.json"), {
+      ...meta,
+      change: { ...meta.change, summary: steps.map((s) => s.label).join("；").slice(0, 300) },
+    });
   }
 
   /** The document's undo/redo stacks (backup ids, newest last). */

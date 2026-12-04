@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { derivedName, type DocChange, type DocMeta, type DocumentStore } from "../document-store";
+import { derivedName, type DocChange, type DocMeta, type DocumentStore, type HistoryStep } from "../document-store";
 import type { Cell, WorkbookGrid } from "../formats/excel/read";
 import { writeDraft } from "./commit";
 import {
@@ -318,8 +318,26 @@ export class DraftService {
       (outPath) => writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath, outExt: ext }),
       { kind: "edit", summary: entries.map((e) => e.label).join("；").slice(0, 300), author: last.author },
       ext,
+      historySteps(entries),
     );
     return out && { meta: out.meta, warnings: [...warnings, ...out.warnings] };
+  }
+
+  /**
+   * Write backup `backupId` with `steps` (the steps of the change recorded on it) replayed, to
+   * `outPath(ext)`: undo uses it to take a change of several steps back one at a time.
+   */
+  async replaySteps(backupId: string, steps: HistoryStep[], outPath: (ext: string) => string): Promise<{ path: string; ext: string }> {
+    // A version of its own: the cache must not take a replay of other steps for this one.
+    const draft: DraftFile = { baseDocId: backupId, version: -2 - replays++, entries: steps.map((s) => ({ ...s, author: "user", at: "" }) as DraftEntry), redo: [] };
+    const m = await this.load(backupId, draft);
+    const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
+    const out = outPath(ext);
+    await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath: out, outExt: ext });
+    // Not looked at again: keep the cache for the documents being worked on.
+    this.cache.delete(backupId);
+    this.checkpoints.delete(backupId);
+    return { path: out, ext };
   }
 
   /** Autosave: write whatever the draft holds now (retrying when a change arrives during the write). */
@@ -448,6 +466,16 @@ export class DraftService {
       },
     };
   }
+}
+
+let replays = 0;
+
+/** Steps recorded with a change of several entries (undo takes it back one at a time); none when too large to keep. */
+const MAX_STEPS_JSON = 4 * 1024 * 1024;
+function historySteps(entries: DraftEntry[]): HistoryStep[] | undefined {
+  if (entries.length < 2) return undefined;
+  const steps = entries.map((e) => ({ id: e.id, label: e.label, ops: e.ops }));
+  return JSON.stringify(steps).length <= MAX_STEPS_JSON ? steps : undefined;
 }
 
 function withExt(name: string, ext: string) {

@@ -20,6 +20,7 @@ import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation,
 import { useIsDark } from "@/lib/useIsDark";
 import { hexOf, CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, sameInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
 import { cn } from "@/lib/utils";
+import { fillSeries, type Series } from "./fillSeries";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
 export type SheetOp = DraftOp extends infer O ? (O extends { sheet: string } ? Omit<O, "sheet"> : never) : never;
@@ -262,7 +263,7 @@ export default function SheetPreview({
 
   // ---- editing: typing, the overlay editor, paste, fill handle and Delete all arrive here
   const commitCells = useCallback(
-    (cells: CellEdit[]) => {
+    (cells: CellEdit[], verb = "编辑") => {
       if (!cells.length || !onEdit) return;
       // A loop: spreading a large paste into Math.min overflows the call stack.
       const span = { r0: Infinity, r1: -Infinity, c0: Infinity, c1: -Infinity };
@@ -273,7 +274,7 @@ export default function SheetPreview({
         span.c1 = Math.max(span.c1, x.c);
       }
       store.patch(cells);
-      onEdit([{ kind: "setCells", cells }], cells.length === 1 ? `编辑 ${rangeLabel(span)}` : `编辑 ${rangeLabel(span)}（${cells.length} 格）`);
+      onEdit([{ kind: "setCells", cells }], cells.length === 1 ? `${verb} ${rangeLabel(span)}` : `${verb} ${rangeLabel(span)}（${cells.length} 格）`);
     },
     [store.patch, onEdit],
   );
@@ -285,13 +286,38 @@ export default function SheetPreview({
       const fill = filling.current && Date.now() - filling.current.at < 5000 ? filling.current : null;
       filling.current = null;
       const cells: CellEdit[] = [];
+      // The series each line of the fill continues (null: it is copied), by column (dragged up or
+      // down) or by row (dragged left or right).
+      const down = fill ? fill.dst.height > fill.src.height : false;
+      const lines = new Map<number, Series | null>();
+      const lineSeries = (col: number, r: number): Series | null => {
+        if (!fill) return null;
+        const key = down ? col : r;
+        if (!lines.has(key)) {
+          const src: Cell[] = [];
+          const n = down ? fill.src.height : fill.src.width;
+          for (let i = 0; i < n; i++) {
+            const info = down ? cell(fill.src.y + i, col - 1) : cell(r, fill.src.x + i - 1);
+            // Not loaded, or a formula (its references move instead): copied.
+            if (!info.loaded || info.f) {
+              lines.set(key, null);
+              return null;
+            }
+            src.push(info.v);
+          }
+          lines.set(key, fillSeries(src));
+        }
+        return lines.get(key)!;
+      };
       for (const { location, value } of items) {
         const [col, r] = location;
         if (col === 0) continue;
         const text = value.kind === GridCellKind.Text ? value.data : String((value as { data?: unknown }).data ?? "");
-        const parsed = parseInput(text);
+        let parsed = parseInput(text);
         const inFill = fill && col >= fill.dst.x && col < fill.dst.x + fill.dst.width && r >= fill.dst.y && r < fill.dst.y + fill.dst.height;
-        if (parsed.f && inFill) {
+        const series = inFill ? lineSeries(col, r) : null;
+        if (fill && series) parsed = { v: series(down ? r - fill.src.y : col - fill.src.x) };
+        else if (parsed.f && inFill) {
           // As the grid picks the pattern cell: tiled from the destination's corner.
           const from = { r: fill.src.y + ((r - fill.dst.y) % fill.src.height), c: fill.src.x + ((col - fill.dst.x) % fill.src.width) - 1 };
           cells.push({ r, c: col - 1, ...parsed, from });
@@ -301,7 +327,7 @@ export default function SheetPreview({
         if (cur.loaded && sameInput(cur, parsed)) continue; // unchanged
         cells.push({ r, c: col - 1, ...parsed });
       }
-      commitCells(cells);
+      commitCells(cells, fill ? "填充" : undefined);
       return true;
     },
     [cell, commitCells],

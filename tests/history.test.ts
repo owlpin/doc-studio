@@ -172,6 +172,51 @@ describe("undo / redo / restore", () => {
     await expect(undoHistory(store, excel.drafts, docId)).rejects.toThrow(/没有可以撤销/);
   });
 
+  it("manual edits saved together are undone one at a time, and redone the same way", async () => {
+    const docId = await importSales("逐步撤销.xlsx");
+    const sales = async () => (await readWorkbook(store.filePath(await store.get(docId)))).sheets.find((s) => s.name === "销售")!.rows;
+    const before = (await sales()).slice(2, 5).map((r) => r[1]);
+    const edit = (r: number, v: string) =>
+      excel.addEntry(docId, { author: "user", label: `编辑 B${r + 1}`, ops: [{ kind: "setCells", sheet: "销售", cells: [{ r, c: 1, v }] }] }, { persist: false });
+    // Insert a row in the middle: later steps replay on top of it.
+    await edit(2, "一");
+    await excel.addEntry(docId, { author: "user", label: "插入 1 行", ops: [{ kind: "insertRows", sheet: "销售", at: 3, count: 1 }] }, { persist: false });
+    await edit(3, "二");
+    await excel.persist(docId);
+    const col = async (n: number) => (await sales()).slice(2, 2 + n).map((r) => r[1]);
+    expect(await col(3)).toEqual(["一", "二", before[1]]);
+    const replay = (id: string, steps: import("../agent/lib/document-store").HistoryStep[], out: (ext: string) => string) => excel.replaySteps(id, steps, out);
+
+    await undoHistory(store, excel.drafts, docId, replay);
+    expect(await col(3)).toEqual(["一", null, before[1]]);
+    // The batch is still on the undo stack, with the steps left.
+    expect((await entries(docId))[0]!.change?.summary).toBe("编辑 B3；插入 1 行");
+    await undoHistory(store, excel.drafts, docId, replay);
+    expect(await col(2)).toEqual(["一", before[1]]);
+    await undoHistory(store, excel.drafts, docId, replay);
+    expect(await col(3)).toEqual(before);
+    await expect(undoHistory(store, excel.drafts, docId, replay)).rejects.toThrow(/没有可以撤销/);
+
+    await redoHistory(store, excel.drafts, docId);
+    expect(await col(2)).toEqual(["一", before[1]]);
+    await redoHistory(store, excel.drafts, docId);
+    await redoHistory(store, excel.drafts, docId);
+    expect(await col(3)).toEqual(["一", "二", before[1]]);
+
+    // Undo after redo goes back one step again.
+    await undoHistory(store, excel.drafts, docId, replay);
+    expect(await col(3)).toEqual(["一", null, before[1]]);
+    await undoHistory(store, excel.drafts, docId, replay);
+    expect(await col(2)).toEqual(["一", before[1]]);
+    // A new change after undoing: redo is gone, and undo takes back the new change, then the rest.
+    await setB3(docId, "新");
+    expect((await store.history(docId)).redo).toEqual([]);
+    await undoHistory(store, excel.drafts, docId, replay);
+    expect(await col(2)).toEqual(["一", before[1]]);
+    await undoHistory(store, excel.drafts, docId, replay);
+    expect(await col(2)).toEqual(before.slice(0, 2));
+  });
+
   it("restoring an entry is a change of its own, which undo takes back", async () => {
     const docId = await importSales("恢复历史.xlsx");
     await setB3(docId, "一");
