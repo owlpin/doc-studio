@@ -21,6 +21,9 @@ export const cellStyleSchema = z.object({
   fill: z.union([hex, z.literal("none")]).nullable().optional().describe("填充色；none 表示无填充"),
   align: z.enum(["left", "center", "right", "general"]).nullable().optional().describe("水平对齐；general 表示常规（去掉对齐，数字靠右、文字靠左）"),
   numFmt: z.string().max(64).nullable().optional().describe("数字格式，如 #,##0.00、0.0%、yyyy-mm-dd；General 表示常规（去掉数字格式）"),
+  fontSize: z.number().min(1).max(409).nullable().optional().describe("字号（磅），如 11、14"),
+  fontName: z.string().trim().min(1).max(31).nullable().optional().describe("字体，如 宋体、微软雅黑、Arial"),
+  underline: z.boolean().nullable().optional().describe("下划线"),
 });
 export type CellStyle = Omit<z.infer<typeof cellStyleSchema>, "clear"> & { clear?: true };
 

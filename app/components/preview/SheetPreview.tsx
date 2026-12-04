@@ -8,12 +8,13 @@ import {
   type GridColumn,
   type GetCellsThunk,
   type DataEditorRef,
+  type DataEditorProps,
   type GridSelection,
   type Item,
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, TableCellsMerge, TableCellsSplit } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, TableCellsMerge, TableCellsSplit, Underline } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
@@ -41,6 +42,10 @@ const MIN_COL_PX = 16;
 const MAX_COL_PX = 1200;
 const widthToPx = (w: number) => Math.max(MIN_COL_PX, Math.min(MAX_COL_PX, Math.round(w * PX_PER_CHAR)));
 const pxToWidth = (px: number) => Math.min(255, Math.max(0.5, Math.round((px / PX_PER_CHAR) * 100) / 100));
+/** Pixel size of a font size in points: the default 11 pt is the grid's 13 px. */
+const fontPx = (pt: number | null | undefined) => (pt ? Math.max(6, Math.round((pt * 13) / 11)) : 13);
+/** Extra drawing for a cell the grid returned (see drawCell), keyed by the cell object. */
+const decorations = new WeakMap<GridCell, { underline?: boolean }>();
 /** Excel's sheet size: a paste stops at its edge. */
 const MAX_ROWS = 1_048_576;
 const MAX_COLS = 16_384;
@@ -274,8 +279,10 @@ export default function SheetPreview({
       if (invalid) theme.textDark = colors.invalidText;
       else if (color) theme.textDark = `#${color}`;
       else if (f && v === null) theme.textDark = colors.muted;
-      if (bold || style?.italic) theme.baseFontStyle = `${style?.italic ? "italic " : ""}${bold ? "bold " : ""}13px`;
-      return {
+      if (bold || style?.italic || style?.fontSize)
+        theme.baseFontStyle = `${style?.italic ? "italic " : ""}${bold ? "bold " : ""}${fontPx(style?.fontSize)}px`;
+      if (style?.fontName) theme.fontFamily = `"${style.fontName}", ${FONT}`;
+      const out: GridCell = {
         kind: GridCellKind.Text,
         data: f ? `=${f}` : v === null ? "" : String(v),
         displayData: shown,
@@ -285,11 +292,41 @@ export default function SheetPreview({
         contentAlign: style?.align && style.align !== "general" ? style.align : typeof v === "number" ? "right" : undefined,
         themeOverride: Object.keys(theme).length ? theme : undefined,
       };
+      if (style?.underline && shown) decorations.set(out, { underline: true });
+      return out;
     },
     // tick: re-render when fetched chunks arrive
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations, editable, mergeAt],
   );
+
+  // What the grid can't draw itself (underline), drawn over its cell.
+  const drawCell = useCallback<NonNullable<DataEditorProps["drawCell"]>>((args, drawContent) => {
+    drawContent();
+    const deco = decorations.get(args.cell);
+    if (!deco || args.cell.kind !== GridCellKind.Text) return;
+    const { ctx, rect, theme } = args;
+    const text = args.cell.displayData;
+    ctx.save();
+    ctx.font = `${theme.baseFontStyle} ${theme.fontFamily}`;
+    const w = Math.min(ctx.measureText(text).width, rect.width - 2 * theme.cellHorizontalPadding);
+    const align = args.cell.contentAlign;
+    const x =
+      align === "right"
+        ? rect.x + rect.width - theme.cellHorizontalPadding - w
+        : align === "center"
+          ? rect.x + (rect.width - w) / 2
+          : rect.x + theme.cellHorizontalPadding;
+    const size = Number(/(\d+(?:\.\d+)?)px/.exec(theme.baseFontStyle)?.[1] ?? 13);
+    const y = Math.round(rect.y + rect.height / 2 + size * 0.55) + 0.5;
+    ctx.strokeStyle = theme.textDark;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + w, y);
+    ctx.stroke();
+    ctx.restore();
+  }, []);
 
   // Copy needs every selected row, including ones never scrolled into view.
   const getCellsForSelection = useCallback(
@@ -715,6 +752,7 @@ export default function SheetPreview({
       const k = e.key.toLowerCase();
       if (k === "b") applyFormat({ bold: !activeStyle?.bold }, activeStyle?.bold ? "取消加粗" : "加粗");
       else if (k === "i") applyFormat({ italic: !activeStyle?.italic }, activeStyle?.italic ? "取消斜体" : "斜体");
+      else if (k === "u") applyFormat({ underline: !activeStyle?.underline }, activeStyle?.underline ? "取消下划线" : "下划线");
       else return;
       e.preventDefault();
       e.cancel?.();
@@ -827,6 +865,7 @@ export default function SheetPreview({
             setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY, r: row, c: col === 0 ? null : col - 1 });
           }}
           theme={dark ? darkTheme : lightTheme}
+          drawCell={drawCell}
           width="100%"
           height="100%"
         />
@@ -992,6 +1031,8 @@ function FormulaBar({
   );
 }
 
+const FONT_NAMES = ["等线", "宋体", "黑体", "微软雅黑", "楷体", "仿宋", "Arial", "Calibri", "Times New Roman"];
+const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48];
 const COLORS = ["000000", "595959", "C00000", "E36C09", "BF8F00", "00B050", "0070C0", "7030A0"];
 const FILLS = ["FFF2CC", "FCE4D6", "E2EFDA", "DDEBF7", "EDE7F6", "F2F2F2", "FFFF00", "FFC7CE"];
 const NUM_FORMATS: [string, string][] = [
@@ -1122,6 +1163,40 @@ function FormatBar({
         ))}
         {style?.numFmt && !NUM_FORMATS.some(([, f]) => f === style.numFmt) && <option value={style.numFmt}>{style.numFmt}</option>}
       </select>
+      <span className="mx-1 h-4 w-px bg-border" />
+      <select
+        title="字体"
+        disabled={disabled}
+        className="h-6 max-w-24 rounded bg-transparent px-1 text-xs outline-none hover:bg-accent disabled:opacity-40"
+        value={style?.fontName ?? ""}
+        onChange={(e) => onApply({ fontName: e.target.value || null }, `字体「${e.target.value || "默认"}」`)}
+      >
+        <option value="">默认字体</option>
+        {FONT_NAMES.map((f) => (
+          <option key={f} value={f}>
+            {f}
+          </option>
+        ))}
+        {style?.fontName && !FONT_NAMES.includes(style.fontName) && <option value={style.fontName}>{style.fontName}</option>}
+      </select>
+      <select
+        title="字号"
+        disabled={disabled}
+        className="h-6 rounded bg-transparent px-1 text-xs outline-none hover:bg-accent disabled:opacity-40"
+        value={String(style?.fontSize ?? 11)}
+        onChange={(e) => onApply({ fontSize: Number(e.target.value) }, `字号 ${e.target.value}`)}
+      >
+        {[...new Set([...FONT_SIZES, style?.fontSize ?? 11])]
+          .sort((a, b) => a - b)
+          .map((n) => (
+            <option key={n} value={String(n)}>
+              {n}
+            </option>
+          ))}
+      </select>
+      <button type="button" title={`下划线（${MOD}U）`} disabled={disabled} className={btn(Boolean(style?.underline))} onClick={() => onApply({ underline: !style?.underline }, style?.underline ? "取消下划线" : "下划线")}>
+        <Underline />
+      </button>
       <button type="button" title={merged ? "取消合并单元格" : "合并后居中"} disabled={disabled} className={btn(merged)} onClick={onMerge}>
         {merged ? <TableCellsSplit /> : <TableCellsMerge />}
       </button>

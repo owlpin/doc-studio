@@ -40,7 +40,18 @@ export type SheetGrid = {
  * Formatting read from the file: a solid fill and an explicit font color (6-digit hex), a number
  * format other than General, horizontal alignment, bold and italic.
  */
-export type FileStyle = { fill?: string; numFmt?: string; align?: "left" | "center" | "right"; bold?: boolean; italic?: boolean; color?: string };
+export type FileStyle = {
+  fill?: string;
+  numFmt?: string;
+  align?: "left" | "center" | "right";
+  bold?: boolean;
+  italic?: boolean;
+  color?: string;
+  /** Font size (points) and name when they differ from the workbook's default font; underline. */
+  fontSize?: number;
+  fontName?: string;
+  underline?: boolean;
+};
 
 export type WorkbookGrid = {
   sheets: SheetGrid[];
@@ -52,7 +63,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 7;
+const GRID_FORMAT = 8;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -246,7 +257,14 @@ function fileStyle(cell: XlsxCell): FileStyle | undefined {
 type Ssf = typeof import("xlsx").SSF;
 
 type Xf = { fontId?: number; alignment?: { horizontal?: string } };
-type Font = { bold?: boolean | number; italic?: boolean | number; color?: { rgb?: string; theme?: number; index?: number; auto?: boolean } };
+type Font = {
+  bold?: boolean | number;
+  italic?: boolean | number;
+  underline?: boolean | number | string;
+  sz?: number | string;
+  name?: string;
+  color?: { rgb?: string; theme?: number; index?: number; auto?: boolean };
+};
 
 /** Alignment, bold, italic and an explicit color from a cell style (the default font is ignored). */
 function xfStyle(xf: Xf, fonts: Font[]): FileStyle | undefined {
@@ -256,6 +274,11 @@ function xfStyle(xf: Xf, fonts: Font[]): FileStyle | undefined {
   const font = xf.fontId ? fonts[xf.fontId] : undefined;
   if (font?.bold) o.bold = true;
   if (font?.italic) o.italic = true;
+  if (font?.underline && font.underline !== "none") o.underline = true;
+  // Size and name only where they differ from the default font (fonts[0]), which the preview uses.
+  const sz = Number(font?.sz);
+  if (font && sz > 0 && sz !== Number(fonts[0]?.sz ?? 11)) o.fontSize = sz;
+  if (font?.name && font.name !== fonts[0]?.name) o.fontName = font.name;
   const col = font?.color;
   // Theme and indexed colors are left out: only a color picked as RGB is shown.
   if (col?.rgb && col.theme === undefined && col.index === undefined && !col.auto && /^[0-9A-Fa-f]{6}$/.test(col.rgb)) o.color = col.rgb.toUpperCase();

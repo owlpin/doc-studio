@@ -553,3 +553,31 @@ describe("merged cells", () => {
     await expect(add(docId, [{ kind: "merge", sheet: "S", r0: 2, r1: 2, c0: 1, c1: 1 }])).rejects.toThrow(/至少需要两个单元格/);
   });
 });
+
+describe("font size, font name and underline", () => {
+  const saved = async (docId: string) => {
+    if ((await drafts().drafts.read(docId))?.entries.length) await drafts().save(docId);
+  };
+  const styleAt = async (docId: string, r: number, c: number) =>
+    (await drafts().preview(docId, "S")).styles.find(([sr, sc]) => sr === r && sc === c)?.[2];
+
+  it("shows the file's, saves the draft's, and setting them back removes them", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["a", "b"]]);
+      ws.getCell("A1").font = { size: 16, name: "宋体", underline: true };
+    });
+    expect(await styleAt(docId, 0, 0)).toMatchObject({ fontSize: 16, fontName: "宋体", underline: true });
+    expect(await styleAt(docId, 0, 1)).toBeUndefined();
+
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 1, c1: 1, style: { fontSize: 20, fontName: "黑体", underline: true } }]);
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 0, style: { underline: false } }]);
+    await saved(docId);
+    const ws = (await openDoc(docId)).getWorksheet("S")!;
+    expect(ws.getCell("B1").font).toMatchObject({ size: 20, name: "黑体", underline: true });
+    expect(ws.getCell("A1").font.underline).toBeFalsy();
+    expect(ws.getCell("A1").font).toMatchObject({ size: 16, name: "宋体" });
+    expect(await styleAt(docId, 0, 1)).toMatchObject({ fontSize: 20, fontName: "黑体", underline: true });
+    expect((await styleAt(docId, 0, 0))?.underline).toBeUndefined();
+  });
+});

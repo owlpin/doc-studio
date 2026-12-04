@@ -319,10 +319,21 @@ function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined, 
       const cell = ws.getCell(r + 1, Number(k) + 1);
       // ExcelJS may share one style object between cells: detach before changing it.
       cell.style = st.clear ? {} : { ...cell.style };
-      if (st.bold !== undefined || st.italic !== undefined || st.color !== undefined) {
+      if (
+        st.bold !== undefined ||
+        st.italic !== undefined ||
+        st.color !== undefined ||
+        st.fontSize !== undefined ||
+        st.fontName !== undefined ||
+        st.underline !== undefined
+      ) {
         const font = { ...(st.clear ? {} : cell.font) } as NonNullable<Style["font"]>;
         if (st.bold !== undefined && st.bold !== null) font.bold = st.bold;
         if (st.italic !== undefined && st.italic !== null) font.italic = st.italic;
+        if (st.underline === false) delete font.underline;
+        else if (st.underline) font.underline = true;
+        if (st.fontSize) font.size = st.fontSize;
+        if (st.fontName) font.name = st.fontName;
         if (st.color === "auto") delete font.color;
         else if (st.color) font.color = { argb: `FF${st.color.toUpperCase()}` };
         cell.font = font;
