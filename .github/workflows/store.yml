@@ -1,6 +1,8 @@
-# Microsoft Store package (MSIX/appx), built on Windows: electron-builder's appx target needs the Windows SDK
-# tools, which only run there. Run it by hand (Actions → Store package → Run workflow) and download the .appx from
-# the run's artifacts, then upload it in Partner Center. Unsigned: the Store signs it.
+# Microsoft Store package (MSIX/appx). Run it by hand (Actions → Store package → Run workflow), download the .appx
+# from the run's artifacts and upload it in Partner Center. Unsigned: the Store signs it.
+#
+# Two jobs: the app is built on Linux (as the NSIS build is built off Windows; `eve build` on Windows fails copying
+# traced node_modules, EBUSY), then only electron-builder's appx target runs on Windows, which needs the Windows SDK.
 name: Store package
 
 on:
@@ -10,7 +12,26 @@ permissions:
   contents: read
 
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run build && node scripts/stage-app.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: staged-app
+          path: build/app/
+          include-hidden-files: true # .output/
+          if-no-files-found: error
+          retention-days: 1
+
   appx:
+    needs: build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,7 +40,11 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: npm run dist:store
+      - uses: actions/download-artifact@v4
+        with:
+          name: staged-app
+          path: build/app/
+      - run: npx electron-builder --win appx --x64
         env:
           # No code signing here: the Store signs the package.
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
