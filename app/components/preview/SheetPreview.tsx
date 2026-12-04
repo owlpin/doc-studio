@@ -21,6 +21,7 @@ import { useIsDark } from "@/lib/useIsDark";
 import { hexOf, CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, sameInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
 import { cn } from "@/lib/utils";
 import { fillSeries, type Series } from "./fillSeries";
+import { copiedBlock, pasteFormats, rememberCopy } from "./sheetClipboard";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
 export type SheetOp = DraftOp extends infer O ? (O extends { sheet: string } ? Omit<O, "sheet"> : never) : never;
@@ -263,18 +264,24 @@ export default function SheetPreview({
 
   // ---- editing: typing, the overlay editor, paste, fill handle and Delete all arrive here
   const commitCells = useCallback(
-    (cells: CellEdit[], verb = "编辑") => {
-      if (!cells.length || !onEdit) return;
+    (cells: CellEdit[], verb = "编辑", more: SheetOp[] = []) => {
+      if ((!cells.length && !more.length) || !onEdit) return;
       // A loop: spreading a large paste into Math.min overflows the call stack.
       const span = { r0: Infinity, r1: -Infinity, c0: Infinity, c1: -Infinity };
-      for (const x of cells) {
-        span.r0 = Math.min(span.r0, x.r);
-        span.r1 = Math.max(span.r1, x.r);
-        span.c0 = Math.min(span.c0, x.c);
-        span.c1 = Math.max(span.c1, x.c);
-      }
+      const cover = (r0: number, r1: number, c0: number, c1: number) => {
+        span.r0 = Math.min(span.r0, r0);
+        span.r1 = Math.max(span.r1, r1);
+        span.c0 = Math.min(span.c0, c0);
+        span.c1 = Math.max(span.c1, c1);
+      };
+      for (const x of cells) cover(x.r, x.r, x.c, x.c);
+      for (const o of more) if ("r0" in o) cover(o.r0, o.r1, o.c0, o.c1);
       store.patch(cells);
-      onEdit([{ kind: "setCells", cells }], cells.length === 1 ? `${verb} ${rangeLabel(span)}` : `${verb} ${rangeLabel(span)}（${cells.length} 格）`);
+      const n = (span.r1 - span.r0 + 1) * (span.c1 - span.c0 + 1);
+      onEdit(
+        [...(cells.length ? [{ kind: "setCells" as const, cells }] : []), ...more],
+        n === 1 ? `${verb} ${rangeLabel(span)}` : `${verb} ${rangeLabel(span)}（${cells.length || n} 格）`,
+      );
     },
     [store.patch, onEdit],
   );
@@ -339,17 +346,37 @@ export default function SheetPreview({
     ([col, r0]: Item, values: readonly (readonly string[])[]) => {
       if (!editable) return false;
       const c0 = Math.max(0, col - 1);
+      // Copied from a sheet here: formulas move (unless cut) and formatting comes along.
+      const block = copiedBlock(values);
       const cells: CellEdit[] = [];
       for (let i = 0; i < values.length && r0 + i < MAX_ROWS; i++) {
         const row = values[i]!;
         for (let j = 0; j < row.length && c0 + j < MAX_COLS; j++) {
           const parsed = parseInput(row[j]!);
+          if (parsed.f && block && !block.cut) {
+            cells.push({ r: r0 + i, c: c0 + j, ...parsed, from: { r: block.r0 + i, c: block.c0 + j } });
+            continue;
+          }
           const cur = cell(r0 + i, c0 + j);
           if (cur.loaded && sameInput(cur, parsed)) continue;
           cells.push({ r: r0 + i, c: c0 + j, ...parsed });
         }
       }
-      commitCells(cells);
+      const formats = block
+        ? pasteFormats(
+            block,
+            r0,
+            c0,
+            (r, c) => {
+              const info = cell(r, c);
+              return info.loaded ? info.style : null;
+            },
+            (r, c) => r < MAX_ROWS && c < MAX_COLS,
+          )
+        : [];
+      commitCells(cells, "粘贴", formats);
+      // Cut cells are moved once, as in Excel: pasting again pastes the text only.
+      if (block?.cut) rememberCopy(null);
       return false;
     },
     [editable, cell, commitCells],
@@ -384,6 +411,39 @@ export default function SheetPreview({
   const dismissed = useRef<GridSelection | null>(null);
   const gridSelectionNow = useRef(gridSelection);
   gridSelectionNow.current = gridSelection;
+
+  // ---- what is copied or cut here, for pasting it back with formulas and formatting (see sheetClipboard)
+  useEffect(() => {
+    const onCopy = (cut: boolean) => () => {
+      if (!gridBox.current?.contains(document.activeElement)) return;
+      const range = gridSelectionNow.current.current?.range;
+      // Only a block of cells (row numbers, whole rows or columns, a huge block: pasted as values).
+      if (!range || range.x === 0 || range.width * range.height > 100_000) return rememberCopy(null);
+      const raws: string[][] = [];
+      const styles: (CellStyle | undefined)[][] = [];
+      for (let r = range.y; r < range.y + range.height; r++) {
+        const rawRow: string[] = [];
+        const styleRow: (CellStyle | undefined)[] = [];
+        for (let c = range.x - 1; c < range.x - 1 + range.width; c++) {
+          const info = cell(r, c);
+          if (!info.loaded) return rememberCopy(null);
+          rawRow.push(info.f ? `=${info.f}` : info.v === null ? "" : String(info.v));
+          styleRow.push(info.style);
+        }
+        raws.push(rawRow);
+        styles.push(styleRow);
+      }
+      rememberCopy({ r0: range.y, c0: range.x - 1, raws, styles, cut });
+    };
+    const copy = onCopy(false);
+    const cut = onCopy(true);
+    window.addEventListener("copy", copy);
+    window.addEventListener("cut", cut);
+    return () => {
+      window.removeEventListener("copy", copy);
+      window.removeEventListener("cut", cut);
+    };
+  }, [cell]);
 
   // ---- going to a selection referenced in the chat
   const gridRef = useRef<DataEditorRef>(null);
