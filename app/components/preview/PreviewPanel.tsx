@@ -293,7 +293,7 @@ function PreviewPanelImpl({
   const onWordEdit = useCallback(
     // `gen`: the block ids it was made on (saving earlier edits may renumber them: the worker translates).
     // Several ops (the whole-document editor's) are one change: applied, and undone, together.
-    function send(op: WordOp | WordOp[], label: string, gen: number, fallback?: WordOp) {
+    function send(op: WordOp | WordOp[], label: string, gen: number) {
       if (!doc || !bridge) return;
       const id = doc.id;
       const key = ++pendingKey.current;
@@ -310,8 +310,6 @@ function PreviewPanelImpl({
         } catch (e) {
           setPendingWord((ps) => ps.filter((x) => x.key !== key));
           flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-          // E.g. a merge across a section break: keep the text that was typed, unmerged.
-          if (fallback && shownId.current === id) return send(fallback, "编辑文字", gen);
           if (shownId.current === id) await loadRef.current();
         }
       });

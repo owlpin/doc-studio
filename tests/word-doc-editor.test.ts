@@ -191,4 +191,18 @@ describe("whole-document editor", () => {
     expect(t.nodes()).toEqual([["b0", "一二"], ["b1", "三"]]);
     await t.unmount();
   });
+
+  it("a selected table isn't replaced by what's typed", async () => {
+    const t = await mount([P("b0", "a"), T("b1"), P("b2", "c")]);
+    t.editor.commands.setNodeSelection(t.editor.state.doc.child(0).nodeSize);
+    expect(t.editor.state.selection.constructor.name).toBe("NodeSelection");
+    const view = t.editor.view;
+    const { from, to } = view.state.selection;
+    expect(view.someProp("handleTextInput", (f) => f(view, from, to, "x", () => view.state.tr))).toBe(true);
+    const input = new InputEvent("beforeinput", { inputType: "insertText", data: "x", cancelable: true, bubbles: true });
+    view.dom.dispatchEvent(input);
+    expect(input.defaultPrevented).toBe(true);
+    expect(t.nodes()).toEqual([["b0", "a"], ["b1", "atom"], ["b2", "c"]]);
+    await t.unmount();
+  });
 });

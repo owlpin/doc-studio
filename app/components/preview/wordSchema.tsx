@@ -6,8 +6,8 @@ import { EDIT_MARKS, type EditMarks, type EditUnit, paraUnits } from "../../../a
 import { InlineView, markStyle } from "./DocxPreview";
 
 /**
- * The pieces of the Word editors' schema both share: the paragraph editor (one paragraph or cell,
- * WordBlockEditor) and the whole-document editor (WordDocEditor).
+ * The pieces of the Word editors' schema both share:
+ * the cell editor (WordCellEditor) and the document editor (WordDocEditor).
  */
 
 /** Color, highlight and size of the text (bold, italic, underline and strike have their own marks). */

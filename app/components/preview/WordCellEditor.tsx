@@ -8,23 +8,19 @@ import Strike from "@tiptap/extension-strike";
 import Text from "@tiptap/extension-text";
 import Underline from "@tiptap/extension-underline";
 import { UndoRedo } from "@tiptap/extensions";
-import type { Node as PmNode } from "@tiptap/pm/model";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { useEffect, useRef } from "react";
-import { cn } from "@/lib/utils";
 import type { Para } from "../../../agent/lib/formats/word/model";
 import { editMarks, type EditMarks, type EditUnit, paraUnits } from "../../../agent/lib/formats/word/text";
-import { listIndent, paraClass } from "./DocxPreview";
-import { EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
-import { asLines } from "./wordPaste";
-import { inlineRuns, marksAt, marksFor, normalizeUnits as normalize, paraContent, paraUnitsOf, WordInline, WordStyle } from "./wordSchema";
+import { CELL_EDITOR_ATTR, EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
+import { inlineRuns, marksAt, marksFor, normalizeUnits, paraContent, paraUnitsOf, WordInline, WordStyle } from "./wordSchema";
 
-/** What the toolbar can do to the open editor. */
-export type WordEditorHandle = {
+/** What the toolbar can do to the open cell editor. */
+export type WordCellHandle = {
   toggle(mark: "bold" | "italic" | "underline" | "strike"): void;
   /** Set (a value) or clear (null) the color, highlight or size of the selection. */
   setStyle(attrs: { color?: string | null; highlight?: string | null; size?: number | null }): void;
-  /** Drop what hasn't been handed over (the block is being deleted). */
+  /** Drop what hasn't been handed over (the table is being changed or deleted). */
   discard(): void;
   /** Hand the text over now. */
   commit(): void;
@@ -34,24 +30,16 @@ export type WordEditorHandle = {
 const COMMIT_AFTER_MS = 600;
 
 /**
- * In-place editor for one paragraph, or the paragraphs of one table cell. Text keeps the formatting
- * the editor doesn't know (fonts, character styles…) through the draft engine, which matches
- * characters by diff, so the editor only tracks what can be changed here.
- *
- * A paragraph editor holds exactly one paragraph: Enter, Backspace at the start and Delete at the end
- * are handed to the preview (`onSplit` / `onMergeBack` / `onMergeForward`), which turns them into one
- * change and opens the editor on the paragraph the caret lands in.
+ * Editor for the paragraphs of one table cell, opened in place inside the document editor's table
+ * (WordDocEditor). Text keeps the formatting the editor doesn't know (fonts, character styles…)
+ * through the draft engine, which matches characters by diff, so the editor only tracks what can be
+ * changed here.
  */
-export default function WordBlockEditor({
+export default function WordCellEditor({
   paras,
   images,
-  marker,
   at,
-  offset,
   onCommit,
-  onSplit,
-  onMergeBack,
-  onMergeForward,
   onClose,
   onReady,
   onMarks,
@@ -59,37 +47,25 @@ export default function WordBlockEditor({
 }: {
   paras: Para[];
   images: Record<string, string>;
-  /** List number or bullet shown before a list paragraph. */
-  marker?: string;
   /** Where the user clicked: the caret starts there. */
   at?: { x: number; y: number };
-  /** Or this many characters into the paragraph (objects and line breaks count one). */
-  offset?: number;
   /** The content changed (typing paused, or the editor is closing). */
   onCommit: (units: EditUnit[][]) => void;
-  /** Enter in a paragraph editor: the text before and after the caret. */
-  onSplit?: (before: EditUnit[], after: EditUnit[]) => void;
-  /** Backspace at the start of the paragraph: join it to the one before. */
-  onMergeBack?: (units: EditUnit[]) => void;
-  /** Delete at the end of the paragraph: join the next one to it. */
-  onMergeForward?: (units: EditUnit[]) => void;
   /** Escape. */
   onClose: () => void;
-  onReady?: (handle: WordEditorHandle | null) => void;
+  onReady?: (handle: WordCellHandle | null) => void;
   /** Formatting at the caret / selection, for the toolbar. */
   onMarks?: (marks: EditMarks) => void;
   /** Text typed after the click, before the editor was ready: inserted at the caret. */
   typedAhead?: () => string;
 }) {
-  const first = paras[0]!;
-  const single = paras.length === 1 && !!onSplit;
   /** The content last handed over (or loaded): equal content isn't handed over again. */
-  const committed = useRef(JSON.stringify(paras.map((p) => normalize(paraUnits(p)))));
-  /** Set once the content went into a split or merge: closing must not hand it over again. */
+  const committed = useRef(JSON.stringify(paras.map((p) => normalizeUnits(paraUnits(p)))));
+  /** Set when what's typed must not be handed over any more. */
   const done = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const props = useRef({ onCommit, onSplit, onMergeBack, onMergeForward, onClose, onMarks });
-  props.current = { onCommit, onSplit, onMergeBack, onMergeForward, onClose, onMarks };
+  const props = useRef({ onCommit, onClose, onMarks });
+  props.current = { onCommit, onClose, onMarks };
 
   const runs = inlineRuns(paras);
   const editor = useEditor({
@@ -107,48 +83,14 @@ export default function WordBlockEditor({
       WordStyle,
       WordInline.configure({ runs: () => runs, images: () => images }),
       Extension.create({
-        name: "wordEditorKeys",
-        // Before TipTap's own Enter / Backspace / Delete (which would split or clear inside the editor).
-        priority: 1000,
-        addKeyboardShortcuts: () => ({
-          Escape: () => (props.current.onClose(), true),
-          Enter: ({ editor }) => {
-            const p = props.current;
-            if (!single || !p.onSplit) return false;
-            editor.commands.deleteSelection();
-            const { doc, selection } = editor.state;
-            const pos = selection.from;
-            done.current = true;
-            p.onSplit(unitsOf(doc.cut(0, pos)), unitsOf(doc.cut(pos)));
-            return true;
-          },
-          Backspace: ({ editor }) => {
-            const p = props.current;
-            const { selection } = editor.state;
-            if (!single || !p.onMergeBack || !selection.empty || selection.$from.parentOffset !== 0) return false;
-            done.current = true;
-            p.onMergeBack(unitsOf(editor.state.doc));
-            return true;
-          },
-          Delete: ({ editor }) => {
-            const p = props.current;
-            const { selection } = editor.state;
-            const $from = selection.$from;
-            if (!single || !p.onMergeForward || !selection.empty || $from.parentOffset !== $from.parent.content.size) return false;
-            done.current = true;
-            p.onMergeForward(unitsOf(editor.state.doc));
-            return true;
-          },
-        }),
+        name: "wordCellKeys",
+        addKeyboardShortcuts: () => ({ Escape: () => (props.current.onClose(), true) }),
       }),
     ],
     content: toDoc(paras),
     editorProps: {
       // A copied object would be a second copy of the same image or footnote: paste it as text.
       transformPastedHTML: (html) => html.replace(/data-word-inline=/g, "data-pasted-inline="),
-      // A paragraph editor holds one paragraph (see above): pasted or dropped paragraphs become its
-      // lines. As paragraphs they would be handed over, and inserted into the document, on every commit.
-      transformPasted: (slice, view) => (single ? asLines(slice, view.state.schema.nodes.hardBreak) : slice),
     },
     onUpdate: () => {
       clearTimeout(timer.current);
@@ -166,7 +108,7 @@ export default function WordBlockEditor({
   function commit() {
     clearTimeout(timer.current);
     if (!editor || editor.isDestroyed || done.current) return;
-    const units = fromDoc(editor.getJSON());
+    const units = (editor.getJSON().content ?? []).map(paraUnitsOf);
     const key = JSON.stringify(units);
     if (key === committed.current) return;
     committed.current = key;
@@ -177,13 +119,13 @@ export default function WordBlockEditor({
   // Closing hands over what's left (the editor is gone by the time a blur would).
   useEffect(() => () => commitRef.current(), []);
 
-  // The caret starts where the user clicked (the editor renders where the text was), or at `offset`.
+  // The caret starts where the user clicked (the editor renders where the text was).
   useEffect(() => {
     if (!editor) return;
     const id = requestAnimationFrame(() => {
-      const pos = offset !== undefined ? Math.min(1 + offset, editor.state.doc.content.size - 1) : at ? editor.view.posAtCoords({ left: at.x, top: at.y })?.pos : undefined;
+      const pos = at ? editor.view.posAtCoords({ left: at.x, top: at.y })?.pos : undefined;
       editor.commands.focus(pos ?? "end");
-      // An empty paragraph: typing takes the formatting of its mark (e.g. the text before Enter), as in Word.
+      // An empty paragraph: typing takes the formatting of its mark, as in Word.
       const { $from } = editor.state.selection;
       const mark = paras[$from.index(0)]?.mark;
       if (mark && !$from.parent.content.size) {
@@ -196,7 +138,8 @@ export default function WordBlockEditor({
       if (typed) editor.view.dispatch(editor.state.tr.insertText(typed));
     });
     return () => cancelAnimationFrame(id);
-  }, [editor, at, offset]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, at]);
 
   useEffect(() => {
     if (!editor || !onReady) return;
@@ -212,12 +155,13 @@ export default function WordBlockEditor({
     return () => onReady(null);
   }, [editor, onReady]);
 
-  // The preview's Edit menu (⌘Z…) reaches the editor through an event: ProseMirror keeps its own history.
+  // The Edit menu (⌘Z…) reaches the editor through an event: ProseMirror keeps its own history.
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = box.current;
     if (!el || !editor) return;
     const onCommand = (e: Event) => {
+      e.stopPropagation(); // not the document editor's too
       const cmd = (e as CustomEvent<string>).detail;
       if (cmd === "undo") editor.commands.undo();
       else if (cmd === "redo") editor.commands.redo();
@@ -229,27 +173,15 @@ export default function WordBlockEditor({
   }, [editor]);
 
   return (
-    <div ref={box} {...{ [EDITOR_ATTR]: "" }} className="relative">
-      <div
-        // No frame: the text looks as it does in the page, the caret shows where the user is.
-        className={cn(single && paraClass(first), single && first.list && "flex gap-2")}
-        style={single && first.list ? listIndent(first) : undefined}
-      >
-        {single && first.list && marker && <span className="shrink-0 text-muted-foreground tabular-nums select-none">{marker}</span>}
-        <EditorContent
-          editor={editor}
-          className={cn(
-            "min-w-0 flex-1 [&_.ProseMirror]:outline-none",
-            // Cell paragraphs: each as the preview draws them (spacing included, so the text doesn't move).
-            !single && "[&_.ProseMirror_p]:my-1.5 [&_.ProseMirror_p]:break-words [&_.ProseMirror_p]:whitespace-pre-wrap",
-          )}
-        />
-      </div>
+    <div ref={box} {...{ [EDITOR_ATTR]: "", [CELL_EDITOR_ATTR]: "" }}>
+      <EditorContent
+        editor={editor}
+        // Each paragraph as the preview draws cell paragraphs (spacing included, so the text doesn't move).
+        className="[&_.ProseMirror]:outline-none [&_.ProseMirror_p]:my-1.5 [&_.ProseMirror_p]:break-words [&_.ProseMirror_p]:whitespace-pre-wrap"
+      />
     </div>
   );
 }
-
-// ---- model <-> editor document ----
 
 function toDoc(paras: Para[]): JSONContent {
   return {
@@ -259,13 +191,4 @@ function toDoc(paras: Para[]): JSONContent {
       return { type: "paragraph", ...(content.length ? { content } : {}) };
     }),
   };
-}
-
-function fromDoc(doc: JSONContent): EditUnit[][] {
-  return (doc.content ?? []).map(paraUnitsOf);
-}
-
-/** The units of a one-paragraph document (or the first paragraph of a cut). */
-function unitsOf(doc: PmNode): EditUnit[] {
-  return fromDoc(doc.toJSON() as JSONContent).flat();
 }

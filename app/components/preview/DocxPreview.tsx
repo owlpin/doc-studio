@@ -1,41 +1,28 @@
-import { ImageOff, Plus, Trash2 } from "lucide-react";
+import { ImageOff, Plus } from "lucide-react";
 import { type CSSProperties, lazy, type MouseEvent as ReactMouseEvent, type MutableRefObject, type ReactNode, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import type { WordBlock, WordOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import type { InlineRun, Marks, Para, Run, TableBlock } from "../../../agent/lib/formats/word/model";
-import { type EditMarks, type EditUnit, listNumbers, paraUnits } from "../../../agent/lib/formats/word/text";
-import type { WordEditorHandle } from "./WordBlockEditor";
-import type { CaretPara, WordDocHandle } from "./WordDocEditor";
+import { type EditMarks, listNumbers } from "../../../agent/lib/formats/word/text";
+import type { WordCellHandle } from "./WordCellEditor";
+import type { CaretPara, RenderCell, WordDocHandle } from "./WordDocEditor";
 import { renameBlockId, type WordRenames } from "../../../agent/lib/drafts/word-ops";
 import { WordToolbar } from "./WordToolbar";
-import { EDITOR_ATTR } from "./wordEditorDom";
+import { CELL_EDITOR_ATTR } from "./wordEditorDom";
 
-const loadEditor = () => import("./WordBlockEditor");
-const WordBlockEditor = lazy(loadEditor);
 const loadDocEditor = () => import("./WordDocEditor");
 const WordDocEditor = lazy(loadDocEditor);
+const loadCellEditor = () => import("./WordCellEditor");
+const WordCellEditor = lazy(loadCellEditor);
 
-/** The whole-document editor (experimental) instead of one paragraph at a time: remembered per machine. */
-const INLINE_KEY = "docstudio.wordInlineEditing";
-const inlineSaved = () => {
-  try {
-    return localStorage.getItem(INLINE_KEY) === "1";
-  } catch {
-    return false;
-  }
-};
+const inCellEditor = (node: Node | null | undefined) => !!(node instanceof Element ? node : node?.parentElement)?.closest(`[${CELL_EDITOR_ATTR}]`);
 
-const inEditor = (node: Node | null | undefined) => !!(node instanceof Element ? node : node?.parentElement)?.closest(`[${EDITOR_ATTR}]`);
-
-/** Where the in-place editor is open: a paragraph, or a table cell. */
-type Editing = { id: string; cell?: { r: number; c: number }; at?: { x: number; y: number }; offset?: number; n: number; gen: number };
+/** The table cell being edited (its own editor, inside the document editor's table). */
+type EditingCell = { id: string; r: number; c: number; at?: { x: number; y: number }; n: number; gen: number };
 
 /** A fresh id prefix for blocks a manual edit creates (stored in the op, so the edit replays the same). */
 const newPrefix = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}_`;
-
-/** Characters in edit units (objects and line breaks count one, as in the editor). */
-const unitLength = (units: EditUnit[]) => units.reduce((n, u) => n + ("inline" in u ? 1 : Array.from(u.t).length), 0);
 
 export const HIGHLIGHT: Record<string, string> = {
   yellow: "#fff59d", green: "#a5d6a7", cyan: "#80deea", magenta: "#f48fb1", blue: "#90caf9", red: "#ef9a9a",
@@ -70,18 +57,17 @@ export type DocxPreviewProps = {
   onRevealed?: () => void;
   /** Print layout (PDF export): just the page content, margins come from @page. */
   print?: boolean;
-  /** Click to edit text, toolbar and paragraph / table tools. */
+  /** The document is an editor, with a toolbar and table tools. */
   editable?: boolean;
   /** Why it can't be edited now (shown in place of the toolbar). */
   readOnlyReason?: string;
   /** A manual edit (shown at once by the caller, then saved). */
   /**
    * `gen`: the generation the op's block ids come from (this render's: an editor closing hands over
-   * its text with the ids it was showing). `fallback`: sent instead if the op is refused (a merge
-   * the document doesn't allow), so the typed text isn't lost.
+   * its text with the ids it was showing). Several ops are one change.
    */
-  onEdit?: (op: WordOp | WordOp[], label: string, gen: number, fallback?: WordOp) => void;
-  /** Undo / redo of the draft (the whole-document editor's own history is used up). */
+  onEdit?: (op: WordOp | WordOp[], label: string, gen: number) => void;
+  /** Undo / redo of the draft (the document editor's own history is used up). */
   onHistory?: (cmd: "undo" | "redo") => void;
   /** Saves of manual edits the block ids reflect, and the renames of each (see the Word preview's `gen`). */
   gen?: number;
@@ -132,7 +118,10 @@ function blockIdOf(node: Node | null): string | undefined {
   return el?.closest("[data-block-id]")?.getAttribute("data-block-id") ?? undefined;
 }
 
-/** A Word-like rendering of the block model; when `editable`, clicking text edits it in place. */
+/**
+ * A Word-like rendering of the block model; when `editable`, the whole document is one editor
+ * (WordDocEditor), with a toolbar, and a table cell clicked gets an editor of its own.
+ */
 export default function DocxPreview({
   blocks,
   images,
@@ -151,13 +140,15 @@ export default function DocxPreview({
 }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
   const canEdit = editable && !!onEdit && !print;
-  const [inlineOn, setInlineOn] = useState(inlineSaved);
-  /** The whole document is one editor (instead of clicking a paragraph to edit it). */
-  const inline = canEdit && inlineOn;
   const docHandle = useRef<WordDocHandle | null>(null);
   const onDocReady = useCallback((h: WordDocHandle | null) => {
     docHandle.current = h;
   }, []);
+  const cellHandle = useRef<WordCellHandle | null>(null);
+  const onCellReady = useCallback((h: WordCellHandle | null) => {
+    cellHandle.current = h;
+  }, []);
+  /** The paragraph the caret is in (the paragraph tools act on the selected paragraphs). */
   const [caret, setCaret] = useState<CaretPara | null>(null);
   const caretKey = useRef("");
   const onCaret = useCallback((c: CaretPara | null) => {
@@ -166,40 +157,6 @@ export default function DocxPreview({
     caretKey.current = key;
     setCaret(c);
   }, []);
-  const [editingState, setEditing] = useState<Editing | null>(null);
-  /** The block the paragraph tools act on: the one edited, or last clicked (tables, images…). */
-  const [currentState, setCurrentState] = useState<{ id: string; gen: number } | null>(null);
-  const setCurrent = useCallback((id: string | null) => setCurrentState(id ? { id, gen } : null), [gen]);
-  // Saving the edits numbers the blocks again: follow the edited / current block to its new id.
-  const follow = (id: string, from: number) => (from === gen ? id : renameBlockId(id, renames.slice(from)));
-  const editing = useMemo(() => {
-    if (!editingState || editingState.gen === gen) return editingState;
-    const id = follow(editingState.id, editingState.gen);
-    return id ? { ...editingState, id, gen } : null;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingState, gen, renames]);
-  const current = useMemo(() => (currentState ? (follow(currentState.id, currentState.gen) ?? null) : null),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [currentState, gen, renames]);
-  useEffect(() => {
-    if (editing !== editingState) setEditing(editing);
-  }, [editing, editingState]);
-  /**
-   * A block's React key: its id before the saves renamed it, so a renamed block (and an editor open
-   * in it) stays mounted.
-   */
-  const keys = useMemo(() => {
-    const back = renames.map((m) => new Map(Object.entries(m ?? {}).map(([a, b]) => [b, a] as const)));
-    const used = new Set<string>();
-    // Undo, restore or the AI number blocks again too, without renames: a key already taken falls back to the id.
-    return blocks.map((b) => {
-      const first = back.reduceRight((cur, m) => m.get(cur) ?? cur, b.id);
-      const key = used.has(first) ? (used.has(b.id) ? `${b.id}#${used.size}` : b.id) : first;
-      used.add(key);
-      return key;
-    });
-  }, [renames, blocks]);
-  const handle = useRef<WordEditorHandle | null>(null);
   const [marks, setMarks] = useState<EditMarks>({});
   const marksKey = useRef("{}");
   const onMarks = useCallback((m: EditMarks) => {
@@ -208,13 +165,24 @@ export default function DocxPreview({
     marksKey.current = key;
     setMarks(m);
   }, []);
-  const onReady = useCallback((h: WordEditorHandle | null) => {
-    handle.current = h;
-  }, []);
+
+  const [cellState, setCell] = useState<EditingCell | null>(null);
+  // Saving the edits numbers the blocks again: follow the edited table to its new id.
+  const cell = useMemo(() => {
+    if (!cellState || cellState.gen === gen) return cellState;
+    const id = renameBlockId(cellState.id, renames.slice(cellState.gen));
+    return id ? { ...cellState, id, gen } : null;
+  }, [cellState, gen, renames]);
+  useEffect(() => {
+    if (cell !== cellState) setCell(cell);
+  }, [cell, cellState]);
+  const seq = useRef(0);
+  const openCell = useCallback((c: Omit<EditingCell, "n" | "gen">) => setCell({ ...c, n: ++seq.current, gen }), [gen]);
+
   useEffect(() => {
     if (!commitRef) return;
     commitRef.current = () => {
-      handle.current?.commit();
+      cellHandle.current?.commit();
       docHandle.current?.commit();
     };
     return () => {
@@ -222,23 +190,10 @@ export default function DocxPreview({
     };
   }, [commitRef]);
   const [menu, setMenu] = useState<{ x: number; y: number; id: string; r: number } | null>(null);
-  const seq = useRef(0);
-  const open = useCallback(
-    (e: Omit<Editing, "n" | "gen">) => {
-      setEditing({ ...e, n: ++seq.current, gen });
-      setCurrent(e.id);
-    },
-    [gen, setCurrent],
-  );
-  // Load the editor before the first click, so the first keys typed aren't lost while it loads.
   useEffect(() => {
-    if (canEdit) void (inlineOn ? loadDocEditor() : loadEditor()).catch(() => {});
-  }, [canEdit, inlineOn]);
-  // The whole-document editor replaces the paragraph editor.
-  useEffect(() => {
-    if (inline) setEditing(null);
-  }, [inline]);
-  // The editor takes a moment to start the first time: keep what's typed meanwhile and hand it over.
+    if (canEdit) void loadDocEditor().catch(() => {});
+  }, [canEdit]);
+  // The cell editor takes a moment to start the first time: keep what's typed meanwhile and hand it over.
   const typed = useRef("");
   const takeTyped = useCallback(() => {
     const t = typed.current;
@@ -247,28 +202,26 @@ export default function DocxPreview({
   }, []);
   useEffect(() => {
     typed.current = "";
-    if (!editingState) return;
+    if (!cellState) return;
     const onKey = (e: KeyboardEvent) => {
       // Only while the editor is starting: once it's there, keys elsewhere are the page's.
-      if (handle.current || inEditor(document.activeElement)) return;
+      if (cellHandle.current || inCellEditor(document.activeElement)) return;
       if (e.key.length !== 1 || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
-      const el = document.activeElement as HTMLElement | null;
-      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       typed.current += e.key;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [editingState]);
-  // Not editable any more (the AI started, another document…): close the editor, handing over its text.
+  }, [cellState]);
+  // Not editable any more (the AI started, another document…): close the cell editor, handing over its text.
   useEffect(() => {
-    if (!canEdit) setEditing(null);
+    if (!canEdit) setCell(null);
   }, [canEdit]);
-  // The edited block is gone (deleted, undone): nothing to edit.
-  const editedBlock = editing ? blocks.find((b) => b.id === editing.id) : undefined;
+  // The edited table is gone (deleted, undone): nothing to edit.
+  const editedTable = cell ? blocks.find((b) => b.id === cell.id) : undefined;
   useEffect(() => {
-    if (editing && !editedBlock) setEditing(null);
-  }, [editing, editedBlock]);
+    if (cell && editedTable?.type !== "table") setCell(null);
+  }, [cell, editedTable]);
   useEffect(() => {
     if (!menu) return;
     const close = () => setMenu(null);
@@ -283,109 +236,55 @@ export default function DocxPreview({
     };
   }, [menu]);
 
-  const edit = (op: WordOp, label: string, fallback?: WordOp) => {
-    // What was typed in the whole-document editor goes first: the op is made on the blocks shown.
+  const edit = (op: WordOp, label: string) => {
+    // What was typed in the document goes first: the op is made on the blocks shown.
     docHandle.current?.commit();
-    onEdit?.(op, label, gen, fallback);
+    onEdit?.(op, label, gen);
   };
-  const indexOf = (id: string) => blocks.findIndex((b) => b.id === id);
-  const editablePara = (b: WordBlock | undefined): b is Para => b?.type === "p" && !b.locked;
+  /** Close the cell editor of table `id` first: rows moving would put its text in another cell. */
+  const closeCell = (id: string, keep: boolean) => {
+    if (cell?.id !== id) return;
+    if (keep) cellHandle.current?.commit();
+    cellHandle.current?.discard();
+    setCell(null);
+  };
 
-  /** Open the editor where the user clicked (a click, not a drag: a selection goes to the chat). */
-  const onClickEdit = (e: ReactMouseEvent) => {
+  /** Where the mouse was pressed: a release far from it is a drag (a selection, for the chat), not a click. */
+  const pressed = useRef<{ x: number; y: number } | null>(null);
+  /** A click in a table cell opens its editor. */
+  const onClickCell = (e: ReactMouseEvent) => {
     if (!canEdit || e.button !== 0) return;
     const target = e.target as Element;
-    if (inEditor(target) || target.closest("[data-word-tools]")) return;
-    const sel = window.getSelection();
-    if (sel && !sel.isCollapsed && sel.toString().trim()) return;
-    const id = blockIdOf(target);
-    if (!id) return setEditing(null);
-    const b = blocks.find((x) => x.id === id);
+    if (inCellEditor(target)) return;
     const td = target.closest("td[data-r]");
-    if (b?.type === "table" && td && !b.locked) {
-      const r = Number(td.getAttribute("data-r"));
-      const c = Number(td.getAttribute("data-c"));
-      if (b.rows[r]?.cells[c]?.locked) return setCurrent(id);
-      return open({ id, cell: { r, c }, at: { x: e.clientX, y: e.clientY } });
-    }
-    if (editablePara(b)) return open({ id, at: { x: e.clientX, y: e.clientY } });
-    setEditing(null);
-    setCurrent(id);
+    const id = blockIdOf(target);
+    const b = id ? blocks.find((x) => x.id === id) : undefined;
+    if (!td || !id || b?.type !== "table" || b.locked) return void (cell && setCell(null));
+    // Not the DOM selection: the document editor draws a selected table as one.
+    const p = pressed.current;
+    if (p && Math.hypot(e.clientX - p.x, e.clientY - p.y) > 4) return;
+    const r = Number(td.getAttribute("data-r"));
+    const c = Number(td.getAttribute("data-c"));
+    if (b.rows[r]?.cells[c]?.locked) return;
+    openCell({ id, r, c, at: { x: e.clientX, y: e.clientY } });
   };
 
-  const editorFor = (b: WordBlock, cell?: { r: number; c: number }): ReactNode => {
-    if (!editing || editing.id !== b.id) return undefined;
-    if (cell ? editing.cell?.r !== cell.r || editing.cell?.c !== cell.c : editing.cell) return undefined;
-    // Not the id: it changes when the edits are saved (the editor stays open).
-    const key = String(editing.n);
-    if (cell && b.type === "table") {
-      const paras = b.rows[cell.r]?.cells[cell.c]?.paras;
-      if (!paras?.length) return undefined;
-      return (
-        <Suspense fallback={paras.map((p) => <ParaView key={p.id} para={p} images={images} />)}>
-          <WordBlockEditor
-            key={key}
-            paras={paras}
-            images={images}
-            at={editing.at}
-            offset={editing.offset}
-            onCommit={(units) => edit({ kind: "edit", id: b.id, cell, paras: units, prefix: newPrefix() }, "编辑表格文字")}
-            onClose={() => setEditing(null)}
-            onReady={onReady}
-            onMarks={onMarks}
-            typedAhead={takeTyped}
-          />
-        </Suspense>
-      );
-    }
-    if (b.type !== "p") return undefined;
-    const i = indexOf(b.id);
-    const prev = blocks[i - 1];
-    const next = blocks[i + 1];
+  const renderCell: RenderCell = (id, r, c) => {
+    if (!cell || cell.id !== id || cell.r !== r || cell.c !== c) return undefined;
+    const t = blocks.find((b) => b.id === id);
+    const paras = t?.type === "table" ? t.rows[r]?.cells[c]?.paras : undefined;
+    if (!paras?.length) return undefined;
     return (
-      <Suspense fallback={<ParaView para={b} images={images} marker={b.list ? (numbers.get(b.id) ?? "•") : undefined} />}>
-        <WordBlockEditor
-          key={key}
-          paras={[b]}
+      <Suspense fallback={paras.map((p) => <ParaView key={p.id} para={p} images={images} />)}>
+        <WordCellEditor
+          // Not the id: it changes when the edits are saved (the editor stays open).
+          key={cell.n}
+          paras={paras}
           images={images}
-          marker={b.list ? (numbers.get(b.id) ?? "•") : undefined}
-          at={editing.at}
-          offset={editing.offset}
-          onCommit={(units) => edit({ kind: "edit", id: b.id, paras: units, prefix: newPrefix() }, "编辑文字")}
-          onSplit={(before, after) => {
-            const prefix = newPrefix();
-            edit({ kind: "edit", id: b.id, paras: [before, after], prefix }, "编辑文字");
-            open({ id: `${prefix}1`, offset: 0 });
-          }}
-          onMergeBack={
-            editablePara(prev)
-              ? (units) => {
-                  const head = paraUnits(prev);
-                  edit({ kind: "edit", id: prev.id, paras: [[...head, ...units]], merge: [b.id], prefix: newPrefix() }, "合并段落", {
-                    kind: "edit",
-                    id: b.id,
-                    paras: [units],
-                    prefix: newPrefix(),
-                  });
-                  open({ id: prev.id, offset: unitLength(head) });
-                }
-              : undefined
-          }
-          onMergeForward={
-            editablePara(next)
-              ? (units) => {
-                  edit({ kind: "edit", id: b.id, paras: [[...units, ...paraUnits(next)]], merge: [next.id], prefix: newPrefix() }, "合并段落", {
-                    kind: "edit",
-                    id: b.id,
-                    paras: [units],
-                    prefix: newPrefix(),
-                  });
-                  open({ id: b.id, offset: unitLength(units) });
-                }
-              : undefined
-          }
-          onClose={() => setEditing(null)}
-          onReady={onReady}
+          at={cell.at}
+          onCommit={(units) => edit({ kind: "edit", id: cell.id, cell: { r, c }, paras: units, prefix: newPrefix() }, "编辑表格文字")}
+          onClose={() => setCell(null)}
+          onReady={onCellReady}
           onMarks={onMarks}
           typedAhead={takeTyped}
         />
@@ -393,21 +292,6 @@ export default function DocxPreview({
     );
   };
 
-  const currentBlock = current ? blocks.find((b) => b.id === current) : undefined;
-  const insertBelow = (id: string) => {
-    const prefix = newPrefix();
-    edit({ kind: "insert", after: id, markdown: "", prefix }, "插入段落");
-    open({ id: `${prefix}0`, offset: 0 });
-  };
-  const remove = (id: string) => {
-    const b = blocks.find((x) => x.id === id);
-    if (editing?.id === id) {
-      // Its text goes with it: the editor mustn't hand it over (to a block that's gone) when it closes.
-      handle.current?.discard();
-      setEditing(null);
-    }
-    edit({ kind: "delete", ids: [id] }, b?.type === "table" ? "删除表格" : "删除段落");
-  };
   const articleRef = useRef<HTMLElement>(null);
   const revealed = useRef<number | null>(null);
   useEffect(() => {
@@ -440,6 +324,7 @@ export default function DocxPreview({
     const ib = blocks.findIndex((x) => x.id === b);
     onSelect(ia <= ib ? { from: a, to: b, text } : { from: b, to: a, text });
   };
+  const staticBlocks = () => blocks.map((b) => (b.type === "opaque" && b.hidden ? null : <BlockView key={b.id} block={b} images={images} numbers={numbers} />));
   const page = (
     <div className={print ? undefined : "min-h-0 flex-1 overflow-y-auto bg-muted/40 px-4 py-6"} onScroll={pinAt ? () => setPinAt(null) : undefined}>
       {onPin && pinAt && (
@@ -463,9 +348,10 @@ export default function DocxPreview({
         )}
         data-word-doc
         ref={articleRef}
+        onMouseDown={(e) => (pressed.current = { x: e.clientX, y: e.clientY })}
         onMouseUp={(e) => {
           report();
-          if (!inline) onClickEdit(e);
+          onClickCell(e);
         }}
         onKeyUp={report}
         onContextMenu={(e) => {
@@ -478,8 +364,8 @@ export default function DocxPreview({
           setMenu({ x: e.clientX, y: e.clientY, id, r: Number(td.getAttribute("data-r")) });
         }}
       >
-        {inline && (
-          <Suspense fallback={blocks.map((b) => <BlockView key={b.id} block={b} images={images} numbers={numbers} />)}>
+        {canEdit ? (
+          <Suspense fallback={staticBlocks()}>
             <WordDocEditor
               blocks={blocks}
               images={images}
@@ -489,33 +375,15 @@ export default function DocxPreview({
               onMarks={onMarks}
               onCaret={onCaret}
               onHistory={onHistory}
+              renderCell={renderCell}
+              editingTable={cell?.id}
             />
           </Suspense>
+        ) : blocks.length === 0 ? (
+          <p className="text-muted-foreground">（空文档）</p>
+        ) : (
+          staticBlocks()
         )}
-        {!inline && blocks.length === 0 && <p className="text-muted-foreground">（空文档）</p>}
-        {!inline && canEdit && blocks.length === 0 && (
-          <button type="button" className="text-sm text-primary hover:underline" onClick={() => {
-            const prefix = newPrefix();
-            edit({ kind: "insert", markdown: "", prefix }, "插入段落");
-            open({ id: `${prefix}0`, offset: 0 });
-          }}>
-            添加段落
-          </button>
-        )}
-        {!inline && blocks.map((b, i) => {
-          if (b.type === "opaque" && b.hidden) return null;
-          const editor = b.type === "p" ? editorFor(b) : undefined;
-          return (
-            <div
-              key={keys[i]}
-              data-block-id={b.id}
-              className={cn("group/block relative rounded-sm", canEdit && "cursor-text")}
-            >
-              {canEdit && <BlockTools onInsert={() => insertBelow(b.id)} onDelete={b.type === "p" && b.locked ? undefined : () => remove(b.id)} />}
-              {editor ?? <BlockView block={b} images={images} numbers={numbers} cellContent={b.type === "table" ? (r, c) => editorFor(b, { r, c }) : undefined} />}
-            </div>
-          );
-        })}
       </article>
       {menu && (
         <div
@@ -539,13 +407,9 @@ export default function DocxPreview({
                 const t = blocks.find((b) => b.id === menu.id);
                 setMenu(null);
                 if (t?.type !== "table") return;
-                if (key === "table") return remove(t.id);
-                // A cell being edited hands its text over first: rows moving would put it in another cell.
-                if (editing?.id === t.id) {
-                  handle.current?.commit();
-                  handle.current?.discard();
-                  setEditing(null);
-                }
+                // Its text goes with a deleted table; otherwise it's handed over before the rows move.
+                closeCell(t.id, key !== "table");
+                if (key === "table") return edit({ kind: "delete", ids: [t.id] }, "删除表格");
                 if (key === "delete") return edit({ kind: "deleteRows", id: t.id, rows: [menu.r] }, "删除表格行");
                 const cols = t.rows[menu.r]?.cells.length ?? 1;
                 edit({ kind: "addRows", id: t.id, at: key === "above" ? menu.r : menu.r + 1, rows: [Array<string>(cols).fill("")], prefix: newPrefix() }, "插入表格行");
@@ -563,72 +427,21 @@ export default function DocxPreview({
     <div className="flex min-h-0 flex-1 flex-col">
       {canEdit ? (
         <WordToolbar
-          marks={editing || inline ? marks : {}}
-          para={
-            inline
-              ? caret
-                ? { type: "p", id: caret.id ?? "", role: caret.role, align: caret.align, list: caret.list, runs: [] }
-                : undefined
-              : currentBlock?.type === "p" && !currentBlock.locked
-                ? currentBlock
-                : undefined
-          }
-          textActive={!!editing || inline}
-          onMark={(m) => (inline ? docHandle.current?.toggle(m) : handle.current?.toggle(m))}
-          onStyle={(a) => (inline ? docHandle.current?.setStyle(a) : handle.current?.setStyle(a))}
+          marks={marks}
+          // In a table cell the paragraph tools are off (they act on the document's paragraphs).
+          para={!cell && caret ? { type: "p", id: caret.id ?? "", role: caret.role, align: caret.align, list: caret.list, runs: [] } : undefined}
+          textActive
+          onMark={(m) => (cell ? cellHandle.current?.toggle(m) : docHandle.current?.toggle(m))}
+          onStyle={(a) => (cell ? cellHandle.current?.setStyle(a) : docHandle.current?.setStyle(a))}
           onParagraph={(op, label) => {
-            if (!inline) return currentBlock && edit({ kind: "style", ids: [currentBlock.id], ...op }, label);
             const ids = docHandle.current?.selectedParagraphs() ?? [];
             if (ids.length) onEdit?.({ kind: "style", ids, ...op }, label, gen);
           }}
-          extra={
-            <label className="ml-auto flex cursor-pointer items-center gap-1 text-xs select-none" title="整篇文档作为一个编辑器（实验）：光标可在段落间移动，可跨段选择和删除">
-              <input
-                type="checkbox"
-                className="size-3"
-                checked={inlineOn}
-                onChange={(e) => {
-                  const on = e.target.checked;
-                  // Hand over what's typed before the editors change places.
-                  handle.current?.commit();
-                  docHandle.current?.commit();
-                  setInlineOn(on);
-                  try {
-                    localStorage.setItem(INLINE_KEY, on ? "1" : "0");
-                  } catch {
-                    // Not remembered: fine.
-                  }
-                }}
-              />
-              整页编辑（实验）
-            </label>
-          }
         />
       ) : (
         <div className="flex h-8 shrink-0 items-center border-b px-3 text-xs text-muted-foreground">{readOnlyReason}</div>
       )}
       {page}
-    </div>
-  );
-}
-
-/** Hover tools left of a block: insert a paragraph below, delete the block. */
-function BlockTools({ onInsert, onDelete }: { onInsert: () => void; onDelete?: () => void }) {
-  return (
-    <div
-      data-word-tools
-      // Flush with the block's left edge (the gap is padding): the pointer never leaves the block on its way here.
-      className="absolute top-0.5 right-full hidden items-center gap-0.5 pr-1.5 pl-2 group-hover/block:flex"
-      onMouseDown={(e) => e.preventDefault()}
-    >
-      <button type="button" title="在下方插入段落" className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" onClick={onInsert}>
-        <Plus className="size-3.5" />
-      </button>
-      {onDelete && (
-        <button type="button" title="删除" className="flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-destructive" onClick={onDelete}>
-          <Trash2 className="size-3.5" />
-        </button>
-      )}
     </div>
   );
 }

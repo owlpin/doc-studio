@@ -2,3 +2,5 @@
 export const EDITOR_ATTR = "data-word-editor";
 /** Event the Edit menu's commands (undo, redo…) are sent to the editor with (detail: the command). */
 export const EDIT_COMMAND_EVENT = "docstudio:edit-command";
+/** Marks a table cell's editor inside the document editor: its events and selection are its own. */
+export const CELL_EDITOR_ATTR = "data-word-cell-editor";

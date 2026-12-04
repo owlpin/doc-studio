@@ -176,36 +176,6 @@ describe("a quick action leaves what was typed around the references", () => {
   });
 });
 
-describe("pasting paragraphs into a one-paragraph Word editor", () => {
-  it("they become lines of that paragraph", async () => {
-    const { Schema, Slice, Fragment } = await import("@tiptap/pm/model");
-    const { EditorState, TextSelection } = await import("@tiptap/pm/state");
-    const { asLines } = await import("../app/components/preview/wordPaste");
-    const schema = new Schema({
-      nodes: {
-        doc: { content: "paragraph+" },
-        paragraph: { content: "inline*", group: "block" },
-        text: { group: "inline" },
-        hardBreak: { inline: true, group: "inline" },
-      },
-    });
-    const p = (t: string) => schema.node("paragraph", null, t ? [schema.text(t)] : []);
-    const doc = schema.node("doc", null, [p("原有段落")]);
-    const end = TextSelection.atEnd(doc);
-    const paste = (slice: InstanceType<typeof Slice>) => EditorState.create({ doc, selection: end }).tr.replaceSelection(slice).doc;
-
-    // As the clipboard gives three lines: open at both ends.
-    const three = new Slice(Fragment.from([p("一"), p("二"), p("三")]), 1, 1);
-    expect(paste(three).childCount).toBe(3);
-    const flat = paste(asLines(three, schema.nodes.hardBreak));
-    expect(flat.childCount).toBe(1);
-    expect(flat.firstChild!.textBetween(0, flat.firstChild!.content.size, undefined, "\n")).toBe("原有段落一\n二\n三");
-    // Inline content is left as it is.
-    const inline = new Slice(Fragment.from(schema.text("字")), 0, 0);
-    expect(asLines(inline, schema.nodes.hardBreak)).toBe(inline);
-  });
-});
-
 describe("second round: medium-priority findings", () => {
   const { applyOps, cloneState, initialState } = engine;
   async function workbook(name: string, sheets: Record<string, unknown[][]>, setup?: (wb: any) => void) {

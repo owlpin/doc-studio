@@ -8,17 +8,17 @@ import Text from "@tiptap/extension-text";
 import Underline from "@tiptap/extension-underline";
 import { Dropcursor, Gapcursor, UndoRedo } from "@tiptap/extensions";
 import type { Node as PmNode } from "@tiptap/pm/model";
-import { EditorState, Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { EditorState, NodeSelection, Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { EditorContent, NodeViewWrapper, type NodeViewProps, ReactNodeViewRenderer, useEditor } from "@tiptap/react";
-import { useEffect, useRef, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import type { WordBlock, WordOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import type { InlineRun, ListInfo, Para } from "../../../agent/lib/formats/word/model";
 import { type EditMarks, listNumbers } from "../../../agent/lib/formats/word/text";
-import { BlockView, paraClass } from "./DocxPreview";
+import { BlockView, type CellContent, paraClass } from "./DocxPreview";
 import { type DocItem, diffDoc, type SyncedItem } from "./wordDocSync";
-import { EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
+import { CELL_EDITOR_ATTR, EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
 import { inlineRuns, marksAt, paraContent, paraUnitsOf, WordInline, WordStyle } from "./wordSchema";
 
 /** What the toolbar and the preview can do to the open document editor. */
@@ -42,6 +42,11 @@ const SYNC = "wordDocSync";
 
 const newPrefix = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}_`;
 
+/** What a table cell shows instead of its paragraphs (the cell editor, when it's open there). */
+export type RenderCell = (table: string, r: number, c: number) => ReactNode | undefined;
+/** `editing`: the table whose cell editor is open. */
+const CellContext = createContext<{ render?: RenderCell; editing?: string }>({});
+
 type Store = { blocks: Map<string, WordBlock>; runs: Map<string, InlineRun>; images: Record<string, string>; numbers: Map<string, string> };
 
 /**
@@ -52,7 +57,8 @@ type Store = { blocks: Map<string, WordBlock>; runs: Map<string, InlineRun>; ima
  * only the formatting the editor can change; when typing pauses the editor compares what it shows
  * with what it was given (`wordDocSync`) and hands over the difference as draft ops, whose
  * paragraph edits keep the rest of each paragraph's formatting (the draft engine matches characters).
- * Tables and other blocks it can't edit are atoms: shown as the preview draws them, deletable.
+ * Tables and other blocks it can't edit are atoms: shown as the preview draws them, deletable. A
+ * table cell is edited by an editor of its own opened inside the atom (`renderCell`).
  *
  * When new blocks come (the edits saved, an undo, the AI), the editor takes their ids when its
  * content is the same, and their content otherwise.
@@ -66,6 +72,8 @@ export default function WordDocEditor({
   onMarks,
   onCaret,
   onHistory,
+  renderCell,
+  editingTable,
 }: {
   blocks: WordBlock[];
   images: Record<string, string>;
@@ -77,6 +85,9 @@ export default function WordDocEditor({
   onCaret?: (para: CaretPara | null) => void;
   /** Undo / redo with nothing left in the editor's own history: the draft's. */
   onHistory?: (cmd: "undo" | "redo") => void;
+  renderCell?: RenderCell;
+  /** The table a cell editor is open in. */
+  editingTable?: string;
 }) {
   const store = useRef<Store>({ blocks: new Map(), runs: new Map(), images: {}, numbers: new Map() }).current;
   store.blocks = new Map(blocks.map((b) => [b.id, b]));
@@ -111,6 +122,7 @@ export default function WordDocEditor({
       WordInline.configure({ runs: () => store.runs, images: () => store.images }),
       WordBlockNode.configure({ store: () => store }),
       ListMarkers,
+      KeepBlocks,
       Extension.create({
         name: "wordDocKeys",
         addKeyboardShortcuts: () => ({ Escape: ({ editor }) => (editor.commands.blur(), true) }),
@@ -221,7 +233,10 @@ export default function WordDocEditor({
 
   return (
     <div ref={box} {...{ [EDITOR_ATTR]: "" }}>
-      <EditorContent editor={editor} className="[&_.ProseMirror]:outline-none" />
+      {/* Node views are rendered inside EditorContent: the tables get the cell editor from the context. */}
+      <CellContext.Provider value={{ render: renderCell, editing: editingTable }}>
+        <EditorContent editor={editor} className="[&_.ProseMirror]:outline-none" />
+      </CellContext.Provider>
     </div>
   );
 }
@@ -271,16 +286,62 @@ const WordBlockNode = Node.create<{ store: () => Store }>({
   parseHTML: () => [],
   renderHTML: ({ HTMLAttributes }) => ["div", HTMLAttributes],
   addNodeView() {
-    return ReactNodeViewRenderer(BlockAtom);
+    return ReactNodeViewRenderer(BlockAtom, {
+      // A cell editor inside is an editor of its own: its keys, clipboard and selection aren't the document's.
+      // A press in a cell opens that editor (DocxPreview): the document mustn't select the table for it.
+      stopEvent: ({ event }) => inCellEditor(event.target) || (event.type === "mousedown" && inCell(event.target)),
+      // The caret put in a cell by a click isn't the document's (it would take it for the table selected).
+      ignoreMutation: ({ mutation }) => (mutation.type === "selection" ? inCell(mutation.target) : true),
+    });
+  },
+});
+
+// `Node` here is TipTap's: the DOM's is globalThis.Node.
+const elementOf = (target: EventTarget | globalThis.Node | null) =>
+  target instanceof Element ? target : target instanceof globalThis.Node ? target.parentElement : null;
+const inCellEditor = (target: EventTarget | globalThis.Node | null) => !!elementOf(target)?.closest(`[${CELL_EDITOR_ATTR}]`);
+const inCell = (target: EventTarget | globalThis.Node | null) => !!elementOf(target)?.closest("td");
+
+/**
+ * A selected table (or other block) isn't replaced by what's typed or pasted, as ProseMirror would:
+ * one key would delete the whole table. It goes with Backspace / Delete, or the table menu.
+ */
+const KeepBlocks = Extension.create({
+  name: "wordKeepBlocks",
+  addProseMirrorPlugins: () => {
+    const blockSelected = (state: EditorState) => state.selection instanceof NodeSelection && state.selection.node.type.name === "wordBlock";
+    return [
+      new Plugin({
+        key: new PluginKey("wordKeepBlocks"),
+        props: {
+          handleTextInput: (view) => blockSelected(view.state),
+          handlePaste: (view) => blockSelected(view.state),
+          handleDrop: (view) => blockSelected(view.state),
+          // A printable key, or text the browser is about to insert (an input method, dictation…).
+          handleKeyDown: (view, e) => blockSelected(view.state) && e.key.length === 1 && !e.metaKey && !e.ctrlKey,
+          handleDOMEvents: {
+            beforeinput: (view, e) => {
+              if (!blockSelected(view.state) || !e.inputType.startsWith("insert")) return false;
+              e.preventDefault();
+              return true;
+            },
+          },
+        },
+      }),
+    ];
   },
 });
 
 function BlockAtom({ node, selected, extension }: NodeViewProps) {
   const store = (extension.options as { store: () => Store }).store();
-  const block = store.blocks.get(node.attrs.blockId as string);
+  const { render, editing } = useContext(CellContext);
+  const id = node.attrs.blockId as string;
+  const block = store.blocks.get(id);
+  const cellContent: CellContent | undefined = block?.type === "table" && render ? (r, c) => render(id, r, c) : undefined;
   return (
-    <NodeViewWrapper data-block-id={node.attrs.blockId} className={cn("rounded-sm", selected && "ring-2 ring-primary/60")} contentEditable={false}>
-      {block && !(block.type === "opaque" && block.hidden) ? <BlockView block={block} images={store.images} numbers={store.numbers} /> : null}
+    // Selected by a click in a cell for its editor: that isn't the table selected (to delete it).
+    <NodeViewWrapper data-block-id={id} className={cn("rounded-sm", selected && editing !== id && "ring-2 ring-primary/60")} contentEditable={false}>
+      {block && !(block.type === "opaque" && block.hidden) ? <BlockView block={block} images={store.images} numbers={store.numbers} cellContent={cellContent} /> : null}
     </NodeViewWrapper>
   );
 }
