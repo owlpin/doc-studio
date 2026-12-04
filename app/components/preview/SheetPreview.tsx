@@ -157,6 +157,8 @@ type Props = {
   editable?: boolean;
   /** Why the sheet is read-only now (shown in the status line). */
   readOnlyReason?: string;
+  /** The file is a CSV (formatting it turns it into an .xlsx: said in the status line). */
+  csv?: boolean;
   /** A manual edit: ops on this sheet, with a short label for the history. */
   onEdit?: (ops: SheetOp[], label: string) => void;
   onSelectionChange: (sel: SheetSelection | null) => void;
@@ -291,6 +293,7 @@ export default function SheetPreview({
   diff,
   editable = false,
   readOnlyReason,
+  csv,
   onEdit,
   onSelectionChange,
   selected = true,
@@ -1211,7 +1214,11 @@ export default function SheetPreview({
           </span>
         ) : (
           <span className="min-w-0 truncate">
-            {editable ? "双击或直接输入编辑，右键插入/删除行列" : (readOnlyReason ?? "只读预览 · 需要修改请告诉 AI")}
+            {editable
+              ? csv
+                ? "CSV 文件只存内容：改了格式会转为 .xlsx 保存"
+                : "双击或直接输入编辑，右键插入/删除行列"
+              : (readOnlyReason ?? "只读预览 · 需要修改请告诉 AI")}
           </span>
         )}
         {(rowsHidden.size > 0 || colsHidden.size > 0) && (

@@ -728,3 +728,28 @@ describe("AutoFilter", () => {
     expect([pv.filter, pv.hiddenRows]).toEqual([null, []]);
   });
 });
+
+describe("CSV with formatting", () => {
+  it("stays a CSV for value edits and becomes an .xlsx (keeping the formatting) once formatted", async () => {
+    const csv = path.join(dir, "data.csv");
+    (await import("node:fs")).writeFileSync(csv, "名称,数量\n苹果,3\n");
+    const s = new DocumentStore();
+    const docId = (await s.importFile(csv)).id;
+
+    await add(docId, [{ kind: "setCells", sheet: (await drafts().preview(docId)).sheet, cells: [{ r: 1, c: 1, v: 5 }] }]);
+    expect((await drafts().save(docId))?.warnings ?? []).toEqual([]);
+    expect((await s.get(docId)).ext).toBe("csv");
+
+    const sheet = (await drafts().preview(docId)).sheet;
+    await add(docId, [{ kind: "format", sheet, r0: 0, r1: 0, c0: 0, c1: 1, style: { bold: true, fill: "FFFF00" } }]);
+    const out = await drafts().save(docId);
+    expect(out?.warnings).toContain("CSV 不能保存格式，已转为 .xlsx 工作簿");
+    const meta = await s.get(docId);
+    expect(meta.ext).toBe("xlsx");
+    const wb = await openDoc(docId);
+    const ws = wb.worksheets[0]!;
+    expect(ws.getCell("B2").value).toBe(5);
+    expect(ws.getCell("A1").font?.bold).toBe(true);
+    expect((ws.getCell("A1").fill as any)?.fgColor?.argb).toBe("FFFFFF00");
+  });
+});

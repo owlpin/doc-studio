@@ -260,7 +260,7 @@ export class DraftService {
    */
   async render(docId: string, outPath: (ext: string) => string): Promise<{ path: string; ext: string; warnings: string[] }> {
     const m = await this.load(docId);
-    const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
+    const ext = outExt(m);
     const out = outPath(ext);
     const warnings = await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath: out, outExt: ext });
     return { path: out, ext, warnings };
@@ -272,11 +272,11 @@ export class DraftService {
     const entries = m.draft?.entries ?? [];
     if (!entries.length) throw new Error("没有需要保存的修改");
     // A CSV holds one sheet: once sheets were added, save a workbook instead.
-    const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
+    const ext = outExt(m);
     const warnings: string[] = [];
     if (m.meta.ext === "xlsm") warnings.push("宏（VBA）不会保留，保存为 .xlsx");
     if (m.meta.ext === "xls") warnings.push(".xls 另存为 .xlsx，原有格式不会保留");
-    if (m.meta.ext === "csv" && ext === "xlsx") warnings.push("CSV 只能保存一个工作表，已保存为 .xlsx 工作簿");
+    if (m.meta.ext === "csv" && ext === "xlsx") warnings.push(`${csvReason(m)}，已保存为 .xlsx 工作簿`);
     const meta = await this.docs.create({
       name: name ? withExt(name, ext) : derivedName(m.meta.name, "编辑", ext),
       ext,
@@ -304,12 +304,12 @@ export class DraftService {
     const m = await this.load(docId);
     const entries = m.draft?.entries ?? [];
     if (!entries.length) throw new Error("没有需要保存的修改");
-    const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
+    const ext = outExt(m);
     const warnings: string[] = [];
     if (ext !== m.meta.ext) {
       if (m.meta.ext === "xlsm") warnings.push("宏（VBA）不会保留，已转为 .xlsx");
       if (m.meta.ext === "xls") warnings.push("已转为 .xlsx，.xls 原有格式不会保留");
-      if (m.meta.ext === "csv") warnings.push("CSV 只能保存一个工作表，已转为 .xlsx 工作簿");
+      if (m.meta.ext === "csv") warnings.push(`${csvReason(m)}，已转为 .xlsx 工作簿`);
       if (m.meta.link) warnings.push(`原文件是 .${m.meta.ext}：点「保存」会在它旁边另存一份 .${ext} 并改为关联它，原文件保持不动`);
     }
     const last = entries.at(-1)!;
@@ -333,7 +333,7 @@ export class DraftService {
     // A version of its own: the cache must not take a replay of other steps for this one.
     const draft: DraftFile = { baseDocId: backupId, version: -2 - replays++, entries: steps.map((s) => ({ ...s, author: "user", at: "" }) as DraftEntry), redo: [] };
     const m = await this.load(backupId, draft);
-    const ext = m.meta.ext === "csv" && m.current.sheets.length === 1 ? "csv" : "xlsx";
+    const ext = outExt(m);
     const out = outPath(ext);
     await writeDraft({ basePath: m.path, baseExt: m.meta.ext, base: m.initial, final: m.current, outPath: out, outExt: ext });
     // Not looked at again: keep the cache for the documents being worked on.
@@ -533,6 +533,37 @@ export class DraftService {
 }
 
 let replays = 0;
+
+/**
+ * What a sheet has that a CSV can't keep: formatting, merges, sizes, hidden rows / columns, frozen
+ * panes, rules, a filter (a CSV holds values only).
+ */
+function hasFormatting(s: DraftState["sheets"][number]): boolean {
+  return Boolean(
+    s.styles.some((r) => r && Object.keys(r).length) ||
+      (s.mergesEdited && s.merges.length) ||
+      s.colWidths?.some((w) => w !== null) ||
+      s.rowHidden?.length ||
+      s.colHidden?.length ||
+      s.freeze ||
+      s.conditional?.length ||
+      s.validations?.length ||
+      s.filter,
+  );
+}
+
+/**
+ * The type the document is written as: a CSV stays one while it is a single sheet of values; once it
+ * has more sheets or formatting it becomes an .xlsx (a CSV would silently lose them).
+ */
+function outExt(m: Materialized): "csv" | "xlsx" {
+  return m.meta.ext === "csv" && m.current.sheets.length === 1 && !hasFormatting(m.current.sheets[0]!) ? "csv" : "xlsx";
+}
+
+/** Why a CSV became an .xlsx (for the warning). */
+function csvReason(m: Materialized): string {
+  return m.current.sheets.length > 1 ? "CSV 只能保存一个工作表" : "CSV 不能保存格式";
+}
 
 /** Steps recorded with a change of several entries (undo takes it back one at a time); none when too large to keep. */
 const MAX_STEPS_JSON = 4 * 1024 * 1024;

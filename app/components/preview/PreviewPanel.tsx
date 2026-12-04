@@ -768,6 +768,7 @@ function PreviewPanelImpl({
                     diff={excel.diff}
                     editable={editable}
                     readOnlyReason={readOnlyReason}
+                    csv={doc.ext === "csv"}
                     onEdit={onSheetEdit}
                     onSelectionChange={onSheetSelection}
                     selected={hasSelection}
