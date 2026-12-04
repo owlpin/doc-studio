@@ -104,7 +104,7 @@ describe("model source", () => {
       JSON.stringify({ active: "owlpin", model: {}, auth: {}, owlpin: { token: "jwt-1", exp: 2_000_000_000, user: { id: "7", email: "a@b.cn" } } }),
     );
     expect(readSubscriptions().owlpin).toBeUndefined();
-    await expect(resolveActive()).rejects.toThrow(/登录 Owlpin Gateway 账号/);
+    await expect(resolveActive()).rejects.toThrow(/添加官方 API Key/);
   });
 
   it("surfaces the gateway's message and status when credits run out", async () => {

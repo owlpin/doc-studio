@@ -8,7 +8,7 @@
 
 ## 下载
 
-到 [Releases](https://github.com/owlpin/doc-studio/releases) 下载 macOS 版：Apple 芯片用 `Doc Studio-<版本>-mac-arm64.dmg`，Intel 芯片用 `Doc Studio-<版本>-mac-x64.dmg`。安装包不带任何 API Key，也不需要自己填写。首次打开后按 `⌘,` 打开设置，点「在浏览器中登录」登录或注册 Owlpin Gateway 账号，按积分计费（在 [Owlpin 控制台](https://gateway.owlpin.cn/billing) 用兑换码充值）；也可以登录 WorkBuddy / 千问办公订阅。
+到 [Releases](https://github.com/owlpin/doc-studio/releases) 下载 macOS 版：Apple 芯片用 `Doc Studio-<版本>-mac-arm64.dmg`，Intel 芯片用 `Doc Studio-<版本>-mac-x64.dmg`。安装包不带任何 API Key。首次打开后按 `⌘,` 打开设置，推荐在「官方 API」里添加自己在 DeepSeek、通义千问等平台申请的 API Key，请求直接发给模型服务商。Owlpin Gateway 账号仅供测试：点「登录 / 注册」即可体验，按积分计费（在 [Owlpin 控制台](https://gateway.owlpin.cn/billing) 用兑换码充值）。
 
 安装包没有经过 Apple 公证，第一次打开时系统会提示"无法验证开发者"。可以在 Finder 里右键 → 打开，或者执行：
 
@@ -16,7 +16,7 @@
 xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
 ```
 
-Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 打开设置，登录 Owlpin Gateway 账号即可使用。
+Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 打开设置，添加官方 API Key（推荐）或登录 Owlpin Gateway 测试账号即可使用。
 
 ## 架构
 

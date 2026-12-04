@@ -72,11 +72,11 @@ export function WelcomeDialog({
         {needsModel && (
           <div className="flex items-center gap-3 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5 text-sm">
             <div className="min-w-0 flex-1">
-              <div className="font-medium">第一步：登录账号</div>
-              <div className="text-xs text-muted-foreground">登录 Owlpin Gateway 账号（新用户可直接注册），或 WorkBuddy / 千问办公订阅。</div>
+              <div className="font-medium">第一步：接入模型</div>
+              <div className="text-xs text-muted-foreground">推荐添加 DeepSeek、通义千问等官方 API Key；也可以先登录 Owlpin Gateway 测试账号体验。</div>
             </div>
             <Button size="sm" className="shrink-0" onClick={onSignIn} disabled={busy}>
-              <LogIn /> 去登录
+              <LogIn /> 去设置
             </Button>
           </div>
         )}

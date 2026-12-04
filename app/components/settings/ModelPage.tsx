@@ -9,6 +9,7 @@ import {
   BrowserSignIn,
   cleanIpcError,
   CurrentBadge,
+  GroupHeader,
   Notice,
   type OwlpinBalanceState,
   type Result,
@@ -22,8 +23,9 @@ import { SubscriptionCard } from "./SubscriptionCard";
 import { CREDITS_SHOP_URL, OWLPIN_BILLING_URL } from "../../../electron/links";
 
 /**
- * Every model source, in the order we recommend them: Owlpin Gateway (no key needed), then official APIs with the
- * user's own key, then the third-party subscriptions (unofficial clients, account risk), folded away unless used.
+ * Every model source, in the order we recommend them: official APIs with the user's own key, then Owlpin Gateway
+ * (for testing only: no key needed, credits), then the third-party subscriptions (unofficial clients, account risk),
+ * shown only in 开发模式.
  * The banner on top and the checked card say which one is in effect.
  */
 export function ModelPage(props: { view: SettingsView; balance: OwlpinBalanceState; onChanged: (v?: SettingsView) => void }) {
@@ -33,9 +35,12 @@ export function ModelPage(props: { view: SettingsView; balance: OwlpinBalanceSta
     <div className="space-y-8">
       <div className="space-y-4">
         <CurrentSourceBanner view={view} />
+        <ApiSection view={view} onChanged={onChanged} />
+      </div>
+      <div className="space-y-3">
+        <GroupHeader title="测试通道" description="不想申请 API Key 时，可以先用 Owlpin Gateway 体验。仅供测试，长期使用请接入官方 API。" />
         <OwlpinCard {...props} />
       </div>
-      <ApiSection view={view} onChanged={onChanged} />
       {devMode && (
         <div className="space-y-3">
           <div className="text-xs text-muted-foreground">开发模式</div>
@@ -239,13 +244,13 @@ function OwlpinCard({
           <div className="flex items-center gap-2">
             <ActiveMark active={current} onSelect={signedOut ? undefined : () => void use()} disabled={busy !== null} />
             <span className="font-medium">Owlpin Gateway</span>
-            <Badge variant="secondary" className="h-5 bg-primary/10 px-1.5 text-[10px] font-normal text-primary">
-              推荐
+            <Badge variant="secondary" className="h-5 bg-amber-500/10 px-1.5 text-[10px] font-normal text-amber-700 dark:text-amber-400">
+              仅供测试
             </Badge>
             {o.signedIn && <span className="min-w-0 truncate text-xs text-muted-foreground">{o.email}</span>}
           </div>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {o.expired ? "登录已过期，请重新登录。" : "登录即用，无需申请 API Key，按积分计费。"}
+            {o.expired ? "登录已过期，请重新登录。" : "登录即用，无需 API Key，按积分计费。可用性和额度不作保证，可能随时调整或停止。"}
           </p>
         </div>
         {current && <CurrentBadge />}

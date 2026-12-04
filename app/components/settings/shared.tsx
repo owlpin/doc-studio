@@ -157,7 +157,7 @@ export function GroupHeader({
   action,
   className,
 }: {
-  title: string;
+  title: React.ReactNode;
   description?: React.ReactNode;
   action?: React.ReactNode;
   className?: string;
@@ -165,7 +165,7 @@ export function GroupHeader({
   return (
     <div className={cn("flex items-end gap-3", className)}>
       <div className="min-w-0 flex-1">
-        <div className="text-[13px] font-semibold">{title}</div>
+        <div className="flex items-center gap-2 text-[13px] font-semibold">{title}</div>
         {description && <div className="mt-0.5 text-xs text-muted-foreground">{description}</div>}
       </div>
       {action}

@@ -20,8 +20,15 @@ export function ApiSection({ view, onChanged }: { view: SettingsView; onChanged:
   return (
     <div className="space-y-3">
       <GroupHeader
-        title="官方 API"
-        description="用自己在 DeepSeek、通义千问等平台申请的 API Key，费用由供应商直接结算。"
+        title={
+          <>
+            官方 API
+            <Badge variant="secondary" className="h-5 bg-primary/10 px-1.5 text-[10px] font-normal text-primary">
+              推荐
+            </Badge>
+          </>
+        }
+        description="用自己在 DeepSeek、通义千问等平台申请的 API Key，请求直接发给供应商，不经过我们的服务器，费用由供应商结算。"
         action={
           editing === null &&
           view.apis.length > 0 && (

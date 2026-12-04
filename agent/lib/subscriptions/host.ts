@@ -312,7 +312,7 @@ export async function collect(
 export type ActiveModel = { id: ModelSource; label: string; model: string; contextWindow: number };
 
 const NO_MODEL =
-  "尚未登录：请在 Doc Studio「设置」中登录 Owlpin Gateway 账号、登录 WorkBuddy / 千问办公，或添加官方 API Key。";
+  "尚未配置模型：请在 Doc Studio「设置」中添加官方 API Key（推荐），或登录 Owlpin Gateway 测试账号。";
 const OWLPIN_EXPIRED = "Owlpin Gateway 账号登录已过期，请在「设置」中重新登录，或切换到已登录的订阅。";
 
 /**
