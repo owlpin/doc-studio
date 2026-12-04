@@ -27,6 +27,7 @@ import { BORDER_KINDS, borderOps, type BorderKind } from "./sheetBorders";
 import { SheetFindBar } from "./SheetFindBar";
 import { SheetFilterPopover } from "./SheetFilterPopover";
 import { copiedBlock, pasteFormats, rememberCopy } from "./sheetClipboard";
+import { guardEditorKeys, startTypeAhead } from "./typeAhead";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
 export type SheetOp = DraftOp extends infer O ? (O extends { sheet: string } ? Omit<O, "sheet"> : never) : never;
@@ -975,6 +976,9 @@ export default function SheetPreview({
   }, [selection, selectionMerged, editable, onEdit, cell]);
   const onGridKeyDown = useCallback(
     (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; key: string; preventDefault: () => void; cancel?: () => void }) => {
+      // A key the grid starts editing with (see editOnType in glide's data-editor): hold the keys
+      // typed until its editor has focus (see typeAhead.ts).
+      if (editable && !e.metaKey && !e.ctrlKey && e.key.length === 1 && /[ -~]/.test(e.key) && gridBox.current) startTypeAhead(gridBox.current);
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === "f") {
@@ -998,6 +1002,8 @@ export default function SheetPreview({
   // Glide can freeze columns but not leading rows: frozen rows are drawn as an overlay under the
   // column header once the grid scrolls, following horizontal scrolling.
   const gridBox = useRef<HTMLDivElement>(null);
+  // Enter / Tab in the cell editor wait for the editor's own pending work (see typeAhead.ts).
+  useEffect(() => (editable ? guardEditorKeys(() => gridBox.current) : undefined), [editable]);
   const [scroll, setScroll] = useState({ left: 0, top: 0 });
   useEffect(() => {
     const el = gridBox.current?.querySelector<HTMLElement>(".dvn-scroller");
