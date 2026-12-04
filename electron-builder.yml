@@ -51,13 +51,14 @@ nsis:
   language: "2052"
   artifactName: "${productName}-Setup-${version}-${arch}.${ext}"
 # Microsoft Store package (npm run dist:store, Windows only: needs the Windows SDK). Uploaded unsigned: the Store
-# signs it. The three identity values are the ones Partner Center shows under 产品标识 (Product identity).
+# signs it. The three identity values are the ones Partner Center shows under 产品标识 (Product identity);
+# Store ID 9PFCQL0D4VTV, Package Family Name Owlpin.DocStudio_4d7d3f0ymmdda.
 # Tiles come from resources/appx/ (node scripts/make-appx-assets.mjs). The app tells itself apart at run time
 # (process.windowsStore, electron/store-app.ts).
 appx:
-  identityName: TODO-Package-Identity-Name
-  publisher: CN=TODO-Package-Identity-Publisher
-  publisherDisplayName: TODO-PublisherDisplayName
+  identityName: Owlpin.DocStudio
+  publisher: CN=AC2E7264-372D-4C0B-B8C4-895060B2DFC4
+  publisherDisplayName: Owlpin
   applicationId: DocStudio
   displayName: Doc Studio
   languages: [zh-CN]
