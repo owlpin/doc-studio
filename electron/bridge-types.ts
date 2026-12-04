@@ -173,7 +173,7 @@ export type SettingsView = {
 };
 
 /** Settings pages the menu can open. */
-export type SettingsPage = "model" | "about" | "privacy";
+export type SettingsPage = "model" | "about";
 
 export type SignInState = { state: "idle" | "waiting" | "done" | "error"; url?: string; error?: string };
 
@@ -286,7 +286,7 @@ export type DocStudioBridge = {
   onMenuCommand(cb: (cmd: MenuCommand) => void): () => void;
   revealWorkspace(): Promise<void>;
   onDocsChanged(cb: () => void): () => void;
-  /** Fired by the app menu (⌘, / Ctrl+,; 检查更新… opens the "about" page, 隐私说明 the "privacy" one). */
+  /** Fired by the app menu (⌘, / Ctrl+,; 检查更新… opens the "about" page). */
   onOpenSettings(cb: (page?: SettingsPage) => void): () => void;
   /** Saves the logs, recent crash dumps and app/system info as a zip where the user picks; null if cancelled. */
   exportDiagnostics(): Promise<string | null>;

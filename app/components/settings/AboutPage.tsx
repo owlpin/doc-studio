@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { installUpdate, useUpdate } from "@/hooks/useUpdate";
 import { bridge, type SettingsView } from "@/lib/bridge";
-import { feedbackUrl, HELP_URL } from "../../../electron/links";
+import { feedbackUrl, HELP_URL, PRIVACY_URL } from "../../../electron/links";
 
 /** Where users reach the developer (feedback, buying credits). */
 const CONTACT_EMAIL = "moxxo@qq.com";
@@ -24,6 +24,16 @@ export function AboutPage({ view }: { view: SettingsView }) {
             <span className="min-w-0 flex-1 text-muted-foreground">使用教程和常见问题</span>
             <Button asChild variant="ghost" size="sm" className="-my-1 h-7 shrink-0">
               <a href={HELP_URL} target="_blank" rel="noreferrer">
+                <ExternalLink /> 打开
+              </a>
+            </Button>
+          </div>
+        </Row>
+        <Row label="隐私与协议">
+          <div className="flex items-start gap-2">
+            <span className="min-w-0 flex-1 text-muted-foreground">文件和数据去了哪里，以及使用约定</span>
+            <Button asChild variant="ghost" size="sm" className="-my-1 h-7 shrink-0">
+              <a href={PRIVACY_URL} target="_blank" rel="noreferrer">
                 <ExternalLink /> 打开
               </a>
             </Button>

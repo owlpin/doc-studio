@@ -1,7 +1,7 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, shell } from "electron";
 import type { MenuCommand, SettingsPage } from "./bridge-types";
 import { systemSummary } from "./diagnostics";
-import { CREDITS_SHOP_URL, feedbackUrl, HELP_URL, OWLPIN_BILLING_URL } from "./links";
+import { CREDITS_SHOP_URL, feedbackUrl, HELP_URL, OWLPIN_BILLING_URL, PRIVACY_URL } from "./links";
 import { isStoreApp } from "./store-app";
 import { checkNow } from "./updater";
 
@@ -132,7 +132,7 @@ export function installMenu({ isDev, onExportDiagnostics }: { isDev: boolean; on
         { label: "意见反馈…", click: () => void shell.openExternal(feedbackUrl(app.getVersion(), systemSummary())) },
         { label: "导出诊断信息…", click: onExportDiagnostics },
         { type: "separator" },
-        { id: "privacy", label: "隐私说明与用户协议", click: () => openSettings("privacy") },
+        { id: "privacy", label: "隐私政策与用户协议", click: () => void shell.openExternal(PRIVACY_URL) },
       ],
     },
   ];

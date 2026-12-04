@@ -2,6 +2,7 @@ import { BarChart3, FileText, Loader2, LogIn, Sparkles, Wand2 } from "lucide-rea
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { PRIVACY_URL } from "../../../electron/links";
 
 const FEATURES = [
   { Icon: BarChart3, color: "text-green-600", title: "分析表格", body: "问一句话就能统计、出图、生成分析报告，数字都是算出来的，不靠猜" },
@@ -21,7 +22,6 @@ export function WelcomeDialog({
   onImport,
   onTour,
   onSkip,
-  onOpenPrivacy,
 }: {
   open: boolean;
   /** Nothing signed in yet: offer that first. */
@@ -32,7 +32,6 @@ export function WelcomeDialog({
   onImport: () => void;
   onTour: () => void;
   onSkip: () => void;
-  onOpenPrivacy: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -100,9 +99,9 @@ export function WelcomeDialog({
 
         <p className="text-[11px] leading-snug text-muted-foreground">
           你的文件保存在本机；向 AI 提问时，问题和相关的文档内容会发给你选择的模型服务处理。使用即表示你同意
-          <button type="button" className="mx-0.5 underline underline-offset-2 hover:text-foreground" onClick={onOpenPrivacy}>
-            《隐私说明》和《用户协议》
-          </button>
+          <a href={PRIVACY_URL} target="_blank" rel="noreferrer" className="mx-0.5 underline underline-offset-2 hover:text-foreground">
+            《隐私政策》和《用户协议》
+          </a>
           。
         </p>
       </DialogContent>

@@ -1,6 +1,9 @@
 /** 帮助中心（官网），在系统浏览器打开。 */
 export const HELP_URL = "https://doc-studio.owlpin.cn/help";
 
+/** 隐私政策与用户协议（官网 /privacy，内容在 ../doc-studio-site/src/pages/Privacy.tsx），在系统浏览器打开。 */
+export const PRIVACY_URL = "https://doc-studio.owlpin.cn/privacy";
+
 /** 意见反馈表单（金数据），在系统浏览器打开。 */
 export const FEEDBACK_URL = "https://mjparfoz.jsjform.com/f/TYYjvn";
 

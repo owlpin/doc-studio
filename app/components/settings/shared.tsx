@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 
 export type Result = { ok: boolean; message: string };
 
-export type SettingsTab = "model" | "about" | "privacy";
+export type SettingsTab = "model" | "about";
 
 /** A native select with its own chevron, inset from the edge (the browser's arrow hugs the border). */
 export function ModelSelect({ className, ...props }: React.ComponentProps<"select">) {

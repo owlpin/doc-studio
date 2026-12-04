@@ -637,7 +637,6 @@ export function App() {
           open={onboarding === "welcome" && !settingsOpen}
           needsModel={needsModel}
           onSignIn={() => openSettings()}
-          onOpenPrivacy={() => openSettings("privacy")}
           onTrySamples={trySamples}
           onImport={() => {
             endOnboarding();
