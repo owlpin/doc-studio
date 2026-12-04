@@ -176,6 +176,19 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     c0: z.number().int().min(0),
     c1: z.number().int().min(0),
   }),
+  /**
+   * Replace text in the sheet's values (formula cells are left alone). `cells`: only these (a 替换 of
+   * the current match); without it, every match (全部替换).
+   */
+  z.object({
+    kind: z.literal("replace"),
+    sheet: z.string(),
+    find: z.string().min(1),
+    with: z.string(),
+    matchCase: z.boolean().optional(),
+    whole: z.boolean().optional(),
+    cells: z.array(z.object({ r: z.number().int().min(0), c: z.number().int().min(0) })).optional(),
+  }),
   /** Hide (or show again) rows at..at+count-1 / columns. */
   z.object({ kind: z.literal("hideRows"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1), hidden: z.boolean() }),
   z.object({ kind: z.literal("hideCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1), hidden: z.boolean() }),

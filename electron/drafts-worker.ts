@@ -173,6 +173,7 @@ async function flushAll(): Promise<void> {
 const api = {
   preview: (docId: string, sheet?: string) => drafts.preview(docId, sheet),
   rows: (docId: string, sheet: string, from: number, to: number) => drafts.rows(docId, sheet, from, to),
+  find: (docId: string, sheet: string, query: string, opts: { matchCase?: boolean; whole?: boolean }) => drafts.find(docId, sheet, query, opts),
   suggestions: (docId: string, sheet?: string) => drafts.suggestions(docId, sheet),
   /** A manual edit from the spreadsheet or document preview; ops are validated here. Returns the entry id. */
   apply: async (docId: string, label: string, ops: unknown, gen?: number) => {

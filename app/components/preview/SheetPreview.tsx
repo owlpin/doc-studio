@@ -14,7 +14,7 @@ import {
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, TableCellsMerge, TableCellsSplit, Underline, Grid2x2, WrapText, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, Search, TableCellsMerge, TableCellsSplit, Underline, Grid2x2, WrapText, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { fillSeries, type Series } from "./fillSeries";
 import { wrapLines } from "./cellText";
 import { BORDER_KINDS, borderOps, type BorderKind } from "./sheetBorders";
+import { SheetFindBar } from "./SheetFindBar";
 import { copiedBlock, pasteFormats, rememberCopy } from "./sheetClipboard";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
@@ -636,6 +637,17 @@ export default function SheetPreview({
 
   // ---- going to a selection referenced in the chat
   const gridRef = useRef<DataEditorRef>(null);
+  /** The find bar is open (`replace`: opened for replacing). */
+  const [finding, setFinding] = useState<{ replace: boolean; n: number } | null>(null);
+  /** Select one cell and scroll it into view. */
+  const goTo = useCallback((r: number, c: number) => {
+    setGridSelection({
+      columns: CompactSelection.empty(),
+      rows: CompactSelection.empty(),
+      current: { cell: [c + 1, r], range: { x: c + 1, y: r, width: 1, height: 1 }, rangeStack: [] },
+    });
+    requestAnimationFrame(() => gridRef.current?.scrollTo(c + 1, r, "both", 0, 0, { hAlign: "center", vAlign: "center" }));
+  }, []);
   const revealed = useRef<number | null>(null);
   useEffect(() => {
     if (!reveal || revealed.current === reveal.n) return;
@@ -885,8 +897,15 @@ export default function SheetPreview({
   }, [selection, selectionMerged, editable, onEdit, cell]);
   const onGridKeyDown = useCallback(
     (e: { metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean; key: string; preventDefault: () => void; cancel?: () => void }) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || !editable) return;
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
       const k = e.key.toLowerCase();
+      if (k === "f") {
+        setFinding({ replace: false, n: Date.now() });
+        e.preventDefault();
+        e.cancel?.();
+        return;
+      }
+      if (!editable) return;
       if (k === "b") applyFormat({ bold: !activeStyle?.bold }, activeStyle?.bold ? "取消加粗" : "加粗");
       else if (k === "i") applyFormat({ italic: !activeStyle?.italic }, activeStyle?.italic ? "取消斜体" : "斜体");
       else if (k === "u") applyFormat({ underline: !activeStyle?.underline }, activeStyle?.underline ? "取消下划线" : "下划线");
@@ -928,7 +947,25 @@ export default function SheetPreview({
   return (
     <div className="flex h-full min-h-0 flex-col">
       {editable && <FormatBar style={activeStyle} disabled={!selection} onApply={applyFormat} merged={selectionMerged} onMerge={toggleMerge} onBorder={applyBorder} />}
+      {finding && (
+        <SheetFindBar
+          key={`${docId}:${sheet}`}
+          docId={docId}
+          sheet={sheet}
+          rev={rev}
+          editable={editable}
+          active={activeInfo?.cell}
+          replaceMode={finding.replace}
+          onGo={goTo}
+          onReplace={(req, label) => onEdit?.([{ kind: "replace", ...req }], label)}
+          onClose={() => {
+            setFinding(null);
+            gridRef.current?.focus();
+          }}
+        />
+      )}
       <FormulaBar
+        onFind={() => setFinding({ replace: false, n: Date.now() })}
         address={activeInfo?.address ?? ""}
         raw={activeInfo?.raw ?? ""}
         result={activeInfo?.result}
@@ -1129,7 +1166,9 @@ function FormulaBar({
   result,
   editable,
   onCommit,
+  onFind,
 }: {
+  onFind: () => void;
   address: string;
   raw: string;
   result?: string;
@@ -1174,6 +1213,9 @@ function FormulaBar({
         }}
       />
       {result !== undefined && !(focused && editable) && <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">= {result}</span>}
+      <button type="button" title={`查找和替换（${MOD}F）`} className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent" onClick={onFind}>
+        <Search className="size-3.5" />
+      </button>
     </div>
   );
 }

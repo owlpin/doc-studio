@@ -18,6 +18,7 @@ import type { CellStyle, DraftEntry, DraftFile, DraftOp } from "./ops";
 import { DraftStore } from "./store";
 import { outsideChangeNote, saveInPlace } from "./save-in-place";
 import { suggestQuestions } from "../suggest";
+import { matches, type FindOptions } from "./find";
 
 export type Materialized = {
   meta: DocMeta;
@@ -436,6 +437,27 @@ export class DraftService {
     const start = Math.max(0, Math.floor(from));
     const end = Math.min(s.rows.length, Math.max(start, Math.floor(to)), start + MAX_ROWS_PER_FETCH);
     return { sheet: s.name, from: start, rowCount: s.rows.length, rev: this.rev(m, this.cache.get(docId)?.base), ...this.slice(s, start, end) };
+  }
+
+  /**
+   * Cells of `sheet` whose value matches `query` (see find.ts), row by row; at most `limit`
+   * (`total` counts them all).
+   */
+  async find(docId: string, sheet: string, query: string, opts: FindOptions = {}, limit = 10_000) {
+    const m = await this.load(docId);
+    const s = this.pickSheet(m.current, sheet);
+    const hits: [number, number][] = [];
+    let total = 0;
+    if (query)
+      for (let r = 0; r < s.rows.length; r++) {
+        const row = s.rows[r]!;
+        for (let c = 0; c < row.length; c++)
+          if (matches(row[c] ?? null, query, opts)) {
+            total++;
+            if (hits.length < limit) hits.push([r, c]);
+          }
+      }
+    return { hits, total, rev: this.rev(m, this.cache.get(docId)?.base) };
   }
 
   /** Everything the preview needs for one sheet (rows: only the first window). */

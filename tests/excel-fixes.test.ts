@@ -664,3 +664,25 @@ describe("hidden rows and columns", () => {
     expect([p2.hiddenRows, p2.hiddenCols]).toEqual([[2, 3], [0]]);
   });
 });
+
+describe("find and replace", () => {
+  it("finds values row by row and replaces one cell or all, leaving formulas alone", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["北京", "北京路"], ["上海", 1]]);
+      ws.getCell("C1").value = { formula: 'A1&""', result: "北京" } as any;
+    });
+    const found = await drafts().find(docId, "S", "北京");
+    expect(found.hits).toEqual([[0, 0], [0, 1], [0, 2]]);
+    expect(found.total).toBe(3);
+
+    await add(docId, [{ kind: "replace", sheet: "S", find: "北京", with: "南京", cells: [{ r: 0, c: 1 }] }]);
+    expect((await drafts().rows(docId, "S", 0, 1)).rows[0]!.slice(0, 2)).toEqual(["北京", "南京路"]);
+    await add(docId, [{ kind: "replace", sheet: "S", find: "北京", with: "天津" }]);
+    const rows = (await drafts().rows(docId, "S", 0, 2)).rows;
+    // The formula is left as it is; its result follows A1.
+    expect(rows[0]).toEqual(["天津", "南京路", "天津"]);
+    expect((await drafts().rows(docId, "S", 0, 1)).formulas).toEqual([[0, 2, 'A1&""']]);
+    expect((await drafts().find(docId, "S", "北京")).total).toBe(0);
+  });
+});

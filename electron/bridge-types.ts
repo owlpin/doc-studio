@@ -205,6 +205,8 @@ export type DocStudioBridge = {
   preview(docId: string, sheet?: string): Promise<DocPreview>;
   /** Rows [from, to) of the sheet's current draft content (lazy loading). */
   rows(docId: string, sheet: string, from: number, to: number): Promise<SheetRows>;
+  /** Cells of a sheet whose value matches `query`: [row, col] in reading order (at most 10 000; `total` counts all). */
+  find(docId: string, sheet: string, query: string, opts?: { matchCase?: boolean; whole?: boolean }): Promise<{ hits: [number, number][]; total: number; rev: string }>;
   /** Questions to offer on an empty chat, made from the spreadsheet's columns (empty: use the defaults). */
   suggestions(docId: string, sheet?: string): Promise<string[]>;
   /** Side-by-side comparison: a draft against its base, or two saved versions (Excel: one sheet, by tab id). */

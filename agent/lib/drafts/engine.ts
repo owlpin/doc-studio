@@ -3,6 +3,7 @@ import { colLetter } from "../formats/excel/a1";
 import { dateSerial, evaluateFormula, formulaRefs, OutOfBudget, Unsupported, type Workbook } from "../formats/excel/formula-eval";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
 import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFooter, tableFromGrid } from "../formats/excel/table";
+import { replaced } from "./find";
 import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "./ops";
 
 /**
@@ -414,6 +415,22 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       s.merges = [...kept, range];
       s.mergesEdited = true;
       return `合并 ${range}`;
+    }
+    case "replace": {
+      const opts = { matchCase: op.matchCase, whole: op.whole };
+      let n = 0;
+      const one = (r: number, c: number) => {
+        if (s.formulas[r]?.[c] !== undefined) return;
+        const v = s.rows[r]?.[c] ?? null;
+        const next = replaced(v, op.find, op.with, opts);
+        if (next === undefined || next === v) return;
+        rowW(s, r)[c] = next;
+        n++;
+      };
+      if (op.cells) for (const { r, c } of op.cells) one(r, c);
+      else for (let r = 0; r < s.rows.length; r++) for (let c = 0; c < s.colCount; c++) one(r, c);
+      recount(s);
+      return `把「${op.find}」替换为「${op.with}」，共 ${n} 处`;
     }
     case "hideRows":
     case "hideCols": {
@@ -1265,6 +1282,10 @@ function changedAreas(ops: DraftOp[]): Area[] {
     switch (op.kind) {
       case "setCells":
         for (const c of op.cells) out.push({ sheet: op.sheet.toLowerCase(), r0: c.r, r1: c.r, c0: c.c, c1: c.c });
+        break;
+      case "replace":
+        if (op.cells) for (const c of op.cells) out.push({ sheet: op.sheet.toLowerCase(), r0: c.r, r1: c.r, c0: c.c, c1: c.c });
+        else out.push(wholeSheet(op.sheet));
         break;
       case "clearRange":
         out.push({ sheet: op.sheet.toLowerCase(), r0: op.r0, r1: op.r1, c0: op.c0, c1: op.c1 });
