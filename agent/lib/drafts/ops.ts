@@ -137,6 +137,14 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     c0: z.number().int().min(0),
     c1: z.number().int().min(0),
   }),
+  /** Column width of columns c0..c1, in Excel's units (characters, as in the file). */
+  z.object({
+    kind: z.literal("colWidth"),
+    sheet: z.string(),
+    c0: z.number().int().min(0),
+    c1: z.number().int().min(0),
+    width: z.number().min(0.5).max(255),
+  }),
   /** Freeze the top `rows` rows and left `cols` columns (0/0 unfreezes). */
   z.object({ kind: z.literal("freeze"), sheet: z.string(), rows: z.number().int().min(0).max(1000), cols: z.number().int().min(0).max(100) }),
   /**

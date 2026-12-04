@@ -482,3 +482,39 @@ describe("edits match what Excel does", () => {
     expect(priorities.sort()).toEqual([4, 5, 6]);
   });
 });
+
+describe("column widths", () => {
+  const saved = async (docId: string) => {
+    if ((await drafts().drafts.read(docId))?.entries.length) await drafts().save(docId);
+  };
+  const widths = async (docId: string) => {
+    const ws = (await openDoc(docId)).getWorksheet("S")!;
+    return [1, 2, 3, 4, 5].map((c) => ws.getColumn(c).width);
+  };
+
+  it("shows the file's widths, saves a width set in the draft, and widths follow inserted and deleted columns", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["a", "b", "c"]]);
+      ws.getColumn(1).width = 20;
+      ws.getColumn(3).width = 30;
+    });
+    expect((await drafts().preview(docId, "S")).colWidths).toEqual([20, null, 30]);
+
+    await add(docId, [{ kind: "colWidth", sheet: "S", c0: 1, c1: 1, width: 12.5 }]);
+    expect((await drafts().preview(docId, "S")).colWidths).toEqual([20, 12.5, 30]);
+    await saved(docId);
+    expect(await widths(docId)).toEqual([20, 12.5, 30, undefined, undefined]);
+    expect((await drafts().preview(docId, "S")).colWidths).toEqual([20, 12.5, 30]);
+
+    // An inserted column takes the width on its left (as the file does); a deleted one takes its width along.
+    await add(docId, [{ kind: "insertCols", sheet: "S", at: 1, count: 1 }]);
+    expect((await drafts().preview(docId, "S")).colWidths).toEqual([20, 20, 12.5, 30]);
+    await add(docId, [{ kind: "deleteCols", sheet: "S", at: 0, count: 1 }]);
+    await add(docId, [{ kind: "colWidth", sheet: "S", c0: 2, c1: 2, width: 8 }]);
+    expect((await drafts().preview(docId, "S")).colWidths).toEqual([20, 12.5, 8]);
+    await saved(docId);
+    expect((await widths(docId)).slice(0, 3)).toEqual([20, 12.5, 8]);
+    expect((await drafts().preview(docId, "S")).colWidths).toEqual([20, 12.5, 8]);
+  });
+});

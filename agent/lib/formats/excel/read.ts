@@ -28,6 +28,8 @@ export type SheetGrid = {
   fileStyles?: (Record<number, FileStyle> | undefined)[];
   /** Frozen panes in the file. */
   freeze?: { rows: number; cols: number };
+  /** Column widths set in the file, in Excel's units (characters; null: the default width). Undefined for CSV. */
+  colWidths?: (number | null)[];
   /** The file's conditional formats of the kinds the draft can add (others are left out). */
   conditional?: ConditionalFormat[];
   /** The file's data validations of the kinds the draft can add (others are left out). */
@@ -50,7 +52,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 6;
+const GRID_FORMAT = 7;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -185,6 +187,10 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
       const merges = ((ws["!merges"] ?? []) as { s: { r: number; c: number }; e: { r: number; c: number } }[]).map(
         (m) => `${colLetter(m.s.c)}${m.s.r + 1}:${colLetter(m.e.c)}${m.e.r + 1}`,
       );
+      const colWidths = Array.from(((ws["!cols"] ?? []) as ({ width?: number } | undefined)[]), (col) =>
+        col?.width && Number.isFinite(col.width) ? col.width : null,
+      );
+      while (colWidths.length && colWidths.at(-1) === null) colWidths.pop();
       return {
         name,
         hidden: Boolean(hiddenFlags[i]?.Hidden),
@@ -196,6 +202,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         referencedSheets: [...refs].filter((r) => r.toLowerCase() !== name.toLowerCase()),
         formulas,
         ...(csv ? {} : { fileStyles }),
+        ...(colWidths.length && !csv ? { colWidths } : {}),
         ...(extras.freeze ? { freeze: extras.freeze } : {}),
         ...(extras.conditional ? { conditional: extras.conditional } : {}),
         ...(extras.validations ? { validations: extras.validations } : {}),

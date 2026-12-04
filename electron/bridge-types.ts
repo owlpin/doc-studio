@@ -37,6 +37,8 @@ export type DocPreview =
       colCount: number;
       /** Frozen panes set in the draft (null: as in the file). */
       freeze: { rows: number; cols: number } | null;
+      /** Column widths in Excel's units (characters), by column; null: the default width. */
+      colWidths: (number | null)[];
       /** Conditional formats added in the draft. */
       conditional: ConditionalFormat[];
       /** Data validations added in the draft. */

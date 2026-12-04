@@ -293,6 +293,11 @@ function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined, 
       (rows || cols ? { ...view, state: "frozen", xSplit: cols, ySplit: rows, topLeftCell: `${colLetterOf(cols)}${rows + 1}` } : { ...view, state: "normal" }) as never,
     ];
   }
+  // Column widths set in the draft (the rest are where the layout put them, already as the draft has them).
+  fs.colWidths?.forEach((w, c) => {
+    const col = ws.getColumn(c + 1);
+    if (w !== null && Math.abs((col.width ?? 0) - w) >= 0.01) col.width = w;
+  });
   fs.styles.forEach((rec, r) => {
     if (!rec) return;
     for (const [k, st] of Object.entries(rec)) {

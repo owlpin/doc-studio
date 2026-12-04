@@ -310,6 +310,15 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       }
       if (insert) spliceAll(s.colOrigin, at, 0, new Array<null>(op.count).fill(null));
       else s.colOrigin.splice(at, op.count);
+      if (s.colWidths?.length) {
+        // New columns take the width of the column to their left, as the saved file does.
+        const widths = [...s.colWidths];
+        if (insert) {
+          if (at <= widths.length) widths.splice(at, 0, ...new Array<number | null>(op.count).fill(at > 0 ? (widths[at - 1] ?? null) : null));
+        } else widths.splice(at, op.count);
+        while (widths.length && widths.at(-1) === null) widths.pop();
+        s.colWidths = widths;
+      }
       s.colCount = insert ? s.colCount + op.count : Math.max(0, s.colCount - Math.min(op.count, s.colCount - at));
       s.formulas = s.formulas.map((f) => (f ? remapKeys(f, at, insert ? op.count : -op.count) : f));
       s.styles = s.styles.map((f) => (f ? remapKeys(f, at, insert ? op.count : -op.count) : f));
@@ -362,6 +371,17 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       // Like Excel's "clear rules from selected cells": rules keep applying outside the selection.
       s.conditional = subtractRect(s.conditional ?? [], op);
       return `清除 ${colLetter(op.c0)}${op.r0 + 1}:${colLetter(op.c1)}${op.r1 + 1} 的条件格式`;
+    }
+    case "colWidth": {
+      // Replaced, not mutated: the array is shared with the states this one was copied from.
+      const widths = [...(s.colWidths ?? [])];
+      for (let c = op.c0; c <= op.c1; c++) {
+        while (widths.length <= c) widths.push(null);
+        widths[c] = op.width;
+      }
+      while (widths.length && widths.at(-1) === null) widths.pop();
+      s.colWidths = widths;
+      return `设置 ${colLetter(op.c0)}${op.c1 > op.c0 ? `:${colLetter(op.c1)}` : ""} 列宽`;
     }
     case "freeze":
       s.freeze = { rows: op.rows, cols: op.cols };
@@ -736,6 +756,16 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
     ...table.rows.map((row) => remapRecord(s.styles[rowSource.get(row)!], colMap)),
     ...footerSrc.map((r) => remapRecord(s.styles[r], colMap)),
   ];
+  // Column widths follow their columns too (new ones have the default).
+  if (s.colWidths?.length) {
+    const old = s.colWidths;
+    const widths = Array.from({ length: width2 }, (_, c) => {
+      const oc = c < newWidth ? origins[c] : c;
+      return oc === undefined ? null : (old[oc] ?? null);
+    });
+    while (widths.length && widths.at(-1) === null) widths.pop();
+    s.colWidths = widths;
+  }
   s.rows = rows;
   s.rowOrigin = rowOrigin;
   s.colOrigin = colOrigin;
@@ -1138,6 +1168,7 @@ function changedAreas(ops: DraftOp[]): Area[] {
       case "addValidation":
       case "clearValidation":
       case "freeze":
+      case "colWidth":
       case "moveSheet":
         break; // display only
       case "renameSheet":

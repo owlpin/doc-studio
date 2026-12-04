@@ -29,6 +29,18 @@ export type SheetOp = DraftOp extends infer O ? (O extends { sheet: string } ? O
 /** Empty rows / columns shown past the data while editing, to type into. */
 const PAD_ROWS = 50;
 const PAD_COLS = 5;
+/**
+ * Column widths: Excel's unit is the width of a digit in the default font (7 px for Calibri 11), the
+ * file stores it with the cell padding included. Columns without a width: Excel's default (64 px)
+ * next to columns that have one, roomier when the sheet sets none.
+ */
+const PX_PER_CHAR = 7;
+const DEFAULT_COL_PX = 64;
+const ROOMY_COL_PX = 120;
+const MIN_COL_PX = 16;
+const MAX_COL_PX = 1200;
+const widthToPx = (w: number) => Math.max(MIN_COL_PX, Math.min(MAX_COL_PX, Math.round(w * PX_PER_CHAR)));
+const pxToWidth = (px: number) => Math.min(255, Math.max(0.5, Math.round((px / PX_PER_CHAR) * 100) / 100));
 /** Excel's sheet size: a paste stops at its edge. */
 const MAX_ROWS = 1_048_576;
 const MAX_COLS = 16_384;
@@ -49,6 +61,8 @@ type Props = {
   colCount: number;
   /** Frozen panes set in the draft. */
   freeze?: { rows: number; cols: number } | null;
+  /** Column widths in Excel's units (characters), by column; null: the default width. */
+  colWidths?: (number | null)[];
   conditional?: ConditionalFormat[];
   validations?: DataValidation[];
   diff: SheetDiff | null;
@@ -150,6 +164,7 @@ export default function SheetPreview({
   rowCount,
   colCount,
   freeze,
+  colWidths,
   conditional,
   validations,
   diff,
@@ -181,14 +196,20 @@ export default function SheetPreview({
     void store.ensure(visible.y - CHUNK / 2, visible.y + visible.height + CHUNK / 2);
   }, [visible, rev, store.ensure]);
 
+  // Widths being dragged, in pixels: shown until the draft (and so `colWidths`) has them.
   const [widths, setWidths] = useState<Record<string, number>>({});
-  const columns = useMemo<GridColumn[]>(
-    () => [
+  useEffect(() => setWidths({}), [colWidths]);
+  const columns = useMemo<GridColumn[]>(() => {
+    // A sheet that sets no widths gets roomy columns; one that does, Excel's default for the others.
+    const fallback = colWidths?.some((w) => w !== null) ? DEFAULT_COL_PX : ROOMY_COL_PX;
+    return [
       { id: "#", title: "", width: Math.max(44, String(displayRows).length * 9 + 18) },
-      ...Array.from({ length: dataCols }, (_, i) => ({ id: String(i), title: colLetter(i), width: widths[String(i)] ?? 120 })),
-    ],
-    [dataCols, displayRows, widths],
-  );
+      ...Array.from({ length: dataCols }, (_, i) => {
+        const w = colWidths?.[i];
+        return { id: String(i), title: colLetter(i), width: widths[String(i)] ?? (w ? widthToPx(w) : fallback) };
+      }),
+    ];
+  }, [dataCols, displayRows, widths, colWidths]);
 
   const getCellContent = useCallback(
     ([col, r]: Item): GridCell => {
@@ -690,6 +711,15 @@ export default function SheetPreview({
           onFillPattern={(e) => (filling.current = { src: e.patternSource, dst: e.fillDestination, at: Date.now() })}
           onKeyDown={onGridKeyDown}
           onColumnResize={(col, size) => setWidths((w) => ({ ...w, [col.id ?? ""]: size }))}
+          onColumnResizeEnd={(col, size) => {
+            const c = Number(col.id);
+            if (!editable || !onEdit || !Number.isInteger(c)) return;
+            const width = pxToWidth(size);
+            if (colWidths?.[c] && Math.abs(colWidths[c]! - width) < 0.01) return;
+            onEdit([{ kind: "colWidth", c0: c, c1: c, width }], `调整 ${colLetter(c)} 列宽`);
+          }}
+          minColumnWidth={MIN_COL_PX}
+          maxColumnWidth={MAX_COL_PX}
           onHeaderContextMenu={(col, e) => {
             if ((!onPin && !editable) || col === 0) return;
             e.preventDefault();
