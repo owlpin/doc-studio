@@ -24,6 +24,8 @@ export const cellStyleSchema = z.object({
   fontSize: z.number().min(1).max(409).nullable().optional().describe("字号（磅），如 11、14"),
   fontName: z.string().trim().min(1).max(31).nullable().optional().describe("字体，如 宋体、微软雅黑、Arial"),
   underline: z.boolean().nullable().optional().describe("下划线"),
+  wrap: z.boolean().nullable().optional().describe("自动换行"),
+  valign: z.enum(["top", "middle", "bottom"]).nullable().optional().describe("垂直对齐"),
 });
 export type CellStyle = Omit<z.infer<typeof cellStyleSchema>, "clear"> & { clear?: true };
 

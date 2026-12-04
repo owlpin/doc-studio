@@ -344,6 +344,11 @@ function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined, 
         const { horizontal: _, ...rest } = (st.clear ? {} : cell.alignment) ?? {};
         cell.alignment = rest;
       } else if (st.align) cell.alignment = { ...(st.clear ? {} : cell.alignment), horizontal: st.align };
+      if (st.wrap === false) {
+        const { wrapText: _, ...rest } = cell.alignment ?? {};
+        cell.alignment = rest;
+      } else if (st.wrap) cell.alignment = { ...cell.alignment, wrapText: true };
+      if (st.valign) cell.alignment = { ...cell.alignment, vertical: st.valign };
       if (st.numFmt) cell.numFmt = st.numFmt;
     }
   });

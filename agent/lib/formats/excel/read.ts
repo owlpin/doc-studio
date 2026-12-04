@@ -28,6 +28,8 @@ export type SheetGrid = {
   fileStyles?: (Record<number, FileStyle> | undefined)[];
   /** Frozen panes in the file. */
   freeze?: { rows: number; cols: number };
+  /** Row heights set in the file, in points (null: the default height). Undefined for CSV. */
+  rowHeights?: (number | null)[];
   /** Column widths set in the file, in Excel's units (characters; null: the default width). Undefined for CSV. */
   colWidths?: (number | null)[];
   /** The file's conditional formats of the kinds the draft can add (others are left out). */
@@ -51,6 +53,9 @@ export type FileStyle = {
   fontSize?: number;
   fontName?: string;
   underline?: boolean;
+  /** Wrap text; vertical alignment when set. */
+  wrap?: boolean;
+  valign?: "top" | "middle" | "bottom";
 };
 
 export type WorkbookGrid = {
@@ -63,7 +68,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 8;
+const GRID_FORMAT = 9;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -202,6 +207,10 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         col?.width && Number.isFinite(col.width) ? col.width : null,
       );
       while (colWidths.length && colWidths.at(-1) === null) colWidths.pop();
+      const rowHeights = Array.from(((ws["!rows"] ?? []) as ({ hpt?: number } | undefined)[]), (row) =>
+        row?.hpt && Number.isFinite(row.hpt) ? row.hpt : null,
+      );
+      while (rowHeights.length && rowHeights.at(-1) === null) rowHeights.pop();
       return {
         name,
         hidden: Boolean(hiddenFlags[i]?.Hidden),
@@ -214,6 +223,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         formulas,
         ...(csv ? {} : { fileStyles }),
         ...(colWidths.length && !csv ? { colWidths } : {}),
+        ...(rowHeights.length && !csv ? { rowHeights } : {}),
         ...(extras.freeze ? { freeze: extras.freeze } : {}),
         ...(extras.conditional ? { conditional: extras.conditional } : {}),
         ...(extras.validations ? { validations: extras.validations } : {}),
@@ -256,7 +266,7 @@ function fileStyle(cell: XlsxCell): FileStyle | undefined {
 }
 type Ssf = typeof import("xlsx").SSF;
 
-type Xf = { fontId?: number; alignment?: { horizontal?: string } };
+type Xf = { fontId?: number; alignment?: { horizontal?: string; vertical?: string; wrapText?: boolean | string | number } };
 type Font = {
   bold?: boolean | number;
   italic?: boolean | number;
@@ -271,6 +281,11 @@ function xfStyle(xf: Xf, fonts: Font[]): FileStyle | undefined {
   const o: FileStyle = {};
   const h = xf.alignment?.horizontal;
   if (h === "left" || h === "center" || h === "right") o.align = h;
+  const v = xf.alignment?.vertical;
+  if (v === "top" || v === "bottom") o.valign = v;
+  else if (v === "center") o.valign = "middle";
+  const wrap = xf.alignment?.wrapText;
+  if (wrap === true || wrap === 1 || wrap === "1" || wrap === "true") o.wrap = true;
   const font = xf.fontId ? fonts[xf.fontId] : undefined;
   if (font?.bold) o.bold = true;
   if (font?.italic) o.italic = true;

@@ -581,3 +581,31 @@ describe("font size, font name and underline", () => {
     expect((await styleAt(docId, 0, 0))?.underline).toBeUndefined();
   });
 });
+
+describe("wrap, vertical alignment and row heights", () => {
+  const styleAt = async (docId: string, r: number, c: number) =>
+    (await drafts().preview(docId, "S")).styles.find(([sr, sc]) => sr === r && sc === c)?.[2];
+
+  it("shows the file's, saves the draft's; row heights follow inserted rows", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["a", "b"], ["c", "d"]]);
+      ws.getCell("A1").alignment = { wrapText: true, vertical: "middle" };
+      ws.getRow(2).height = 40;
+    });
+    expect(await styleAt(docId, 0, 0)).toMatchObject({ wrap: true, valign: "middle" });
+    expect((await drafts().preview(docId, "S")).rowHeights).toEqual([[1, 40]]);
+
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 1, c1: 1, style: { wrap: true, valign: "top" } }]);
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 0, style: { wrap: false } }]);
+    await add(docId, [{ kind: "insertRows", sheet: "S", at: 0, count: 1 }]);
+    expect((await drafts().preview(docId, "S")).rowHeights).toEqual([[2, 40]]);
+    await drafts().save(docId);
+    const ws = (await openDoc(docId)).getWorksheet("S")!;
+    expect(ws.getCell("B2").alignment).toMatchObject({ wrapText: true, vertical: "top" });
+    expect(ws.getCell("A2").alignment?.wrapText).toBeFalsy();
+    expect(ws.getCell("A2").alignment?.vertical).toBe("middle");
+    expect(ws.getRow(3).height).toBe(40);
+    expect((await drafts().preview(docId, "S")).rowHeights).toEqual([[2, 40]]);
+  });
+});

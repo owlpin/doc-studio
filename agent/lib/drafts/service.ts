@@ -453,6 +453,8 @@ export class DraftService {
       colCount: s.colCount,
       freeze: s.freeze ?? null,
       colWidths: s.colWidths ?? [],
+      // [row, points] of the rows the file sets a height for, where they are now.
+      rowHeights: s.rowHeights ? s.rowOrigin.flatMap((o, r) => (o !== null && s.rowHeights![o] ? [[r, s.rowHeights![o]!] as [number, number]] : [])) : [],
       merges: s.merges,
       conditional: s.conditional ?? [],
       validations: s.validations ?? [],

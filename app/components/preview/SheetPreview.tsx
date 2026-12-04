@@ -14,7 +14,7 @@ import {
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, TableCellsMerge, TableCellsSplit, Underline } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, TableCellsMerge, TableCellsSplit, Underline, WrapText, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
@@ -22,6 +22,7 @@ import { useIsDark } from "@/lib/useIsDark";
 import { hexOf, CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, sameInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
 import { cn } from "@/lib/utils";
 import { fillSeries, type Series } from "./fillSeries";
+import { wrapLines } from "./cellText";
 import { copiedBlock, pasteFormats, rememberCopy } from "./sheetClipboard";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
@@ -42,10 +43,13 @@ const MIN_COL_PX = 16;
 const MAX_COL_PX = 1200;
 const widthToPx = (w: number) => Math.max(MIN_COL_PX, Math.min(MAX_COL_PX, Math.round(w * PX_PER_CHAR)));
 const pxToWidth = (px: number) => Math.min(255, Math.max(0.5, Math.round((px / PX_PER_CHAR) * 100) / 100));
+/** The grid's row height; a height from the file (points) is its pixels plus the room the grid's rows have around text. */
+const ROW_PX = 34;
+const heightToPx = (pt: number) => Math.max(8, Math.round((pt * 4) / 3) + 14);
 /** Pixel size of a font size in points: the default 11 pt is the grid's 13 px. */
 const fontPx = (pt: number | null | undefined) => (pt ? Math.max(6, Math.round((pt * 13) / 11)) : 13);
 /** Extra drawing for a cell the grid returned (see drawCell), keyed by the cell object. */
-const decorations = new WeakMap<GridCell, { underline?: boolean }>();
+const decorations = new WeakMap<GridCell, { underline?: boolean; wrap?: boolean; valign?: "top" | "middle" | "bottom"; custom: boolean }>();
 /** Excel's sheet size: a paste stops at its edge. */
 const MAX_ROWS = 1_048_576;
 const MAX_COLS = 16_384;
@@ -68,6 +72,8 @@ type Props = {
   freeze?: { rows: number; cols: number } | null;
   /** Column widths in Excel's units (characters), by column; null: the default width. */
   colWidths?: (number | null)[];
+  /** [row, height in points] of rows with a height of their own. */
+  rowHeights?: [number, number][];
   /** Merged ranges ("A1:C1"). */
   merges?: string[];
   conditional?: ConditionalFormat[];
@@ -180,6 +186,7 @@ export default function SheetPreview({
   colCount,
   freeze,
   colWidths,
+  rowHeights,
   merges,
   conditional,
   validations,
@@ -211,6 +218,9 @@ export default function SheetPreview({
   );
 
   const dataCols = Math.max(colCount + (editable ? PAD_COLS : 0), 1);
+  /** Row heights in pixels (rows the file sets a height for; the rest are ROW_PX). */
+  const heights = useMemo(() => new Map((rowHeights ?? []).map(([r, pt]) => [r, heightToPx(pt)])), [rowHeights]);
+  const rowHeight = useCallback((r: number) => heights.get(r) ?? ROW_PX, [heights]);
   const displayRows = rowCount + (editable ? PAD_ROWS : 0);
 
   // Fetch the rows in view (plus a margin) whenever the view or the content version changes.
@@ -292,7 +302,10 @@ export default function SheetPreview({
         contentAlign: style?.align && style.align !== "general" ? style.align : typeof v === "number" ? "right" : undefined,
         themeOverride: Object.keys(theme).length ? theme : undefined,
       };
-      if (style?.underline && shown) decorations.set(out, { underline: true });
+      // Wrapped or top / bottom aligned text is drawn by drawCell; underline too.
+      const custom = Boolean(style?.wrap || (style?.valign && style.valign !== "middle"));
+      if (shown && (custom || style?.underline))
+        decorations.set(out, { underline: style?.underline ?? undefined, wrap: style?.wrap ?? undefined, valign: style?.valign ?? undefined, custom });
       return out;
     },
     // tick: re-render when fetched chunks arrive
@@ -301,30 +314,44 @@ export default function SheetPreview({
   );
 
   // What the grid can't draw itself (underline), drawn over its cell.
+  // What the grid can't draw itself: wrapped text, top / bottom alignment, underline.
   const drawCell = useCallback<NonNullable<DataEditorProps["drawCell"]>>((args, drawContent) => {
-    drawContent();
     const deco = decorations.get(args.cell);
+    if (!deco?.custom) drawContent();
     if (!deco || args.cell.kind !== GridCellKind.Text) return;
     const { ctx, rect, theme } = args;
-    const text = args.cell.displayData;
-    ctx.save();
-    ctx.font = `${theme.baseFontStyle} ${theme.fontFamily}`;
-    const w = Math.min(ctx.measureText(text).width, rect.width - 2 * theme.cellHorizontalPadding);
-    const align = args.cell.contentAlign;
-    const x =
-      align === "right"
-        ? rect.x + rect.width - theme.cellHorizontalPadding - w
-        : align === "center"
-          ? rect.x + (rect.width - w) / 2
-          : rect.x + theme.cellHorizontalPadding;
+    const pad = theme.cellHorizontalPadding;
     const size = Number(/(\d+(?:\.\d+)?)px/.exec(theme.baseFontStyle)?.[1] ?? 13);
-    const y = Math.round(rect.y + rect.height / 2 + size * 0.55) + 0.5;
-    ctx.strokeStyle = theme.textDark;
-    ctx.lineWidth = 1;
+    ctx.save();
     ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + w, y);
-    ctx.stroke();
+    ctx.rect(rect.x, rect.y, rect.width, rect.height);
+    ctx.clip();
+    ctx.font = `${theme.baseFontStyle} ${theme.fontFamily}`;
+    const measure = (t: string) => ctx.measureText(t).width;
+    const text = args.cell.displayData;
+    const lines = deco.wrap ? wrapLines(text, Math.max(1, rect.width - 2 * pad), measure) : [text];
+    const lineH = Math.round(size * 1.35);
+    const blockH = lines.length * lineH;
+    const top =
+      deco.valign === "top" ? rect.y + 4 : deco.valign === "bottom" ? rect.y + rect.height - 4 - blockH : rect.y + (rect.height - blockH) / 2;
+    const align = args.cell.contentAlign;
+    ctx.fillStyle = theme.textDark;
+    ctx.strokeStyle = theme.textDark;
+    ctx.textBaseline = "middle";
+    ctx.lineWidth = 1;
+    lines.forEach((line, i) => {
+      const w = Math.min(measure(line), rect.width - 2 * pad);
+      const x = align === "right" ? rect.x + rect.width - pad - w : align === "center" ? rect.x + (rect.width - w) / 2 : rect.x + pad;
+      const mid = top + i * lineH + lineH / 2;
+      if (deco.custom) ctx.fillText(line, x, mid);
+      if (deco.underline) {
+        const y = Math.round(mid + size * 0.55) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + w, y);
+        ctx.stroke();
+      }
+    });
     ctx.restore();
   }, []);
 
@@ -806,6 +833,7 @@ export default function SheetPreview({
           getCellContent={getCellContent}
           onVisibleRegionChanged={(r) => setVisible((v) => (v.y === r.y && v.height === r.height ? v : { y: r.y, height: r.height }))}
           rowMarkers="none"
+          rowHeight={heights.size ? rowHeight : ROW_PX}
           freezeColumns={1 + frozenCols}
           smoothScrollX
           smoothScrollY
@@ -875,6 +903,7 @@ export default function SheetPreview({
             columns={columns}
             fixedCols={1 + frozenCols}
             scrollLeft={scroll.left}
+            rowHeight={rowHeight}
             render={(row, col) => getCellContent([col, row])}
             onPick={(col, row) =>
               setGridSelection({
@@ -1145,6 +1174,20 @@ function FormatBar({
           <Icon />
         </button>
       ))}
+      {(
+        [
+          ["top", AlignVerticalJustifyStart, "顶端对齐"],
+          ["middle", AlignVerticalJustifyCenter, "垂直居中"],
+          ["bottom", AlignVerticalJustifyEnd, "底端对齐"],
+        ] as const
+      ).map(([a, Icon, label]) => (
+        <button key={a} type="button" title={label} disabled={disabled} className={btn(style?.valign === a)} onClick={() => onApply({ valign: a }, label)}>
+          <Icon />
+        </button>
+      ))}
+      <button type="button" title="自动换行" disabled={disabled} className={btn(Boolean(style?.wrap))} onClick={() => onApply({ wrap: !style?.wrap }, style?.wrap ? "取消自动换行" : "自动换行")}>
+        <WrapText />
+      </button>
       <span className="mx-1 h-4 w-px bg-border" />
       <select
         title="数字格式"
@@ -1213,6 +1256,7 @@ function FrozenRows({
   columns,
   fixedCols,
   scrollLeft,
+  rowHeight,
   render,
   onPick,
 }: {
@@ -1220,11 +1264,16 @@ function FrozenRows({
   columns: GridColumn[];
   fixedCols: number;
   scrollLeft: number;
+  rowHeight: (row: number) => number;
   render: (row: number, col: number) => GridCell;
   onPick: (col: number, row: number) => void;
 }) {
-  const ROW_H = 34;
   const HEADER_H = 36;
+  const tops: number[] = [];
+  for (let r = 0, y = 0; r <= count; r++) {
+    tops[r] = y;
+    y += r < count ? rowHeight(r) : 0;
+  }
   const widths = columns.map((c) => ("width" in c ? c.width : 120));
   const lefts: number[] = [];
   widths.reduce((x, w, i) => ((lefts[i] = x), x + w), 0);
@@ -1243,8 +1292,8 @@ function FrozenRows({
           fixed ? "z-10" : "",
         )}
         style={{
-          top: row * ROW_H,
-          height: ROW_H,
+          top: tops[row],
+          height: rowHeight(row),
           left: fixed ? lefts[col] : lefts[col]! - scrollLeft,
           width: widths[col],
           background: theme.bgCell ?? "var(--background)",
@@ -1264,7 +1313,7 @@ function FrozenRows({
   return (
     <div
       className="pointer-events-auto absolute right-3 left-0 overflow-hidden shadow-[0_2px_4px_rgba(0,0,0,0.08)]"
-      style={{ top: HEADER_H, height: count * ROW_H }}
+      style={{ top: HEADER_H, height: tops[count] }}
     >
       {Array.from({ length: count }, (_, row) =>
         columns.map((_, col) => {
