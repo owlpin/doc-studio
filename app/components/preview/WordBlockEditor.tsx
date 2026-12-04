@@ -1,4 +1,4 @@
-import { Extension, type JSONContent, Mark, Node } from "@tiptap/core";
+import { Extension, type JSONContent } from "@tiptap/core";
 import Bold from "@tiptap/extension-bold";
 import Document from "@tiptap/extension-document";
 import HardBreak from "@tiptap/extension-hard-break";
@@ -9,14 +9,15 @@ import Text from "@tiptap/extension-text";
 import Underline from "@tiptap/extension-underline";
 import { UndoRedo } from "@tiptap/extensions";
 import type { Node as PmNode } from "@tiptap/pm/model";
-import { EditorContent, NodeViewWrapper, type NodeViewProps, ReactNodeViewRenderer, useEditor } from "@tiptap/react";
+import { EditorContent, useEditor } from "@tiptap/react";
 import { useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
-import { type InlineRun, isInline, type Para } from "../../../agent/lib/formats/word/model";
-import { EDIT_MARKS, editMarks, type EditMarks, type EditUnit, paraUnits } from "../../../agent/lib/formats/word/text";
-import { InlineView, listIndent, markStyle, paraClass } from "./DocxPreview";
+import type { Para } from "../../../agent/lib/formats/word/model";
+import { editMarks, type EditMarks, type EditUnit, paraUnits } from "../../../agent/lib/formats/word/text";
+import { listIndent, paraClass } from "./DocxPreview";
 import { EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
 import { asLines } from "./wordPaste";
+import { inlineRuns, marksAt, marksFor, normalizeUnits as normalize, paraContent, paraUnitsOf, WordInline, WordStyle } from "./wordSchema";
 
 /** What the toolbar can do to the open editor. */
 export type WordEditorHandle = {
@@ -90,6 +91,7 @@ export default function WordBlockEditor({
   const props = useRef({ onCommit, onSplit, onMergeBack, onMergeForward, onClose, onMarks });
   props.current = { onCommit, onSplit, onMergeBack, onMergeForward, onClose, onMarks };
 
+  const runs = inlineRuns(paras);
   const editor = useEditor({
     extensions: [
       Document,
@@ -103,7 +105,7 @@ export default function WordBlockEditor({
       HardBreak.configure({ keepMarks: true }),
       UndoRedo,
       WordStyle,
-      WordInline.configure({ runs: inlineRuns(paras), images }),
+      WordInline.configure({ runs: () => runs, images: () => images }),
       Extension.create({
         name: "wordEditorKeys",
         // Before TipTap's own Enter / Backspace / Delete (which would split or clear inside the editor).
@@ -247,119 +249,16 @@ export default function WordBlockEditor({
   );
 }
 
-// ---- schema ----
-
-/** Color, highlight and size of the text (bold, italic, underline and strike have their own marks). */
-const WordStyle = Mark.create({
-  name: "wordStyle",
-  addAttributes: () => ({ color: { default: null }, highlight: { default: null }, size: { default: null } }),
-  parseHTML: () => [],
-  renderHTML: ({ HTMLAttributes: a }) => {
-    const css = markStyle({ color: a.color ?? undefined, highlight: a.highlight ?? undefined, size: a.size ?? undefined });
-    const style = Object.entries(css)
-      .filter(([, v]) => v !== undefined && v !== "")
-      .map(([k, v]) => `${k.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}: ${v}`)
-      .join("; ");
-    return ["span", style ? { style } : {}, 0];
-  },
-});
-
-/** An image, footnote, field… kept as one uneditable piece; deleting it deletes the object. */
-const WordInline = Node.create<{ runs: Map<string, InlineRun>; images: Record<string, string> }>({
-  name: "wordInline",
-  group: "inline",
-  inline: true,
-  atom: true,
-  selectable: true,
-  addOptions: () => ({ runs: new Map(), images: {} }),
-  addAttributes: () => ({
-    label: {
-      default: "",
-      parseHTML: (el) => el.getAttribute("data-word-inline"),
-      renderHTML: (attrs) => ({ "data-word-inline": attrs.label }),
-    },
-  }),
-  parseHTML: () => [{ tag: "span[data-word-inline]" }],
-  renderHTML: ({ HTMLAttributes }) => ["span", HTMLAttributes],
-  addNodeView() {
-    return ReactNodeViewRenderer(InlineChip);
-  },
-});
-
-function InlineChip({ node, selected, extension }: NodeViewProps) {
-  const { runs, images } = extension.options as { runs: Map<string, InlineRun>; images: Record<string, string> };
-  const run = runs.get(node.attrs.label as string);
-  return (
-    <NodeViewWrapper as="span" className={cn("rounded-sm", selected && "ring-2 ring-primary/60")}>
-      {run ? <InlineView run={run} images={images} /> : <span className="rounded bg-muted px-1 text-xs">{node.attrs.label}</span>}
-    </NodeViewWrapper>
-  );
-}
-
-function inlineRuns(paras: Para[]): Map<string, InlineRun> {
-  return new Map(paras.flatMap((p) => p.runs.filter(isInline).map((r) => [r.inline, r] as const)));
-}
-
 // ---- model <-> editor document ----
-
-type PmMark = { type: string; attrs?: Record<string, unknown> };
-
-function marksFor(m: EditMarks = {}): PmMark[] {
-  const out: PmMark[] = [];
-  for (const k of ["bold", "italic", "underline", "strike"] as const) if (m[k]) out.push({ type: k });
-  if (m.color || m.highlight || m.size) out.push({ type: "wordStyle", attrs: { color: m.color ?? null, highlight: m.highlight ?? null, size: m.size ?? null } });
-  return out;
-}
-
-function editMarksOf(marks: readonly PmMark[] | undefined): EditMarks {
-  const m: EditMarks = {};
-  for (const mark of marks ?? []) {
-    if (mark.type === "bold" || mark.type === "italic" || mark.type === "underline" || mark.type === "strike") m[mark.type] = true;
-    if (mark.type === "wordStyle") {
-      const a = mark.attrs ?? {};
-      if (a.color) m.color = String(a.color);
-      if (a.highlight) m.highlight = String(a.highlight);
-      if (a.size) m.size = Number(a.size);
-    }
-  }
-  return m;
-}
-
-function marksAt(marks: readonly { type: { name: string }; attrs: Record<string, unknown> }[], state: { storedMarks: readonly { type: { name: string }; attrs: Record<string, unknown> }[] | null }) {
-  return editMarksOf((state.storedMarks ?? marks).map((m) => ({ type: m.type.name, attrs: m.attrs })));
-}
 
 function toDoc(paras: Para[]): JSONContent {
   return {
     type: "doc",
     content: paras.map((p) => {
-      const content: JSONContent[] = [];
-      for (const u of paraUnits(p)) {
-        if ("inline" in u) {
-          content.push({ type: "wordInline", attrs: { label: u.inline } });
-          continue;
-        }
-        const marks = marksFor(u.m);
-        u.t.split("\n").forEach((t, k) => {
-          if (k) content.push({ type: "hardBreak", ...(marks.length ? { marks } : {}) });
-          if (t) content.push({ type: "text", text: t, ...(marks.length ? { marks } : {}) });
-        });
-      }
+      const content = paraContent(p);
       return { type: "paragraph", ...(content.length ? { content } : {}) };
     }),
   };
-}
-
-function paraUnitsOf(para: JSONContent): EditUnit[] {
-  const units: EditUnit[] = [];
-  for (const n of para.content ?? []) {
-    if (n.type === "wordInline") units.push({ inline: String(n.attrs?.label ?? "") });
-    else if (n.type === "hardBreak" || n.type === "text") {
-      const m = editMarksOf(n.marks as PmMark[] | undefined);
-      units.push({ t: n.type === "text" ? (n.text ?? "") : "\n", ...(Object.keys(m).length ? { m } : {}) });
-    }
-  }
-  return normalize(units);
 }
 
 function fromDoc(doc: JSONContent): EditUnit[][] {
@@ -369,18 +268,4 @@ function fromDoc(doc: JSONContent): EditUnit[][] {
 /** The units of a one-paragraph document (or the first paragraph of a cut). */
 function unitsOf(doc: PmNode): EditUnit[] {
   return fromDoc(doc.toJSON() as JSONContent).flat();
-}
-
-const sameMarks = (a: EditMarks = {}, b: EditMarks = {}) => EDIT_MARKS.every((k) => (a[k] || undefined) === (b[k] || undefined));
-
-/** Adjacent text with the same formatting merged, empty text dropped (so equal content compares equal). */
-function normalize(units: EditUnit[]): EditUnit[] {
-  const out: EditUnit[] = [];
-  for (const u of units) {
-    if ("t" in u && !u.t) continue;
-    const last = out.at(-1);
-    if (last && "t" in last && "t" in u && sameMarks(last.m, u.m)) last.t += u.t;
-    else out.push("t" in u ? { t: u.t, ...(u.m && Object.keys(u.m).length ? { m: { ...u.m } } : {}) } : { ...u });
-  }
-  return out;
 }

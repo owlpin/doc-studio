@@ -58,6 +58,7 @@ export function WordToolbar({
   onMark,
   onStyle,
   onParagraph,
+  extra,
 }: {
   /** Formatting at the caret. */
   marks: EditMarks;
@@ -68,6 +69,8 @@ export function WordToolbar({
   onMark: (m: "bold" | "italic" | "underline" | "strike") => void;
   onStyle: (a: { color?: string | null; highlight?: string | null; size?: number | null }) => void;
   onParagraph: (change: ParagraphChange, label: string) => void;
+  /** Shown at the right end. */
+  extra?: ReactNode;
 }) {
   const [open, setOpen] = useState<"color" | "highlight" | "size" | "role" | null>(null);
   useEffect(() => {
@@ -219,6 +222,7 @@ export function WordToolbar({
           <Icon />
         </button>
       ))}
+      {extra}
     </div>
   );
 }

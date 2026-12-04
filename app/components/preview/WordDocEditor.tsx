@@ -1,0 +1,405 @@
+import { Extension, type JSONContent, mergeAttributes, Node } from "@tiptap/core";
+import Bold from "@tiptap/extension-bold";
+import Document from "@tiptap/extension-document";
+import HardBreak from "@tiptap/extension-hard-break";
+import Italic from "@tiptap/extension-italic";
+import Strike from "@tiptap/extension-strike";
+import Text from "@tiptap/extension-text";
+import Underline from "@tiptap/extension-underline";
+import { Dropcursor, Gapcursor, UndoRedo } from "@tiptap/extensions";
+import type { Node as PmNode } from "@tiptap/pm/model";
+import { EditorState, Plugin, PluginKey, TextSelection, type Transaction } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { EditorContent, NodeViewWrapper, type NodeViewProps, ReactNodeViewRenderer, useEditor } from "@tiptap/react";
+import { useEffect, useRef, useState } from "react";
+import type { WordBlock, WordOp } from "@/lib/bridge";
+import { cn } from "@/lib/utils";
+import type { InlineRun, ListInfo, Para } from "../../../agent/lib/formats/word/model";
+import { type EditMarks, listNumbers } from "../../../agent/lib/formats/word/text";
+import { BlockView, paraClass } from "./DocxPreview";
+import { type DocItem, diffDoc, type SyncedItem } from "./wordDocSync";
+import { EDIT_COMMAND_EVENT, EDITOR_ATTR } from "./wordEditorDom";
+import { inlineRuns, marksAt, paraContent, paraUnitsOf, WordInline, WordStyle } from "./wordSchema";
+
+/** What the toolbar and the preview can do to the open document editor. */
+export type WordDocHandle = {
+  toggle(mark: "bold" | "italic" | "underline" | "strike"): void;
+  setStyle(attrs: { color?: string | null; highlight?: string | null; size?: number | null }): void;
+  /** Hand over what was typed now. */
+  commit(): void;
+  /** The paragraphs in the selection, by block id (handing over first, so new paragraphs have one). */
+  selectedParagraphs(): string[];
+};
+
+/** The paragraph the caret is in, as the toolbar shows it. */
+export type CaretPara = Pick<Para, "role" | "align" | "list"> & { id: string | null };
+
+/** How long typing pauses before the text is handed over. */
+const COMMIT_AFTER_MS = 600;
+
+/** Transactions the editor makes itself (block ids, the document reloaded): not the user's edits. */
+const SYNC = "wordDocSync";
+
+const newPrefix = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}_`;
+
+type Store = { blocks: Map<string, WordBlock>; runs: Map<string, InlineRun>; images: Record<string, string>; numbers: Map<string, string> };
+
+/**
+ * The whole Word document as one editor: the caret moves between paragraphs, a selection can span
+ * them, Enter / Backspace / paste work as in a word processor.
+ *
+ * The editor doesn't hold the document: the draft does. Paragraphs carry the id of their block and
+ * only the formatting the editor can change; when typing pauses the editor compares what it shows
+ * with what it was given (`wordDocSync`) and hands over the difference as draft ops, whose
+ * paragraph edits keep the rest of each paragraph's formatting (the draft engine matches characters).
+ * Tables and other blocks it can't edit are atoms: shown as the preview draws them, deletable.
+ *
+ * When new blocks come (the edits saved, an undo, the AI), the editor takes their ids when its
+ * content is the same, and their content otherwise.
+ */
+export default function WordDocEditor({
+  blocks,
+  images,
+  gen,
+  onEdit,
+  onReady,
+  onMarks,
+  onCaret,
+  onHistory,
+}: {
+  blocks: WordBlock[];
+  images: Record<string, string>;
+  /** The generation of `blocks`' ids (see DocxPreview). */
+  gen: number;
+  onEdit: (ops: WordOp[], label: string, gen: number) => void;
+  onReady?: (handle: WordDocHandle | null) => void;
+  onMarks?: (marks: EditMarks) => void;
+  onCaret?: (para: CaretPara | null) => void;
+  /** Undo / redo with nothing left in the editor's own history: the draft's. */
+  onHistory?: (cmd: "undo" | "redo") => void;
+}) {
+  const store = useRef<Store>({ blocks: new Map(), runs: new Map(), images: {}, numbers: new Map() }).current;
+  store.blocks = new Map(blocks.map((b) => [b.id, b]));
+  store.runs = inlineRuns(blocks.filter((b): b is Para => b.type === "p"));
+  store.images = images;
+  store.numbers = listNumbers(blocks);
+
+  /** The blocks as the draft has them, and the generation of their ids: what typing is compared with. */
+  const synced = useRef<{ items: SyncedItem[]; gen: number }>({ items: [], gen });
+  /** The user changed the content since it was last handed over. */
+  const dirty = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  /** Bumped to follow new blocks again once an input method stops composing. */
+  const [retry, setRetry] = useState(0);
+  const props = useRef({ onEdit, onMarks, onCaret, onHistory });
+  props.current = { onEdit, onMarks, onCaret, onHistory };
+
+  const editor = useEditor({
+    extensions: [
+      Document,
+      WordParagraph,
+      Text,
+      Bold.extend({ addInputRules: () => [], addPasteRules: () => [] }),
+      Italic.extend({ addInputRules: () => [], addPasteRules: () => [] }),
+      Underline.extend({ addInputRules: () => [], addPasteRules: () => [] }),
+      Strike.extend({ addInputRules: () => [], addPasteRules: () => [] }),
+      HardBreak.configure({ keepMarks: true }),
+      UndoRedo,
+      Gapcursor,
+      Dropcursor,
+      WordStyle,
+      WordInline.configure({ runs: () => store.runs, images: () => store.images }),
+      WordBlockNode.configure({ store: () => store }),
+      ListMarkers,
+      Extension.create({
+        name: "wordDocKeys",
+        addKeyboardShortcuts: () => ({ Escape: ({ editor }) => (editor.commands.blur(), true) }),
+      }),
+    ],
+    content: toDoc(blocks),
+    editorProps: {
+      // A copied object would be a second copy of the same image or footnote: paste it as text.
+      transformPastedHTML: (html) => html.replace(/data-word-inline=/g, "data-pasted-inline="),
+    },
+    onCreate: ({ editor }) => {
+      synced.current = { items: syncedOf(editor.state.doc), gen };
+    },
+    onUpdate: ({ transaction }) => {
+      if (transaction.getMeta(SYNC)) return;
+      dirty.current = true;
+      schedule();
+    },
+    onBlur: () => commit(),
+    onSelectionUpdate: ({ editor }) => report(editor.state),
+    onTransaction: ({ editor }) => report(editor.state),
+  });
+
+  function report(state: EditorState) {
+    props.current.onMarks?.(marksAt(state.selection.$from.marks(), state));
+    const node = state.selection.$from.node(1);
+    props.current.onCaret?.(node?.type.name === "paragraph" ? { id: node.attrs.blockId, role: node.attrs.role, align: node.attrs.align ?? undefined, list: node.attrs.list ?? undefined } : null);
+  }
+
+  function schedule() {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => commit(), COMMIT_AFTER_MS);
+  }
+
+  /** Hand over the difference between the editor and the draft; new paragraphs get their block ids. */
+  function commit() {
+    clearTimeout(timer.current);
+    if (!editor || editor.isDestroyed || !dirty.current) return;
+    // An input method still composing: its letters aren't the text yet.
+    if (editor.view.composing) return schedule();
+    const doc = editor.state.doc;
+    const { ops, ids } = diffDoc(synced.current.items, itemsOf(doc), newPrefix);
+    const tr = editor.state.tr;
+    doc.forEach((node, pos, k) => {
+      const id = ids[k];
+      if (id && node.attrs.blockId !== id) tr.setNodeMarkup(pos, undefined, { ...node.attrs, blockId: id });
+    });
+    if (tr.docChanged) editor.view.dispatch(tr.setMeta(SYNC, true).setMeta("addToHistory", false));
+    dirty.current = false;
+    synced.current = { items: syncedOf(editor.state.doc), gen: synced.current.gen };
+    if (ops.length) props.current.onEdit(ops, "编辑文字", synced.current.gen);
+  }
+  const commitRef = useRef(commit);
+  commitRef.current = commit;
+  useEffect(() => () => commitRef.current(), []);
+
+  // New blocks: hand over what's pending first (its ops make the next blocks), then follow them.
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    if (dirty.current) return commitRef.current();
+    if (editor.view.composing) {
+      const t = setTimeout(() => setRetry((n) => n + 1), 300);
+      return () => clearTimeout(t);
+    }
+    follow(editor.view, blocks);
+    synced.current = { items: syncedOf(editor.state.doc), gen };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor, blocks, gen, retry]);
+
+  useEffect(() => {
+    if (!editor || !onReady) return;
+    onReady({
+      toggle: (mark) => editor.chain().focus().toggleMark(mark).run(),
+      setStyle: (attrs) => editor.chain().focus().setMark("wordStyle", attrs).run(),
+      commit: () => commitRef.current(),
+      selectedParagraphs: () => {
+        commitRef.current();
+        const { from, to } = editor.state.selection;
+        const out: string[] = [];
+        editor.state.doc.nodesBetween(from, to, (node) => {
+          if (node.type.name === "paragraph" && node.attrs.blockId) out.push(node.attrs.blockId);
+          return false;
+        });
+        return out;
+      },
+    });
+    return () => onReady(null);
+  }, [editor, onReady]);
+
+  // The Edit menu (⌘Z…): the editor's own history first, then the draft's.
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !editor) return;
+    const onCommand = (e: Event) => {
+      const cmd = (e as CustomEvent<string>).detail;
+      if (cmd === "undo" || cmd === "redo") {
+        if (cmd === "undo" ? editor.can().undo() : editor.can().redo()) return void editor.commands[cmd]();
+        commitRef.current();
+        return props.current.onHistory?.(cmd);
+      }
+      if (cmd === "selectAll") editor.commands.selectAll();
+      else document.execCommand(cmd);
+    };
+    el.addEventListener(EDIT_COMMAND_EVENT, onCommand);
+    return () => el.removeEventListener(EDIT_COMMAND_EVENT, onCommand);
+  }, [editor]);
+
+  return (
+    <div ref={box} {...{ [EDITOR_ATTR]: "" }}>
+      <EditorContent editor={editor} className="[&_.ProseMirror]:outline-none" />
+    </div>
+  );
+}
+
+// ---- schema ----
+
+/** A paragraph of the document: its block id and the paragraph formatting the preview shows. */
+const WordParagraph = Node.create({
+  name: "paragraph",
+  priority: 1000,
+  group: "block",
+  content: "inline*",
+  addAttributes: () => ({
+    // Never from pasted HTML (it would be a second copy of the block), not carried to the half Enter splits off.
+    blockId: { default: null, keepOnSplit: false, parseHTML: () => null, renderHTML: (a) => (a.blockId ? { "data-block-id": a.blockId } : {}) },
+    role: { default: "p", parseHTML: () => "p", renderHTML: () => ({}) },
+    align: { default: null, parseHTML: () => null, renderHTML: () => ({}) },
+    list: { default: null, parseHTML: () => null, renderHTML: () => ({}) },
+  }),
+  parseHTML: () => [{ tag: "p" }],
+  renderHTML: ({ node, HTMLAttributes }) => {
+    const list = node.attrs.list as ListInfo | null;
+    return [
+      "p",
+      mergeAttributes(HTMLAttributes, {
+        class: cn(paraClass({ role: node.attrs.role, align: node.attrs.align ?? undefined }), list && "relative"),
+        ...(list ? { style: `padding-left: ${list.level * 1.5 + 1.75}rem` } : {}),
+      }),
+      0,
+    ];
+  },
+});
+
+/** A block the editor can't edit (table, locked paragraph, content control…): shown as the preview draws it. */
+const WordBlockNode = Node.create<{ store: () => Store }>({
+  name: "wordBlock",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addOptions: () => ({ store: () => ({ blocks: new Map(), runs: new Map(), images: {}, numbers: new Map() }) }),
+  addAttributes: () => ({
+    blockId: { default: null, parseHTML: () => null, renderHTML: (a) => ({ "data-block-id": a.blockId }) },
+    /** Changes when the block does, so the view draws it again. */
+    sig: { default: "", parseHTML: () => "", renderHTML: () => ({}) },
+  }),
+  parseHTML: () => [],
+  renderHTML: ({ HTMLAttributes }) => ["div", HTMLAttributes],
+  addNodeView() {
+    return ReactNodeViewRenderer(BlockAtom);
+  },
+});
+
+function BlockAtom({ node, selected, extension }: NodeViewProps) {
+  const store = (extension.options as { store: () => Store }).store();
+  const block = store.blocks.get(node.attrs.blockId as string);
+  return (
+    <NodeViewWrapper data-block-id={node.attrs.blockId} className={cn("rounded-sm", selected && "ring-2 ring-primary/60")} contentEditable={false}>
+      {block && !(block.type === "opaque" && block.hidden) ? <BlockView block={block} images={store.images} numbers={store.numbers} /> : null}
+    </NodeViewWrapper>
+  );
+}
+
+/** List numbers and bullets before list paragraphs, counted from the editor's paragraphs (new ones included). */
+const ListMarkers = Extension.create({
+  name: "wordListMarkers",
+  addProseMirrorPlugins: () => [
+    new Plugin({
+      key: new PluginKey("wordListMarkers"),
+      props: {
+        decorations: (state) => {
+          const items: { pos: number; list: ListInfo }[] = [];
+          state.doc.forEach((node, pos) => {
+            if (node.type.name === "paragraph" && node.attrs.list) items.push({ pos, list: node.attrs.list });
+          });
+          if (!items.length) return null;
+          const numbers = listNumbers(items.map((x) => ({ type: "p", id: String(x.pos), role: "p", runs: [], list: x.list })));
+          return DecorationSet.create(
+            state.doc,
+            items.map(({ pos, list }) => {
+              const text = numbers.get(String(pos)) ?? "•";
+              return Decoration.widget(
+                pos + 1,
+                () => {
+                  const el = document.createElement("span");
+                  el.textContent = text;
+                  el.contentEditable = "false";
+                  el.className = "absolute text-muted-foreground tabular-nums select-none";
+                  el.style.left = `${list.level * 1.5 + 0.25}rem`;
+                  return el;
+                },
+                { side: -1, key: `${text}@${list.level}`, ignoreSelection: true },
+              );
+            }),
+          );
+        },
+      },
+    }),
+  ],
+});
+
+// ---- blocks <-> editor ----
+
+const isEditable = (b: WordBlock): b is Para => b.type === "p" && !b.locked;
+
+/** What of a block the atom shows; ids and positions in the file aside (they change when the edits are saved). */
+function signature(b: WordBlock): string {
+  const json = JSON.stringify(b, (k, v) => (k === "id" || k === "o" || k === "tpl" ? undefined : v));
+  let h = 0;
+  for (let i = 0; i < json.length; i++) h = (Math.imul(h, 31) + json.charCodeAt(i)) | 0;
+  return `${json.length}:${h >>> 0}`;
+}
+
+function nodeFor(b: WordBlock): JSONContent {
+  if (!isEditable(b)) return { type: "wordBlock", attrs: { blockId: b.id, sig: signature(b) } };
+  const content = paraContent(b);
+  return {
+    type: "paragraph",
+    attrs: { blockId: b.id, role: b.role, align: b.align ?? null, list: b.list ? { ordered: b.list.ordered, level: b.list.level, ...(b.list.numId ? { numId: b.list.numId } : {}) } : null },
+    ...(content.length ? { content } : {}),
+  };
+}
+
+function toDoc(blocks: WordBlock[]): JSONContent {
+  const content = blocks.map(nodeFor);
+  return { type: "doc", content: content.length ? content : [{ type: "paragraph" }] };
+}
+
+/** The editor's top-level items, one per node. */
+function itemsOf(doc: PmNode): DocItem[] {
+  const out: DocItem[] = [];
+  doc.forEach((node) => {
+    const id = (node.attrs.blockId as string | null) ?? null;
+    if (node.type.name === "paragraph") out.push({ id, kind: "p", units: paraUnitsOf(node.toJSON() as JSONContent) });
+    else out.push({ id, kind: "atom" });
+  });
+  return out;
+}
+
+/** The items as the draft has them: those with a block (a node without one is a paragraph not handed over yet). */
+const syncedOf = (doc: PmNode): SyncedItem[] => itemsOf(doc).filter((x): x is SyncedItem => x.id !== null);
+
+/**
+ * Show `blocks`. The same content as the editor's: only ids and paragraph formatting change (the
+ * history and the caret stay). Different content (undo, the AI, a refused edit…): replaced, the caret
+ * kept in the same paragraph, the editor's history started again (it would undo into the old content).
+ */
+function follow(view: { state: EditorState; dispatch: (tr: Transaction) => void; updateState: (s: EditorState) => void }, blocks: WordBlock[]) {
+  const { state } = view;
+  const schema = state.schema;
+  const want = toDoc(blocks).content!.map((json) => schema.nodeFromJSON(json));
+  const doc = state.doc;
+  const same =
+    doc.childCount === want.length &&
+    want.every((w, k) => {
+      const n = doc.child(k);
+      return n.type === w.type && (n.type.name !== "paragraph" || n.content.eq(w.content));
+    });
+  if (same) {
+    const tr = state.tr;
+    doc.forEach((node, pos, k) => {
+      const attrs = want[k]!.attrs;
+      if (JSON.stringify(node.attrs) !== JSON.stringify(attrs)) tr.setNodeMarkup(pos, undefined, attrs);
+    });
+    if (tr.docChanged) view.dispatch(tr.setMeta(SYNC, true).setMeta("addToHistory", false));
+    return;
+  }
+  // Where the caret was: which paragraph (by id, else by position) and how far into it.
+  const { $from } = state.selection;
+  const index = $from.index(0);
+  const id = doc.maybeChild(index)?.attrs.blockId as string | null | undefined;
+  const offset = $from.depth ? $from.parentOffset : 0;
+  const next = schema.topNodeType.create(null, want);
+  let k = id ? want.findIndex((n) => n.attrs.blockId === id) : -1;
+  if (k < 0) k = Math.min(index, want.length - 1);
+  let pos = 0;
+  for (let i = 0; i < k; i++) pos += want[i]!.nodeSize;
+  const target = want[k]!;
+  const caret = target.isTextblock ? pos + 1 + Math.min(offset, target.content.size) : pos;
+  view.updateState(EditorState.create({ schema, doc: next, plugins: state.plugins, selection: TextSelection.near(next.resolve(caret)) }));
+}

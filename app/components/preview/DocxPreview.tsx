@@ -6,12 +6,25 @@ import { cn } from "@/lib/utils";
 import type { InlineRun, Marks, Para, Run, TableBlock } from "../../../agent/lib/formats/word/model";
 import { type EditMarks, type EditUnit, listNumbers, paraUnits } from "../../../agent/lib/formats/word/text";
 import type { WordEditorHandle } from "./WordBlockEditor";
+import type { CaretPara, WordDocHandle } from "./WordDocEditor";
 import { renameBlockId, type WordRenames } from "../../../agent/lib/drafts/word-ops";
 import { WordToolbar } from "./WordToolbar";
 import { EDITOR_ATTR } from "./wordEditorDom";
 
 const loadEditor = () => import("./WordBlockEditor");
 const WordBlockEditor = lazy(loadEditor);
+const loadDocEditor = () => import("./WordDocEditor");
+const WordDocEditor = lazy(loadDocEditor);
+
+/** The whole-document editor (experimental) instead of one paragraph at a time: remembered per machine. */
+const INLINE_KEY = "docstudio.wordInlineEditing";
+const inlineSaved = () => {
+  try {
+    return localStorage.getItem(INLINE_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
 
 const inEditor = (node: Node | null | undefined) => !!(node instanceof Element ? node : node?.parentElement)?.closest(`[${EDITOR_ATTR}]`);
 
@@ -67,7 +80,9 @@ export type DocxPreviewProps = {
    * its text with the ids it was showing). `fallback`: sent instead if the op is refused (a merge
    * the document doesn't allow), so the typed text isn't lost.
    */
-  onEdit?: (op: WordOp, label: string, gen: number, fallback?: WordOp) => void;
+  onEdit?: (op: WordOp | WordOp[], label: string, gen: number, fallback?: WordOp) => void;
+  /** Undo / redo of the draft (the whole-document editor's own history is used up). */
+  onHistory?: (cmd: "undo" | "redo") => void;
   /** Saves of manual edits the block ids reflect, and the renames of each (see the Word preview's `gen`). */
   gen?: number;
   renames?: WordRenames[];
@@ -132,9 +147,25 @@ export default function DocxPreview({
   gen = 0,
   renames = [],
   commitRef,
+  onHistory,
 }: DocxPreviewProps) {
   const numbers = useMemo(() => listNumbers(blocks), [blocks]);
   const canEdit = editable && !!onEdit && !print;
+  const [inlineOn, setInlineOn] = useState(inlineSaved);
+  /** The whole document is one editor (instead of clicking a paragraph to edit it). */
+  const inline = canEdit && inlineOn;
+  const docHandle = useRef<WordDocHandle | null>(null);
+  const onDocReady = useCallback((h: WordDocHandle | null) => {
+    docHandle.current = h;
+  }, []);
+  const [caret, setCaret] = useState<CaretPara | null>(null);
+  const caretKey = useRef("");
+  const onCaret = useCallback((c: CaretPara | null) => {
+    const key = JSON.stringify(c);
+    if (key === caretKey.current) return;
+    caretKey.current = key;
+    setCaret(c);
+  }, []);
   const [editingState, setEditing] = useState<Editing | null>(null);
   /** The block the paragraph tools act on: the one edited, or last clicked (tables, images…). */
   const [currentState, setCurrentState] = useState<{ id: string; gen: number } | null>(null);
@@ -182,7 +213,10 @@ export default function DocxPreview({
   }, []);
   useEffect(() => {
     if (!commitRef) return;
-    commitRef.current = () => handle.current?.commit();
+    commitRef.current = () => {
+      handle.current?.commit();
+      docHandle.current?.commit();
+    };
     return () => {
       commitRef.current = null;
     };
@@ -198,8 +232,12 @@ export default function DocxPreview({
   );
   // Load the editor before the first click, so the first keys typed aren't lost while it loads.
   useEffect(() => {
-    if (canEdit) void loadEditor().catch(() => {});
-  }, [canEdit]);
+    if (canEdit) void (inlineOn ? loadDocEditor() : loadEditor()).catch(() => {});
+  }, [canEdit, inlineOn]);
+  // The whole-document editor replaces the paragraph editor.
+  useEffect(() => {
+    if (inline) setEditing(null);
+  }, [inline]);
   // The editor takes a moment to start the first time: keep what's typed meanwhile and hand it over.
   const typed = useRef("");
   const takeTyped = useCallback(() => {
@@ -245,7 +283,11 @@ export default function DocxPreview({
     };
   }, [menu]);
 
-  const edit = (op: WordOp, label: string, fallback?: WordOp) => onEdit?.(op, label, gen, fallback);
+  const edit = (op: WordOp, label: string, fallback?: WordOp) => {
+    // What was typed in the whole-document editor goes first: the op is made on the blocks shown.
+    docHandle.current?.commit();
+    onEdit?.(op, label, gen, fallback);
+  };
   const indexOf = (id: string) => blocks.findIndex((b) => b.id === id);
   const editablePara = (b: WordBlock | undefined): b is Para => b?.type === "p" && !b.locked;
 
@@ -423,7 +465,7 @@ export default function DocxPreview({
         ref={articleRef}
         onMouseUp={(e) => {
           report();
-          onClickEdit(e);
+          if (!inline) onClickEdit(e);
         }}
         onKeyUp={report}
         onContextMenu={(e) => {
@@ -436,8 +478,22 @@ export default function DocxPreview({
           setMenu({ x: e.clientX, y: e.clientY, id, r: Number(td.getAttribute("data-r")) });
         }}
       >
-        {blocks.length === 0 && <p className="text-muted-foreground">（空文档）</p>}
-        {canEdit && blocks.length === 0 && (
+        {inline && (
+          <Suspense fallback={blocks.map((b) => <BlockView key={b.id} block={b} images={images} numbers={numbers} />)}>
+            <WordDocEditor
+              blocks={blocks}
+              images={images}
+              gen={gen}
+              onEdit={(ops, label, g) => onEdit?.(ops, label, g)}
+              onReady={onDocReady}
+              onMarks={onMarks}
+              onCaret={onCaret}
+              onHistory={onHistory}
+            />
+          </Suspense>
+        )}
+        {!inline && blocks.length === 0 && <p className="text-muted-foreground">（空文档）</p>}
+        {!inline && canEdit && blocks.length === 0 && (
           <button type="button" className="text-sm text-primary hover:underline" onClick={() => {
             const prefix = newPrefix();
             edit({ kind: "insert", markdown: "", prefix }, "插入段落");
@@ -446,7 +502,7 @@ export default function DocxPreview({
             添加段落
           </button>
         )}
-        {blocks.map((b, i) => {
+        {!inline && blocks.map((b, i) => {
           if (b.type === "opaque" && b.hidden) return null;
           const editor = b.type === "p" ? editorFor(b) : undefined;
           return (
@@ -507,12 +563,46 @@ export default function DocxPreview({
     <div className="flex min-h-0 flex-1 flex-col">
       {canEdit ? (
         <WordToolbar
-          marks={editing ? marks : {}}
-          para={currentBlock?.type === "p" && !currentBlock.locked ? currentBlock : undefined}
-          textActive={!!editing}
-          onMark={(m) => handle.current?.toggle(m)}
-          onStyle={(a) => handle.current?.setStyle(a)}
-          onParagraph={(op, label) => currentBlock && edit({ kind: "style", ids: [currentBlock.id], ...op }, label)}
+          marks={editing || inline ? marks : {}}
+          para={
+            inline
+              ? caret
+                ? { type: "p", id: caret.id ?? "", role: caret.role, align: caret.align, list: caret.list, runs: [] }
+                : undefined
+              : currentBlock?.type === "p" && !currentBlock.locked
+                ? currentBlock
+                : undefined
+          }
+          textActive={!!editing || inline}
+          onMark={(m) => (inline ? docHandle.current?.toggle(m) : handle.current?.toggle(m))}
+          onStyle={(a) => (inline ? docHandle.current?.setStyle(a) : handle.current?.setStyle(a))}
+          onParagraph={(op, label) => {
+            if (!inline) return currentBlock && edit({ kind: "style", ids: [currentBlock.id], ...op }, label);
+            const ids = docHandle.current?.selectedParagraphs() ?? [];
+            if (ids.length) onEdit?.({ kind: "style", ids, ...op }, label, gen);
+          }}
+          extra={
+            <label className="ml-auto flex cursor-pointer items-center gap-1 text-xs select-none" title="整篇文档作为一个编辑器（实验）：光标可在段落间移动，可跨段选择和删除">
+              <input
+                type="checkbox"
+                className="size-3"
+                checked={inlineOn}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  // Hand over what's typed before the editors change places.
+                  handle.current?.commit();
+                  docHandle.current?.commit();
+                  setInlineOn(on);
+                  try {
+                    localStorage.setItem(INLINE_KEY, on ? "1" : "0");
+                  } catch {
+                    // Not remembered: fine.
+                  }
+                }}
+              />
+              整页编辑（实验）
+            </label>
+          }
         />
       ) : (
         <div className="flex h-8 shrink-0 items-center border-b px-3 text-xs text-muted-foreground">{readOnlyReason}</div>

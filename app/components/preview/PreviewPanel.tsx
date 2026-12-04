@@ -292,14 +292,17 @@ function PreviewPanelImpl({
   /** A manual edit in the Word preview: shown at once (on top of the loaded content), then saved in the draft. */
   const onWordEdit = useCallback(
     // `gen`: the block ids it was made on (saving earlier edits may renumber them: the worker translates).
-    function send(op: WordOp, label: string, gen: number, fallback?: WordOp) {
+    // Several ops (the whole-document editor's) are one change: applied, and undone, together.
+    function send(op: WordOp | WordOp[], label: string, gen: number, fallback?: WordOp) {
       if (!doc || !bridge) return;
       const id = doc.id;
       const key = ++pendingKey.current;
-      setPendingWord((ps) => [...ps, { op, key, gen }]);
+      const ops = Array.isArray(op) ? op : [op];
+      if (!ops.length) return;
+      setPendingWord((ps) => [...ps, { ops, key, gen }]);
       const run = applyQueue.current.then(async () => {
         try {
-          await bridge!.drafts.apply(id, label, [op], gen);
+          await bridge!.drafts.apply(id, label, ops, gen);
           const after = seq.current;
           setPendingWord((ps) => ps.map((x) => (x.key === key ? { ...x, after } : x)));
           // The draft-change notification reloads the preview; make sure a load starts after this edit.
@@ -719,6 +722,10 @@ function PreviewPanelImpl({
                 gen={word!.gen}
                 renames={word!.renames}
                 commitRef={wordCommit}
+                onHistory={(cmd) => {
+                  if (cmd === "undo" && drafted?.draft.canUndo) undo();
+                  else if (cmd === "redo" && drafted?.draft.canRedo) redo();
+                }}
                 onSelect={(sel) => onSelectionChange(sel ? { docId: doc.id, word: sel } : null)}
                 onPin={hasSelection ? onPinSelection : undefined}
                 reveal={revealHere && "word" in revealHere.at ? { ...revealHere.at.word, n: revealHere.n } : null}
@@ -956,26 +963,35 @@ export const PreviewPanel = memo(PreviewPanelImpl);
  * applied twice without harm are shown early: an edit or insert whose new blocks are already there
  * is skipped, rewriting text or styling again changes nothing. Deletions wait for the reload.
  */
-type PendingWordEdit = { op: WordOp; key: number; gen: number; after?: number };
+type PendingWordEdit = { ops: WordOp[]; key: number; gen: number; after?: number };
+
+/**
+ * Deletions are shown early too (the whole-document editor has already removed the block; showing
+ * it again until the reload would make the text jump), but only until the draft has them: once
+ * saved, the deleted id may be another block's.
+ */
+const SHOWN_EARLY = new Set<WordOp["kind"]>(["edit", "insert", "style", "addRows", "delete"]);
 
 function withPending(blocks: WordBlock[], pending: PendingWordEdit[], renames: WordRenames[]): WordBlock[] {
-  const shown = pending.filter(({ op }) => op.kind === "edit" || op.kind === "insert" || op.kind === "style" || op.kind === "addRows");
-  if (!shown.length) return blocks;
+  if (!pending.some((p) => p.ops.some((op) => SHOWN_EARLY.has(op.kind)))) return blocks;
   const state = [...blocks];
-  for (const p of shown) {
+  for (const p of pending) {
     const since = renames.slice(p.gen);
-    // A merge already in the draft may be in the save since: the id it removed may now be the next
-    // block's, which it would merge again. Wait for the reload.
-    if (p.op.kind === "edit" && p.op.merge?.length && p.after !== undefined && since.length) continue;
-    // Made on the ids before a save renumbered the blocks: translate (or wait for the reload).
-    const op = renameWordOp(p.op, since);
-    if (!op) continue;
-    // Its new blocks are there already (or were, renamed by a save since): don't add them twice.
-    if ("prefix" in op && (hasPrefix(state, op.prefix) || renamedFrom(since, op.prefix))) continue;
-    try {
-      applyWordOps(state, [op]);
-    } catch {
-      // Already applied (a merged paragraph is gone) or no longer applicable: the reload shows the outcome.
+    for (const raw of p.ops) {
+      if (!SHOWN_EARLY.has(raw.kind)) continue;
+      // A merge or deletion already in the draft may be in the save since: the id it removed may now
+      // be the next block's, which it would remove again. Wait for the reload.
+      if (((raw.kind === "edit" && raw.merge?.length) || raw.kind === "delete") && p.after !== undefined && since.length) continue;
+      // Made on the ids before a save renumbered the blocks: translate (or wait for the reload).
+      const op = renameWordOp(raw, since);
+      if (!op) continue;
+      // Its new blocks are there already (or were, renamed by a save since): don't add them twice.
+      if ("prefix" in op && (hasPrefix(state, op.prefix) || renamedFrom(since, op.prefix))) continue;
+      try {
+        applyWordOps(state, [op]);
+      } catch {
+        // Already applied (a merged or deleted paragraph is gone) or no longer applicable: the reload shows the outcome.
+      }
     }
   }
   return state;
