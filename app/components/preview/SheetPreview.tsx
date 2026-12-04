@@ -17,7 +17,7 @@ import {
 import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, Search, TableCellsMerge, TableCellsSplit, Underline, Grid2x2, WrapText, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
-import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
+import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff, type SheetFilter } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
 import { hexOf, CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, sameInput, showOld, useRowStore, type CellEdit } from "./sheetShared";
 import { cn } from "@/lib/utils";
@@ -25,6 +25,7 @@ import { fillSeries, type Series } from "./fillSeries";
 import { wrapLines } from "./cellText";
 import { BORDER_KINDS, borderOps, type BorderKind } from "./sheetBorders";
 import { SheetFindBar } from "./SheetFindBar";
+import { SheetFilterPopover } from "./SheetFilterPopover";
 import { copiedBlock, pasteFormats, rememberCopy } from "./sheetClipboard";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
@@ -53,8 +54,41 @@ const fontPx = (pt: number | null | undefined) => (pt ? Math.max(6, Math.round((
 /** Extra drawing for a cell the grid returned (see drawCell), keyed by the cell object. */
 const decorations = new WeakMap<
   GridCell,
-  { underline?: boolean; wrap?: boolean; valign?: "top" | "middle" | "bottom"; custom: boolean; border?: CellStyle["border"] }
+  {
+    underline?: boolean;
+    wrap?: boolean;
+    valign?: "top" | "middle" | "bottom";
+    custom: boolean;
+    border?: CellStyle["border"];
+    /** A filter dropdown button ("on": the column is filtered). */
+    filterBtn?: "on" | "off";
+  }
 >();
+
+/** Size of the filter button at the right of a filter header cell. */
+const FILTER_BTN = 16;
+
+/** The filter dropdown button: a small box with ▾, filled with the accent color when the column is filtered. */
+function drawFilterButton(ctx: CanvasRenderingContext2D, rect: Rectangle, on: boolean, accent: string, dark: boolean) {
+  const x = rect.x + rect.width - FILTER_BTN - 4;
+  const y = rect.y + (rect.height - FILTER_BTN) / 2;
+  ctx.save();
+  ctx.fillStyle = on ? accent : dark ? "#2a2a2a" : "#ffffff";
+  ctx.strokeStyle = on ? accent : dark ? "#555555" : "#c8c8c8";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(x + 0.5, y + 0.5, FILTER_BTN - 1, FILTER_BTN - 1, 3);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = on ? "#ffffff" : dark ? "#cccccc" : "#555555";
+  ctx.beginPath();
+  ctx.moveTo(x + 4.5, y + 6.5);
+  ctx.lineTo(x + FILTER_BTN - 4.5, y + 6.5);
+  ctx.lineTo(x + FILTER_BTN / 2, y + 11);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+}
 
 /** Draws the cell's border lines just inside its edges (the grid's own lines are on the edges). */
 function drawBorder(ctx: CanvasRenderingContext2D, rect: Rectangle, border: NonNullable<CellStyle["border"]>, fallback: string) {
@@ -110,6 +144,8 @@ type Props = {
   /** Hidden rows and columns (0-based). */
   hiddenRows?: number[];
   hiddenCols?: number[];
+  /** The AutoFilter: range and, by column, the texts shown. */
+  filter?: SheetFilter | null;
   /** Merged ranges ("A1:C1"). */
   merges?: string[];
   conditional?: ConditionalFormat[];
@@ -246,6 +282,7 @@ export default function SheetPreview({
   rowHeights,
   hiddenRows,
   hiddenCols,
+  filter,
   merges,
   conditional,
   validations,
@@ -372,19 +409,22 @@ export default function SheetPreview({
       // Wrapped or top / bottom aligned text is drawn by drawCell; underline too.
       const custom = Boolean(style?.wrap || (style?.valign && style.valign !== "middle"));
       const border = style?.border && Object.values(style.border).some((b) => b && b !== "none") ? style.border : undefined;
-      if ((shown && (custom || style?.underline)) || border)
+      // The filter's header row has a dropdown button in each of its columns.
+      const filterBtn = filter && r === filter.r0 && col - 1 >= filter.c0 && col - 1 <= filter.c1 ? (filter.criteria[col - 1] ? "on" : "off") : undefined;
+      if ((shown && (custom || style?.underline)) || border || filterBtn)
         decorations.set(out, {
           underline: (shown && style?.underline) || undefined,
           wrap: style?.wrap ?? undefined,
           valign: style?.valign ?? undefined,
           custom: Boolean(shown) && custom,
           border,
+          filterBtn,
         });
       return out;
     },
     // tick: re-render when fetched chunks arrive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations, editable, mergeAt],
+    [cell, tick, rowCount, changed, addedRows, addedCols, colors, conditional, validations, editable, mergeAt, filter],
   );
 
   // What the grid can't draw itself (underline), drawn over its cell.
@@ -395,6 +435,7 @@ export default function SheetPreview({
     if (!deco || args.cell.kind !== GridCellKind.Text) return;
     const { ctx, rect, theme } = args;
     if (deco.border) drawBorder(ctx, rect, deco.border, dark ? "#d4d4d4" : "#000000");
+    if (deco.filterBtn) drawFilterButton(ctx, rect, deco.filterBtn === "on", theme.accentColor, dark);
     if (!deco.custom && !deco.underline) return;
     const pad = theme.cellHorizontalPadding;
     const size = Number(/(\d+(?:\.\d+)?)px/.exec(theme.baseFontStyle)?.[1] ?? 13);
@@ -637,6 +678,9 @@ export default function SheetPreview({
 
   // ---- going to a selection referenced in the chat
   const gridRef = useRef<DataEditorRef>(null);
+  /** The filter list open for a column, where it shows. */
+  const [filtering, setFiltering] = useState<{ col: number; x: number; y: number } | null>(null);
+  const closeFilter = useCallback(() => setFiltering(null), []);
   /** The find bar is open (`replace`: opened for replacing). */
   const [finding, setFinding] = useState<{ replace: boolean; n: number } | null>(null);
   /** Select one cell and scroll it into view. */
@@ -779,6 +823,10 @@ export default function SheetPreview({
         return onEdit([{ kind: "freeze", rows: 0, cols: 1 }], "冻结首列");
       case "unfreeze":
         return onEdit([{ kind: "freeze", rows: 0, cols: 0 }], "取消冻结");
+      case "filterCol":
+        return setFiltering({ col: menu.c ?? s.c0, x: menu.x, y: menu.y });
+      case "clearFilter":
+        return onEdit([{ kind: "clearFilter" }], "关闭筛选");
       case "rowHide":
         return onEdit([{ kind: "hideRows", at: s.r0, count: nr, hidden: true }], nr > 1 ? `隐藏第 ${s.r0 + 1}-${s.r1 + 1} 行` : `隐藏第 ${s.r0 + 1} 行`);
       case "colHide":
@@ -1024,6 +1072,13 @@ export default function SheetPreview({
               setGridSelection({ columns: CompactSelection.fromSingleSelection(col), rows: CompactSelection.empty() });
             setMenu({ x: e.bounds.x + e.localEventX, y: e.bounds.y + e.localEventY, r: null, c: col - 1 });
           }}
+          onCellClicked={([col, row], e) => {
+            // The filter button at the right of a filter header cell.
+            if (!editable || !filter || row !== filter.r0 || col - 1 < filter.c0 || col - 1 > filter.c1) return;
+            if (e.localEventX < e.bounds.width - FILTER_BTN - 6) return;
+            e.preventDefault(); // no editing of the header cell
+            setFiltering({ col: col - 1, x: e.bounds.x + e.bounds.width - 256, y: e.bounds.y + e.bounds.height + 2 });
+          }}
           onCellContextMenu={([col, row], e) => {
             if (!onPin && !editable) return;
             if (col === 0 && !editable) return;
@@ -1052,6 +1107,7 @@ export default function SheetPreview({
             scrollLeft={scroll.left}
             rowHeight={rowHeight}
             render={(row, col) => getCellContent([col, row])}
+            onFilter={editable ? (col, x, y) => setFiltering({ col: col - 1, x: x - 256, y }) : undefined}
             onPick={(col, row) =>
               setGridSelection({
                 columns: CompactSelection.empty(),
@@ -1061,13 +1117,33 @@ export default function SheetPreview({
             }
           />
         )}
+        {filtering && (
+          <SheetFilterPopover
+            docId={docId}
+            sheet={sheet}
+            col={filtering.col}
+            colName={(() => {
+              const h = filter ? cell(filter.r0, filtering.col) : null;
+              return h?.loaded && h.v !== null && h.v !== "" ? String(h.v) : `${colLetter(filtering.col)} 列`;
+            })()}
+            x={filtering.x}
+            y={filtering.y}
+            onClose={closeFilter}
+            onApply={(values) => {
+              const col = filtering.col;
+              setFiltering(null);
+              if (!editable || !onEdit) return;
+              onEdit([{ kind: "filter", col, values }], values ? `筛选 ${colLetter(col)} 列` : `清除 ${colLetter(col)} 列的筛选`);
+            }}
+          />
+        )}
         {menu && (
           <div
             className="fixed z-50 max-h-[calc(100vh-16px)] min-w-40 overflow-y-auto rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
             style={{ left: Math.min(menu.x, window.innerWidth - 200), top: Math.max(8, Math.min(menu.y, window.innerHeight - (editable ? 520 : 60))) }}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            {menuItems(menu, Boolean(onPin), editable, Boolean(freeze?.rows || freeze?.cols), { rows: hiddenIn("row", menuSpan(menu)).length > 0, cols: hiddenIn("col", menuSpan(menu)).length > 0 })
+            {menuItems(menu, Boolean(onPin), editable, Boolean(freeze?.rows || freeze?.cols), { rows: hiddenIn("row", menuSpan(menu)).length > 0, cols: hiddenIn("col", menuSpan(menu)).length > 0 }, Boolean(filter))
               .filter(([k], i, arr) => !(k === "-" && (i === 0 || i === arr.length - 1 || arr[i - 1]![0] === "-")))
               .map(([key, label], i) =>
                 key === "-" ? (
@@ -1142,7 +1218,14 @@ export default function SheetPreview({
 }
 
 /** Context-menu entries: [action, label]; "-" is a separator. */
-function menuItems(m: Menu, canPin: boolean, editable: boolean, frozen: boolean, hidden: { rows: boolean; cols: boolean }): [string, string][] {
+function menuItems(
+  m: Menu,
+  canPin: boolean,
+  editable: boolean,
+  frozen: boolean,
+  hidden: { rows: boolean; cols: boolean },
+  filtered: boolean,
+): [string, string][] {
   const items: [string, string][] = [];
   if (canPin && (m.c !== null || m.r !== null)) items.push(["pin", "加入会话"]);
   if (!editable) return items;
@@ -1151,7 +1234,8 @@ function menuItems(m: Menu, canPin: boolean, editable: boolean, frozen: boolean,
   if (m.c !== null) items.push(["-", ""], ["colLeft", "在左侧插入列"], ["colRight", "在右侧插入列"], ["colDelete", "删除列"], ["colHide", "隐藏列"]);
   if (m.c !== null && hidden.cols) items.push(["colShow", "取消隐藏列"]);
   items.push(["-", ""], ["clear", "清除内容"]);
-  if (m.c !== null) items.push(["-", ""], ["sortAsc", "按此列升序排序"], ["sortDesc", "按此列降序排序"]);
+  if (m.c !== null) items.push(["-", ""], ["sortAsc", "按此列升序排序"], ["sortDesc", "按此列降序排序"], ["filterCol", "按此列筛选…"]);
+  if (filtered) items.push(["clearFilter", "关闭筛选"]);
   items.push(["-", ""]);
   if (m.r !== null && m.c !== null && (m.r > 0 || m.c > 0)) items.push(["freezeHere", "冻结到此单元格左上方"]);
   items.push(["freezeTop", "冻结首行"], ["freezeFirstCol", "冻结首列"]);
@@ -1443,6 +1527,7 @@ function FrozenRows({
   rowHeight,
   render,
   onPick,
+  onFilter,
 }: {
   count: number;
   columns: GridColumn[];
@@ -1451,6 +1536,8 @@ function FrozenRows({
   rowHeight: (row: number) => number;
   render: (row: number, col: number) => GridCell;
   onPick: (col: number, row: number) => void;
+  /** A filter button was clicked: its column (grid index) and the button's bottom-right corner. */
+  onFilter?: (col: number, x: number, y: number) => void;
 }) {
   const HEADER_H = 36;
   const tops: number[] = [];
@@ -1491,6 +1578,23 @@ function FrozenRows({
         }}
       >
         {text}
+        {decorations.get(cell)?.filterBtn && onFilter && (
+          <button
+            type="button"
+            aria-label="筛选"
+            className={cn(
+              "absolute right-1 flex size-4 items-center justify-center rounded border text-[9px] leading-none",
+              decorations.get(cell)?.filterBtn === "on" ? "border-primary bg-primary text-primary-foreground" : "bg-background text-muted-foreground",
+            )}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              const b = (e.currentTarget as HTMLElement).getBoundingClientRect();
+              onFilter(col, b.right, b.bottom + 2);
+            }}
+          >
+            ▾
+          </button>
+        )}
       </div>
     );
   };

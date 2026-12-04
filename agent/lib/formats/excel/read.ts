@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import v8 from "node:v8";
-import type { Border, ConditionalFormat, DataValidation } from "../../drafts/ops";
+import type { Border, ConditionalFormat, DataValidation, SheetFilter } from "../../drafts/ops";
 import { colLetter } from "./a1";
-import { parseBorders, parseConditional, parseDxfs, parseFreeze, parseValidations } from "./rules";
+import { parseBorders, parseConditional, parseDxfs, parseFilter, parseFreeze, parseValidations } from "./rules";
 
 export type Cell = string | number | boolean | null;
 
@@ -39,6 +39,8 @@ export type SheetGrid = {
   conditional?: ConditionalFormat[];
   /** The file's data validations of the kinds the draft can add (others are left out). */
   validations?: DataValidation[];
+  /** The AutoFilter (range and the value criteria the draft can show). */
+  filter?: SheetFilter;
 };
 
 /**
@@ -73,7 +75,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 11;
+const GRID_FORMAT = 12;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -241,6 +243,7 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
         ...(extras.freeze ? { freeze: extras.freeze } : {}),
         ...(extras.conditional ? { conditional: extras.conditional } : {}),
         ...(extras.validations ? { validations: extras.validations } : {}),
+        ...(extras.filter ? { filter: extras.filter } : {}),
       };
     }),
     definedNames: ((wb.Workbook?.Names ?? []) as { Name: string; Ref: string }[]).map((n) => ({ name: n.Name, ref: n.Ref })),
@@ -323,6 +326,8 @@ type SheetExtras = {
   freeze?: { rows: number; cols: number };
   conditional?: ConditionalFormat[];
   validations?: DataValidation[];
+  /** The AutoFilter (range and the value criteria the draft can show). */
+  filter?: SheetFilter;
 };
 
 /**
@@ -370,6 +375,10 @@ function sheetExtras(XLSX: typeof import("xlsx"), wb: import("xlsx").WorkBook): 
           dxfs ??= parseDxfs(text("xl/styles.xml"));
           const cf = parseConditional(tail, dxfs);
           if (cf.length) out.conditional = cf;
+        }
+        if (tail.includes("<autoFilter")) {
+          const filter = parseFilter(tail);
+          if (filter) out.filter = filter;
         }
         if (tail.includes("<dataValidation")) {
           const dv = parseValidations(tail);

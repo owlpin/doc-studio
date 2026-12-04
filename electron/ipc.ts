@@ -218,6 +218,9 @@ export function registerIpc(opts: {
   handle("docs:rows", (_e, docId: string, sheet: string, from: number, to: number) =>
     drafts.call("rows", docId, String(sheet), Number(from) || 0, Number(to) || 0),
   );
+  handle("docs:filterValues", (_e, docId: string, sheet: string, col: number) =>
+    drafts.call("filterValues", String(docId), String(sheet), Math.max(0, Math.floor(Number(col) || 0))),
+  );
   handle("docs:find", (_e, docId: string, sheet: string, query: string, opts?: { matchCase?: unknown; whole?: unknown }) =>
     drafts.call("find", String(docId), String(sheet), String(query).slice(0, 255), { matchCase: opts?.matchCase === true, whole: opts?.whole === true }),
   );

@@ -12,6 +12,7 @@ const bridge: DocStudioBridge = {
   preview: (docId, sheet) => ipcRenderer.invoke("docs:preview", docId, sheet),
   rows: (docId, sheet, from, to) => ipcRenderer.invoke("docs:rows", docId, sheet, from, to),
   find: (docId, sheet, query, opts) => ipcRenderer.invoke("docs:find", docId, sheet, query, opts),
+  filterValues: (docId, sheet, col) => ipcRenderer.invoke("docs:filterValues", docId, sheet, col),
   suggestions: (docId, sheet) => ipcRenderer.invoke("docs:suggestions", docId, sheet),
   compare: (spec, sheet) => ipcRenderer.invoke("docs:compare", spec, sheet),
   compareRows: (side, sheet, from, to) => ipcRenderer.invoke("docs:compareRows", side, sheet, from, to),

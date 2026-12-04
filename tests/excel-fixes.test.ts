@@ -686,3 +686,45 @@ describe("find and replace", () => {
     expect((await drafts().find(docId, "S", "北京")).total).toBe(0);
   });
 });
+
+describe("AutoFilter", () => {
+  const p = () => drafts().preview;
+  it("filters by column values, keeps criteria in the file, and clearing shows the rows again", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["销售报表"], ["地区", "数量"], ["北京", 1], ["上海", 2], ["北京", 3], [null, 4]]);
+    });
+    const vals = await drafts().filterValues(docId, "S", 0);
+    // Pinyin order (北京 bei, 上海 shang), blank last.
+    expect(vals.values).toEqual([{ text: "北京", count: 2 }, { text: "上海", count: 1 }, { text: "", count: 1 }]);
+    expect(vals.header).toBe("地区");
+
+    await add(docId, [{ kind: "filter", sheet: "S", col: 0, values: ["北京", ""] }]);
+    let pv = await p().call(drafts(), docId, "S");
+    expect(pv.filter).toEqual({ r0: 1, r1: 5, c0: 0, c1: 1, criteria: { 0: ["北京", ""] } });
+    expect(pv.hiddenRows).toEqual([3]);
+    await add(docId, [{ kind: "filter", sheet: "S", col: 1, values: ["1", "4"] }]);
+    expect((await p().call(drafts(), docId, "S")).hiddenRows).toEqual([3, 4]);
+
+    await drafts().save(docId);
+    const ws = (await openDoc(docId)).getWorksheet("S")! as any;
+    expect(ws.autoFilter).toBe("A2:B6");
+    expect([3, 4, 5, 6].map((r) => Boolean(ws.getRow(r).hidden))).toEqual([false, true, true, false]);
+    pv = await p().call(drafts(), docId, "S");
+    expect(pv.filter?.criteria).toEqual({ 0: ["北京", ""], 1: ["1", "4"] });
+    expect(pv.hiddenRows).toEqual([3, 4]);
+
+    // A row inserted above moves the filter; removing one criterion re-applies the other.
+    await add(docId, [{ kind: "insertRows", sheet: "S", at: 0, count: 1 }]);
+    await add(docId, [{ kind: "filter", sheet: "S", col: 1, values: null }]);
+    pv = await p().call(drafts(), docId, "S");
+    expect(pv.filter).toMatchObject({ r0: 2, r1: 6, criteria: { 0: ["北京", ""] } });
+    expect(pv.hiddenRows).toEqual([4]);
+
+    await add(docId, [{ kind: "clearFilter", sheet: "S" }]);
+    await drafts().save(docId);
+    expect(((await openDoc(docId)).getWorksheet("S") as any).autoFilter).toBeFalsy();
+    pv = await p().call(drafts(), docId, "S");
+    expect([pv.filter, pv.hiddenRows]).toEqual([null, []]);
+  });
+});

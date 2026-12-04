@@ -18,7 +18,8 @@ import type { CellStyle, DraftEntry, DraftFile, DraftOp } from "./ops";
 import { DraftStore } from "./store";
 import { outsideChangeNote, saveInPlace } from "./save-in-place";
 import { suggestQuestions } from "../suggest";
-import { matches, type FindOptions } from "./find";
+import { cellText, matches, type FindOptions } from "./find";
+import { detectHeaderRow } from "../formats/excel/table";
 
 export type Materialized = {
   meta: DocMeta;
@@ -460,6 +461,36 @@ export class DraftService {
     return { hits, total, rev: this.rev(m, this.cache.get(docId)?.base) };
   }
 
+  /**
+   * The values in column `col` of the filter's rows (of the table below the detected header when the
+   * sheet has no filter yet), with how many rows have each; "" for blank. Values are
+   * sorted like Excel's list (numbers, then text, blank last). At most `limit` values.
+   */
+  async filterValues(docId: string, sheet: string, col: number, limit = 5000) {
+    const m = await this.load(docId);
+    const s = this.pickSheet(m.current, sheet);
+    const r0 = s.filter ? s.filter.r0 : detectHeaderRow(s);
+    const r1 = s.filter ? Math.max(s.filter.r1, s.rows.length - 1) : s.rows.length - 1;
+    const counts = new Map<string, { n: number; v: Cell }>();
+    for (let r = r0 + 1; r <= r1 && r < s.rows.length; r++) {
+      const v = s.rows[r]![col] ?? null;
+      const t = cellText(v);
+      const x = counts.get(t);
+      if (x) x.n++;
+      else counts.set(t, { n: 1, v });
+    }
+    const values = [...counts.entries()]
+      .sort(([a, x], [b, y]) => {
+        if (a === "" || b === "") return a === "" ? 1 : b === "" ? -1 : 0;
+        if (typeof x.v === "number" && typeof y.v === "number") return x.v - y.v;
+        if (typeof x.v === "number" || typeof y.v === "number") return typeof x.v === "number" ? -1 : 1;
+        return a.localeCompare(b, "zh-CN");
+      })
+      .slice(0, limit)
+      .map(([text, { n }]) => ({ text, count: n }));
+    return { values, total: counts.size, header: s.rows[r0]?.[col] ?? null, selected: s.filter?.criteria[col] ?? null };
+  }
+
   /** Everything the preview needs for one sheet (rows: only the first window). */
   async preview(docId: string, sheet?: string) {
     const m = await this.load(docId);
@@ -481,6 +512,7 @@ export class DraftService {
       colWidths: s.colWidths ?? [],
       hiddenRows: (s.rowHidden ?? []).flatMap((x, r) => (x ? [r] : [])),
       hiddenCols: (s.colHidden ?? []).flatMap((x, c) => (x ? [c] : [])),
+      filter: s.filter ?? null,
       // [row, points] of the rows the file sets a height for, where they are now.
       rowHeights: s.rowHeights ? s.rowOrigin.flatMap((o, r) => (o !== null && s.rowHeights![o] ? [[r, s.rowHeights![o]!] as [number, number]] : [])) : [],
       merges: s.merges,

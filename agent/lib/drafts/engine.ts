@@ -3,8 +3,8 @@ import { colLetter } from "../formats/excel/a1";
 import { dateSerial, evaluateFormula, formulaRefs, OutOfBudget, Unsupported, type Workbook } from "../formats/excel/formula-eval";
 import type { Cell, SheetGrid, WorkbookGrid } from "../formats/excel/read";
 import { applyTransforms, detectHeaderRow, resolveFormula, rowSource, tableFooter, tableFromGrid } from "../formats/excel/table";
-import { replaced } from "./find";
-import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "./ops";
+import { cellText, replaced } from "./find";
+import type { CellStyle, ConditionalFormat, DataValidation, DraftOp, SheetFilter } from "./ops";
 
 /**
  * A sheet inside a draft. Besides the values it tracks provenance: rowOrigin[r] / colOrigin[c]
@@ -16,6 +16,8 @@ import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "./op
 export type SheetState = SheetGrid & {
   /** `merges` were changed by merge / unmerge ops: the saved file gets exactly these merges. */
   mergesEdited?: boolean;
+  /** `filter` was changed by filter ops: the saved file gets exactly this AutoFilter. */
+  filterEdited?: boolean;
   formulas: (Record<number, string> | undefined)[];
   /** Formatting overrides (on top of the file's style), row-aligned and moving with rows like formulas. */
   styles: (Record<number, CellStyle> | undefined)[];
@@ -299,6 +301,10 @@ export function applyOp(state: DraftState, op: DraftOp): string {
         s.rowOrigin.splice(at, op.count);
       }
       s.rowHidden = spliceFlags(s.rowHidden, at, op.kind === "insertRows" ? op.count : -op.count);
+      if (s.filter) {
+        s.filter = shiftFilter(s.filter, "row", at, op.kind === "insertRows" ? op.count : -op.count);
+        s.filterEdited = true;
+      }
       shiftAllFormulas(state, s.name, "row", at, op.kind === "insertRows" ? op.count : -op.count);
       shiftConditional(s, "row", at, op.kind === "insertRows" ? op.count : -op.count);
       shiftMerges(s, "row", at, op.kind === "insertRows" ? op.count : -op.count);
@@ -317,6 +323,10 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       if (insert) spliceAll(s.colOrigin, at, 0, new Array<null>(op.count).fill(null));
       else s.colOrigin.splice(at, op.count);
       s.colHidden = spliceFlags(s.colHidden, at, insert ? op.count : -op.count);
+      if (s.filter) {
+        s.filter = shiftFilter(s.filter, "col", at, insert ? op.count : -op.count);
+        s.filterEdited = true;
+      }
       if (s.colWidths?.length) {
         // New columns take the width of the column to their left, as the saved file does.
         const widths = [...s.colWidths];
@@ -415,6 +425,31 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       s.merges = [...kept, range];
       s.mergesEdited = true;
       return `合并 ${range}`;
+    }
+    case "filter": {
+      let f = s.filter;
+      if (!f) {
+        const h = detectHeaderRow(s);
+        f = { r0: h, r1: Math.max(h, s.rows.length - 1), c0: 0, c1: Math.max(0, s.colCount - 1), criteria: {} };
+      }
+      // As Excel's 重新应用: the range takes in rows added below it.
+      let last = s.rows.length - 1;
+      while (last > f.r1 && s.rows[last]!.every(isBlank)) last--;
+      f = { ...f, r1: Math.max(f.r1, last), c1: Math.max(f.c1, op.col), c0: Math.min(f.c0, op.col), criteria: { ...f.criteria } };
+      if (op.values) f.criteria[op.col] = [...new Set(op.values)];
+      else delete f.criteria[op.col];
+      s.filter = f;
+      s.filterEdited = true;
+      const hidden = applyFilter(s, f);
+      return op.values ? `筛选 ${colLetter(op.col)} 列（隐藏 ${hidden} 行）` : `清除 ${colLetter(op.col)} 列的筛选`;
+    }
+    case "clearFilter": {
+      const f = s.filter;
+      if (!f) return "没有筛选";
+      s.filter = undefined;
+      s.filterEdited = true;
+      s.rowHidden = s.rowHidden && trimFlags(s.rowHidden.map((x, r) => (r > f.r0 && r <= f.r1 ? undefined : x)) as boolean[]);
+      return "关闭筛选";
     }
     case "replace": {
       const opts = { matchCase: op.matchCase, whole: op.whole };
@@ -837,6 +872,13 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
     ...table.rows.map((row) => remapRecord(s.styles[rowSource.get(row)!], colMap)),
     ...footerSrc.map((r) => remapRecord(s.styles[r], colMap)),
   ];
+  // The table was rebuilt: a filter on it is turned off (the rows it hid are shown again below).
+  if (s.filter) {
+    const f = s.filter;
+    s.rowHidden = s.rowHidden && trimFlags(s.rowHidden.map((x, r) => (r > f.r0 && r <= f.r1 ? undefined : x)) as boolean[]);
+    s.filter = undefined;
+    s.filterEdited = true;
+  }
   // Hidden rows and columns follow theirs too.
   if (s.rowHidden?.length) {
     const old = s.rowHidden;
@@ -883,6 +925,43 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
 // Case-insensitive: a formula typed as =sum(a1:a3) refers to A1:A3 too.
 const REF_RE =
   /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?/iy;
+
+/** Hide the rows of the filter's range that fail a criterion, show the others; the number hidden. */
+function applyFilter(s: SheetState, f: SheetFilter): number {
+  const hidden = [...(s.rowHidden ?? [])];
+  const cols = Object.entries(f.criteria).map(([c, vs]) => [Number(c), new Set(vs)] as const);
+  let n = 0;
+  for (let r = f.r0 + 1; r <= f.r1 && r < s.rows.length; r++) {
+    const row = s.rows[r]!;
+    const show = cols.every(([c, ok]) => ok.has(cellText(row[c] ?? null)));
+    if (show) delete hidden[r];
+    else {
+      hidden[r] = true;
+      n++;
+    }
+  }
+  s.rowHidden = trimFlags(hidden);
+  return n;
+}
+
+/** The filter after inserting (delta > 0) or deleting rows / columns at `at`; undefined when its header is deleted. */
+function shiftFilter(f: SheetFilter | undefined, axis: "row" | "col", at: number, delta: number): SheetFilter | undefined {
+  if (!f) return f;
+  const span = axis === "row" ? shiftSpan(f.r0, f.r1, at, delta) : shiftSpan(f.c0, f.c1, at, delta);
+  if (!span) return undefined;
+  if (axis === "row") {
+    if (delta < 0 && at <= f.r0 && f.r0 < at - delta) return undefined; // the header row is gone
+    return { ...f, r0: span[0], r1: span[1] };
+  }
+  const criteria: Record<number, string[]> = {};
+  for (const [k, v] of Object.entries(f.criteria)) {
+    const c = Number(k);
+    if (c < at) criteria[c] = v;
+    else if (delta > 0) criteria[c + delta] = v;
+    else if (c >= at - delta) criteria[c + delta] = v;
+  }
+  return { ...f, c0: span[0], c1: span[1], criteria };
+}
 
 /** Sparse true-flags without trailing holes; undefined when none is set. */
 function trimFlags(flags: boolean[]): boolean[] | undefined {
@@ -1299,6 +1378,8 @@ function changedAreas(ops: DraftOp[]): Area[] {
       case "colWidth":
       case "hideRows":
       case "hideCols":
+      case "filter":
+      case "clearFilter":
       case "unmerge":
       case "moveSheet":
         break; // display only

@@ -4,7 +4,7 @@
  * same rules found again in ExcelJS's model, replaced when the draft changed them), so both
  * agree on which rules are "ours". A rule outside these kinds is left alone in the file.
  */
-import type { Border, ConditionalFormat, ConditionalRule, DataValidation, ValidationRule } from "../../drafts/ops";
+import type { Border, ConditionalFormat, ConditionalRule, DataValidation, SheetFilter, ValidationRule } from "../../drafts/ops";
 
 /** A conditional-format rule, from either source. `extra`: its style has parts we can't show (kept as is). */
 export type RawCfRule = { type: string; operator?: string; formulae: string[]; fill?: string; color?: string; bold?: boolean; extra?: boolean };
@@ -179,6 +179,27 @@ export function parseFreeze(headXml: string): { rows: number; cols: number } | u
   const rows = Math.round(Number(attr(pane, "ySplit") ?? 0)) || 0;
   const cols = Math.round(Number(attr(pane, "xSplit") ?? 0)) || 0;
   return rows || cols ? { rows, cols } : undefined;
+}
+
+/**
+ * The sheet's AutoFilter (the part after </sheetData>): its range, and per column the values a row
+ * may have (<filters>; "" for blank). Criteria of other kinds (custom, top 10, colors) are left out.
+ */
+export function parseFilter(tailXml: string): SheetFilter | undefined {
+  const tag = /<autoFilter\b[^>]*?(\/>|>([\s\S]*?)<\/autoFilter>)/.exec(tailXml);
+  const ref = tag ? attr(tag[0], "ref") : undefined;
+  const rect = ref ? sqrefRects(ref.includes(":") ? ref : `${ref}:${ref}`)?.[0] : undefined;
+  if (!tag || !rect) return undefined;
+  const criteria: Record<number, string[]> = {};
+  for (const fc of (tag[2] ?? "").matchAll(/<filterColumn\b[^>]*>([\s\S]*?)<\/filterColumn>/g)) {
+    const col = Number(attr(fc[0], "colId"));
+    const filters = /<filters\b[^>]*?(\/>|>([\s\S]*?)<\/filters>)/.exec(fc[1]!);
+    if (!Number.isInteger(col) || !filters) continue;
+    const values = [...(filters[2] ?? "").matchAll(/<filter\b[^>]*\/>/g)].map((f) => attr(f[0], "val") ?? "");
+    if (attr(filters[0], "blank") === "1" || attr(filters[0], "blank") === "true") values.push("");
+    criteria[rect.c0 + col] = values;
+  }
+  return { ...rect, criteria };
 }
 
 /** Our kinds of conditional formats in a sheet's XML (the part after </sheetData>). */

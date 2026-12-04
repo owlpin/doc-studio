@@ -1,6 +1,6 @@
 import type { DocMeta } from "../agent/lib/document-store";
 import type { SheetDiff } from "../agent/lib/drafts/engine";
-import type { CellStyle, ConditionalFormat, DataValidation, DraftOp } from "../agent/lib/drafts/ops";
+import type { CellStyle, ConditionalFormat, DataValidation, DraftOp, SheetFilter } from "../agent/lib/drafts/ops";
 import type { Cell } from "../agent/lib/formats/excel/read";
 import type { ExternalImport } from "./external-edit";
 import type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetWindow, WordCompare } from "../agent/lib/compare/service";
@@ -12,7 +12,7 @@ import type { WordOp, WordRenames } from "../agent/lib/drafts/word-ops";
 export type { CompareSheetTab, CompareSide, CompareSpec, ExcelCompare, SheetAlign, SheetWindow, WordCompare, WordRow };
 export type DocCompare = WordCompare | ExcelCompare;
 
-export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, SheetDiff, WordBlock, WordOp, ExternalImport };
+export type { Cell, CellStyle, ConditionalFormat, DataValidation, DocMeta, DraftOp, SheetDiff, SheetFilter, WordBlock, WordOp, ExternalImport };
 
 export type DraftInfo = {
   /** clean = no draft; draft = changes not yet written to the file. */
@@ -42,6 +42,8 @@ export type DocPreview =
       /** Hidden rows and columns (0-based). */
       hiddenRows: number[];
       hiddenCols: number[];
+      /** The AutoFilter: range and, by column, the texts shown ("" = blank). */
+      filter: SheetFilter | null;
       /** [row, height in points] of rows with a height of their own. */
       rowHeights: [number, number][];
       /** Merged ranges ("A1:C1"). */
@@ -205,6 +207,12 @@ export type DocStudioBridge = {
   preview(docId: string, sheet?: string): Promise<DocPreview>;
   /** Rows [from, to) of the sheet's current draft content (lazy loading). */
   rows(docId: string, sheet: string, from: number, to: number): Promise<SheetRows>;
+  /** A column's values for the filter list ("" = blank), with row counts; `selected`: the column's criterion, if any. */
+  filterValues(
+    docId: string,
+    sheet: string,
+    col: number,
+  ): Promise<{ values: { text: string; count: number }[]; total: number; header: Cell; selected: string[] | null }>;
   /** Cells of a sheet whose value matches `query`: [row, col] in reading order (at most 10 000; `total` counts all). */
   find(docId: string, sheet: string, query: string, opts?: { matchCase?: boolean; whole?: boolean }): Promise<{ hits: [number, number][]; total: number; rev: string }>;
   /** Questions to offer on an empty chat, made from the spreadsheet's columns (empty: use the defaults). */

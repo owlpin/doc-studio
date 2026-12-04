@@ -80,6 +80,11 @@ export const validationRuleSchema = z.discriminatedUnion("type", [
   }),
 ]);
 export type ValidationRule = z.infer<typeof validationRuleSchema>;
+/**
+ * An AutoFilter: the range (header row r0 and the rows below it to r1, columns c0..c1) and, by column,
+ * the texts a row may show there ("" stands for blank). Rows failing a criterion are hidden.
+ */
+export type SheetFilter = { r0: number; r1: number; c0: number; c1: number; criteria: Record<number, string[]> };
 export type DataValidation = { r0: number; r1: number; c0: number; c1: number; rule: ValidationRule };
 export type ConditionalFormat = ConditionalRule & { r0: number; r1: number; c0: number; c1: number };
 
@@ -189,6 +194,14 @@ export const draftOpSchema = z.discriminatedUnion("kind", [
     whole: z.boolean().optional(),
     cells: z.array(z.object({ r: z.number().int().min(0), c: z.number().int().min(0) })).optional(),
   }),
+  /**
+   * Filter by column `col`: show only rows whose text there is one of `values` ("" = blank); null
+   * removes that column's criterion. Turns the AutoFilter on (over the table below the detected
+   * header) when the sheet has none. Rows are hidden / shown again by all criteria, as Excel's 重新应用.
+   */
+  z.object({ kind: z.literal("filter"), sheet: z.string(), col: z.number().int().min(0), values: z.array(z.string()).max(100_000).nullable() }),
+  /** Turn the AutoFilter off: the rows it hid are shown again. */
+  z.object({ kind: z.literal("clearFilter"), sheet: z.string() }),
   /** Hide (or show again) rows at..at+count-1 / columns. */
   z.object({ kind: z.literal("hideRows"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1), hidden: z.boolean() }),
   z.object({ kind: z.literal("hideCols"), sheet: z.string(), at: z.number().int().min(0), count: z.number().int().min(1), hidden: z.boolean() }),

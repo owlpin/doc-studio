@@ -149,6 +149,15 @@ export async function writeDraft(opts: {
   // SUBTOTAL, XLOOKUP…) keep the value they had, which the changed cells may have made stale.
   if (wroteFormula || (wroteCell && final.sheets.some((s) => s.formulaCount > 0))) wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
   await wb.xlsx.writeFile(outPath);
+  // ExcelJS writes a filter's range only: its value criteria are added to the file.
+  const filters = final.sheets.flatMap((fs) => (fs.filter && Object.keys(fs.filter.criteria).length ? [{ name: safeSheetName(fs.name), filter: fs.filter }] : []));
+  if (filters.length) {
+    const { readFile, writeFile } = await import("node:fs/promises");
+    const { writeFilterCriteria } = await import("../formats/excel/filter-xml");
+    const written = await readFile(outPath);
+    const out = await writeFilterCriteria(written, filters);
+    if (out !== written) await writeFile(outPath, out);
+  }
   if (patching) {
     // ExcelJS drops charts: carry them over from the base file.
     const { readFile, writeFile } = await import("node:fs/promises");
@@ -308,6 +317,11 @@ function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined, 
       }
     }
   }
+  // The AutoFilter's range, where the draft has it (moved with rows and columns, or turned off).
+  if (fs.filter) {
+    const f = fs.filter;
+    ws.autoFilter = `${colLetterOf(f.c0)}${f.r0 + 1}:${colLetterOf(f.c1)}${f.r1 + 1}`;
+  } else if (fs.filterEdited) (ws as unknown as { autoFilter?: unknown }).autoFilter = undefined;
   // Hidden rows and columns: the layout moved the file's along with their rows; set the draft's.
   {
     const rowsNow = new Set<number>();
