@@ -125,7 +125,38 @@ export default function SheetSideBySide({
   useEffect(() => {
     if (!hunk) return;
     const el = scroller("right") ?? scroller("left");
-    if (el) el.scrollTo({ top: Math.max(0, hunk[0] * ROW_H - el.clientHeight / 3), behavior: "smooth" });
+    if (!el) return;
+    // Also bring the change's first changed column into view: in a narrow pane it can be off to the right.
+    let col = -1;
+    let row = -1;
+    for (const [y, x] of align.changed)
+      if (y >= hunk[0] && y <= hunk[1] && (col < 0 || x < col)) {
+        col = x;
+        row = y;
+      }
+    let left = el.scrollLeft;
+    if (col >= 0) {
+      const width = (i: number) => ("width" in columns[i]! ? (columns[i] as { width: number }).width : 120);
+      let start = 0;
+      for (let i = 1; i <= col; i++) start += width(i);
+      const w = width(col + 1);
+      const end = start + w;
+      // The row-number column stays put: the scrollable view is what is right of it.
+      const view = el.clientWidth - width(0);
+      if (start < el.scrollLeft || end > el.scrollLeft + view) {
+        if (w <= view) left = start - (view - w) / 2;
+        else {
+          // Wider than the pane (history open): show the side the value is drawn on (numbers on the right).
+          const r = align.rightRows[row]!;
+          const c = align.rightCols[col]!;
+          const info = r >= 0 && c >= 0 ? right.store.cell(r, c) : null;
+          const v = info?.loaded ? info.v : null;
+          left = typeof v === "number" ? end - view : start;
+        }
+        left = Math.max(0, left);
+      }
+    }
+    el.scrollTo({ top: Math.max(0, hunk[0] * ROW_H - el.clientHeight / 3), left, behavior: "smooth" });
     // focus[1] re-runs this for a repeated jump to the same change
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hunk, focus?.[1]]);

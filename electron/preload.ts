@@ -41,6 +41,11 @@ const bridge: DocStudioBridge = {
     ipcRenderer.on("docs:externalError", listener);
     return () => ipcRenderer.removeListener("docs:externalError", listener);
   },
+  onDocFileChanged: (cb) => {
+    const listener = (_e: unknown, docId: string) => cb(docId);
+    ipcRenderer.on("docs:fileChanged", listener);
+    return () => ipcRenderer.removeListener("docs:fileChanged", listener);
+  },
   drafts: {
     apply: (docId, label, ops, gen) => ipcRenderer.invoke("drafts:apply", docId, label, ops, gen),
     undo: (docId) => ipcRenderer.invoke("drafts:undo", docId),

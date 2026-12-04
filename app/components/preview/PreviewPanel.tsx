@@ -233,6 +233,8 @@ function PreviewPanelImpl({
 
   // Agent edits arrive as draft-file changes.
   useEffect(() => bridge?.drafts.onChanged((id) => id === docId && void load()), [docId, load]);
+  // Others replace the file itself (a chart inserted, a transform): no draft change comes for those.
+  useEffect(() => bridge?.onDocFileChanged((id) => id === docId && void load()), [docId, load]);
   // A save in Word/Excel can replace this version's file in place.
   useEffect(() => bridge?.onExternalImported((e) => e.docId === docId && void load()), [docId, load]);
 

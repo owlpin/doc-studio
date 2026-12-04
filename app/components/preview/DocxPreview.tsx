@@ -313,6 +313,8 @@ export default function DocxPreview({
   }, [reveal, blocks, onRevealed]);
   /** Where the "加入会话" button goes: just below the end of the selection, in viewport coordinates. */
   const [pinAt, setPinAt] = useState<{ x: number; y: number } | null>(null);
+  /** The selection last handed to onSelect (it stays the conversation's context until replaced). */
+  const reported = useRef<{ from: string; to: string; text: string } | null>(null);
   const report = () => {
     if (!onSelect) return;
     const sel = window.getSelection();
@@ -321,6 +323,7 @@ export default function DocxPreview({
     const b = blockIdOf(sel?.focusNode ?? null);
     if (!sel || sel.isCollapsed || !text || !a || !b) {
       setPinAt(null);
+      reported.current = null;
       return onSelect(null);
     }
     const rects = sel.getRangeAt(0).getClientRects();
@@ -328,8 +331,31 @@ export default function DocxPreview({
     setPinAt(last ? { x: last.right, y: last.bottom } : null);
     const ia = blocks.findIndex((x) => x.id === a);
     const ib = blocks.findIndex((x) => x.id === b);
-    onSelect(ia <= ib ? { from: a, to: b, text } : { from: b, to: a, text });
+    reported.current = ia <= ib ? { from: a, to: b, text } : { from: b, to: a, text };
+    onSelect(reported.current);
   };
+  // The content changed under the selection (an undo, the AI rewriting it): if the selected text is
+  // gone, drop it, so the conversation isn't handed text the document no longer has.
+  useEffect(() => {
+    const s = reported.current;
+    const root = articleRef.current;
+    if (!s || !root || !onSelect) return;
+    const raf = requestAnimationFrame(() => {
+      const ia = blocks.findIndex((x) => x.id === s.from);
+      const ib = blocks.findIndex((x) => x.id === s.to);
+      const squeeze = (t: string) => t.replace(/\s+/g, "");
+      let have = "";
+      if (ia >= 0 && ib >= ia)
+        for (const blk of blocks.slice(ia, ib + 1)) have += root.querySelector(`[data-block-id="${CSS.escape(blk.id)}"]`)?.textContent ?? "";
+      if (have && squeeze(have).includes(squeeze(s.text))) return;
+      reported.current = null;
+      setPinAt(null);
+      onSelect(null);
+    });
+    return () => cancelAnimationFrame(raf);
+    // only when the content changes; onSelect is a fresh closure each render
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [blocks]);
   const staticBlocks = () => blocks.map((b) => (b.type === "opaque" && b.hidden ? null : <BlockView key={b.id} block={b} images={images} numbers={numbers} />));
   const page = (
     <div className={print ? undefined : "min-h-0 flex-1 overflow-y-auto bg-muted/40 px-4 py-6"} onScroll={pinAt ? () => setPinAt(null) : undefined}>

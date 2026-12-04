@@ -252,6 +252,11 @@ export type DocStudioBridge = {
   clientApp(docId: string): Promise<{ name: string | null; icon: string | null } | null>;
   onExternalImported(cb: (info: ExternalImport) => void): () => void;
   onExternalError(cb: (message: string) => void): () => void;
+  /**
+   * A document's file was replaced in the workspace without going through its draft (the agent
+   * inserting a chart, an undo…): an open preview of it reloads.
+   */
+  onDocFileChanged(cb: (docId: string) => void): () => void;
   drafts: {
     /**
      * A manual edit in the spreadsheet or document preview (ops of the document's format). Shown at

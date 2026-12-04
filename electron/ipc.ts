@@ -388,13 +388,16 @@ export async function watchDocs(store: DocumentStore, onDocSaved?: (docId: strin
     const f = String(filename ?? "");
     // A document's meta.json is rewritten whenever its file is replaced.
     const id = /^(d_[a-z0-9]+)[\\/]meta\.json$/.exec(f)?.[1];
-    if (id && onDocSaved) {
+    if (id) {
       clearTimeout(saved.get(id));
       saved.set(
         id,
         setTimeout(() => {
           saved.delete(id);
-          onDocSaved(id);
+          onDocSaved?.(id);
+          // Tools that replace the file directly (excel_chart, transforms…) leave no draft change
+          // behind: without this an open preview keeps showing the old content.
+          for (const w of BrowserWindow.getAllWindows()) w.webContents.send("docs:fileChanged", id);
         }, 300),
       );
     }

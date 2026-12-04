@@ -103,6 +103,7 @@ export default function CompareView({
   const idKey = ids.join(",");
   useEffect(() => bridge?.drafts.onChanged((id) => idKey.split(",").includes(id) && void load()), [idKey, load]);
   useEffect(() => bridge?.onExternalImported((e) => idKey.split(",").includes(e.docId) && void load()), [idKey, load]);
+  useEffect(() => bridge?.onDocFileChanged((id) => idKey.split(",").includes(id) && void load()), [idKey, load]);
 
   const hunks = data ? (data.kind === "word" ? data.hunks : data.align.hunks) : [];
   // Start over when the set of changes changes (new content or another sheet). A cheap
