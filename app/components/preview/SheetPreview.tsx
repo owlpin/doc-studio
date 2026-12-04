@@ -14,7 +14,7 @@ import {
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, Search, TableCellsMerge, TableCellsSplit, Underline, Grid2x2, WrapText, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, Search, TableCellsMerge, TableCellsSplit, Grid2x2, WrapText } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff, type SheetFilter } from "@/lib/bridge";
@@ -846,17 +846,8 @@ export default function SheetPreview({
         const desc = action === "sortDesc";
         return onEdit([{ kind: "sortRows", col: c, desc }], `按 ${colLetter(c)} 列${desc ? "降序" : "升序"}排序`);
       }
-      // As Excel's 冻结窗格: the rows above and the columns left of the clicked cell stay in view.
-      case "freezeHere": {
-        const rows = menu.r ?? 0;
-        const cols = menu.c ?? 0;
-        if (!rows && !cols) return;
-        return onEdit([{ kind: "freeze", rows, cols }], `冻结至 ${addr(rows, cols)} 左上方`);
-      }
       case "freezeTop":
         return onEdit([{ kind: "freeze", rows: 1, cols: 0 }], "冻结首行");
-      case "freezeFirstCol":
-        return onEdit([{ kind: "freeze", rows: 0, cols: 1 }], "冻结首列");
       case "unfreeze":
         return onEdit([{ kind: "freeze", rows: 0, cols: 0 }], "取消冻结");
       case "filterCol":
@@ -992,7 +983,6 @@ export default function SheetPreview({
       if (!editable) return;
       if (k === "b") applyFormat({ bold: !activeStyle?.bold }, activeStyle?.bold ? "取消加粗" : "加粗");
       else if (k === "i") applyFormat({ italic: !activeStyle?.italic }, activeStyle?.italic ? "取消斜体" : "斜体");
-      else if (k === "u") applyFormat({ underline: !activeStyle?.underline }, activeStyle?.underline ? "取消下划线" : "下划线");
       else return;
       e.preventDefault();
       e.cancel?.();
@@ -1273,8 +1263,7 @@ function menuItems(
   if (m.c !== null) items.push(["-", ""], ["sortAsc", "按此列升序排序"], ["sortDesc", "按此列降序排序"], ["filterCol", "按此列筛选…"]);
   if (filtered) items.push(["clearFilter", "关闭筛选"]);
   items.push(["-", ""]);
-  if (m.r !== null && m.c !== null && (m.r > 0 || m.c > 0)) items.push(["freezeHere", "冻结到此单元格左上方"]);
-  items.push(["freezeTop", "冻结首行"], ["freezeFirstCol", "冻结首列"]);
+  items.push(["freezeTop", "冻结首行"]);
   if (frozen) items.push(["unfreeze", "取消冻结"]);
   return items;
 }
@@ -1340,7 +1329,6 @@ function FormulaBar({
   );
 }
 
-const FONT_NAMES = ["等线", "宋体", "黑体", "微软雅黑", "楷体", "仿宋", "Arial", "Calibri", "Times New Roman"];
 const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 36, 48];
 const COLORS = ["000000", "595959", "C00000", "E36C09", "BF8F00", "00B050", "0070C0", "7030A0"];
 const FILLS = ["FFF2CC", "FCE4D6", "E2EFDA", "DDEBF7", "EDE7F6", "F2F2F2", "FFFF00", "FFC7CE"];
@@ -1457,17 +1445,6 @@ function FormatBar({
           <Icon />
         </button>
       ))}
-      {(
-        [
-          ["top", AlignVerticalJustifyStart, "顶端对齐"],
-          ["middle", AlignVerticalJustifyCenter, "垂直居中"],
-          ["bottom", AlignVerticalJustifyEnd, "底端对齐"],
-        ] as const
-      ).map(([a, Icon, label]) => (
-        <button key={a} type="button" title={label} disabled={disabled} className={btn(style?.valign === a)} onClick={() => onApply({ valign: a }, label)}>
-          <Icon />
-        </button>
-      ))}
       <button type="button" title="自动换行" disabled={disabled} className={btn(Boolean(style?.wrap))} onClick={() => onApply({ wrap: !style?.wrap }, style?.wrap ? "取消自动换行" : "自动换行")}>
         <WrapText />
       </button>
@@ -1491,21 +1468,6 @@ function FormatBar({
       </select>
       <span className="mx-1 h-4 w-px bg-border" />
       <select
-        title="字体"
-        disabled={disabled}
-        className="h-6 max-w-24 rounded bg-transparent px-1 text-xs outline-none hover:bg-accent disabled:opacity-40"
-        value={style?.fontName ?? ""}
-        onChange={(e) => onApply({ fontName: e.target.value || null }, `字体「${e.target.value || "默认"}」`)}
-      >
-        <option value="">默认字体</option>
-        {FONT_NAMES.map((f) => (
-          <option key={f} value={f}>
-            {f}
-          </option>
-        ))}
-        {style?.fontName && !FONT_NAMES.includes(style.fontName) && <option value={style.fontName}>{style.fontName}</option>}
-      </select>
-      <select
         title="字号"
         disabled={disabled}
         className="h-6 rounded bg-transparent px-1 text-xs outline-none hover:bg-accent disabled:opacity-40"
@@ -1520,9 +1482,6 @@ function FormatBar({
             </option>
           ))}
       </select>
-      <button type="button" title={`下划线（${MOD}U）`} disabled={disabled} className={btn(Boolean(style?.underline))} onClick={() => onApply({ underline: !style?.underline }, style?.underline ? "取消下划线" : "下划线")}>
-        <Underline />
-      </button>
       <div className="relative">
         <button type="button" title="边框" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "border" ? null : "border")}>
           <Grid2x2 />

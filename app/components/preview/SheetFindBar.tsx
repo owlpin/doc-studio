@@ -2,7 +2,6 @@
 import { ChevronDown, ChevronUp, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { bridge } from "@/lib/bridge";
-import { cn } from "@/lib/utils";
 
 export type ReplaceRequest = { find: string; with: string; matchCase: boolean; whole: boolean; cells?: { r: number; c: number }[] };
 
@@ -32,8 +31,9 @@ export function SheetFindBar({
   const [query, setQuery] = useState("");
   const [by, setBy] = useState("");
   const [showReplace, setShowReplace] = useState(replaceMode);
-  const [matchCase, setMatchCase] = useState(false);
-  const [whole, setWhole] = useState(false);
+  // Not offered (rarely needed in these sheets): text is matched anywhere, ignoring case.
+  const matchCase = false;
+  const whole = false;
   const [found, setFound] = useState<{ hits: [number, number][]; total: number } | null>(null);
   const [at, setAt] = useState(-1);
   /** The match at `at` was gone to (else the next Enter goes to it rather than past it). */
@@ -99,7 +99,6 @@ export function SheetFindBar({
   };
 
   const count = !query ? "" : !found ? "…" : found.total === 0 ? "无结果" : `${at + 1} / ${found.total}${found.total > found.hits.length ? "+" : ""}`;
-  const toggle = (on: boolean) => cn("rounded px-1.5 py-0.5 text-xs hover:bg-accent", on && "bg-accent text-foreground");
   const field = "h-6 w-48 rounded border bg-background px-2 text-xs outline-none focus:border-ring";
 
   return (
@@ -139,12 +138,6 @@ export function SheetFindBar({
         </button>
         <button type="button" title="下一个（回车）" className="rounded p-0.5 hover:bg-accent disabled:opacity-40" disabled={!found?.hits.length} onClick={() => go(at + 1)}>
           <ChevronDown className="size-3.5" />
-        </button>
-        <button type="button" title="区分大小写" className={toggle(matchCase)} onClick={() => setMatchCase((x) => !x)}>
-          Aa
-        </button>
-        <button type="button" title="单元格完全匹配" className={toggle(whole)} onClick={() => setWhole((x) => !x)}>
-          整格
         </button>
         <button type="button" title="关闭（Esc）" className="ml-auto rounded p-0.5 hover:bg-accent" onClick={onClose}>
           <X className="size-3.5" />
