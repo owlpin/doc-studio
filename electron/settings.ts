@@ -27,6 +27,8 @@ import { API_PROVIDER_INFO, apiProviderInfo, keyHint, normalizeBaseURL, redactKe
 import { readKey, removeKey, saveKey } from "./api-keys";
 import { OWLPIN_MODEL, owlpinExpired } from "../agent/lib/owlpin";
 import { subscriptionsFile } from "../agent/lib/paths";
+import { systemSummary } from "./diagnostics";
+import { logDir } from "./log";
 import { isStoreApp } from "./store-app";
 import type { ApiProfileView, ModelOption, SettingsView, SignInState, TestResult, UsageView } from "./bridge-types";
 
@@ -77,6 +79,8 @@ export async function settingsView(opts: { isDev: boolean; workspace: string; ap
     workspace: opts.workspace,
     settingsPath: subscriptionsFile(),
     appVersion: opts.appVersion,
+    system: systemSummary(),
+    logsPath: logDir(),
   };
 }
 

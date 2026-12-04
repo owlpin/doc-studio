@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import path from "node:path";
+import { pipeToLog } from "./log";
 import { childEnv } from "./security-policy";
 
 export type EveServer = { baseUrl: string; token: string; stop: () => Promise<void> };
@@ -67,7 +68,8 @@ export async function startEve({
   const child = utilityProcess.fork(entry, [], {
     cwd, // workflow state lives under <cwd>/.eve
     serviceName: "doc-studio-eve",
-    stdio: "inherit",
+    // Output goes to eve.log (and still to the terminal in development).
+    stdio: "pipe",
     // Packaged: without dev switches (EVE_DEV, VERCEL*, NODE_OPTIONS, DOC_STUDIO_* overrides) from the shell.
     env: {
       ...childEnv(process.env, env, app.isPackaged),
@@ -78,6 +80,11 @@ export async function startEve({
       NITRO_PORT: String(port),
     },
   });
+
+  const echo = !app.isPackaged;
+  pipeToLog(child.stdout, "eve", "eve", "info", echo ? process.stdout : undefined);
+  pipeToLog(child.stderr, "eve", "eve", "error", echo ? process.stderr : undefined);
+  child.once("exit", (code) => console.log(`[doc-studio] eve server exited (code ${code})`));
 
   const baseUrl = `http://${host}:${port}`;
   try {

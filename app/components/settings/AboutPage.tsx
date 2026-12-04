@@ -1,9 +1,9 @@
-import { ArrowDownToLine, Check, Copy, ExternalLink, FolderOpen, Loader2, RefreshCw, RotateCw } from "lucide-react";
+import { ArrowDownToLine, Check, Copy, ExternalLink, FileArchive, FolderOpen, Loader2, RefreshCw, RotateCw } from "lucide-react";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { installUpdate, useUpdate } from "@/hooks/useUpdate";
 import { bridge, type SettingsView } from "@/lib/bridge";
-import { FEEDBACK_URL } from "../../../electron/links";
+import { feedbackUrl } from "../../../electron/links";
 
 /** Where users reach the developer (feedback, buying credits). */
 const CONTACT_EMAIL = "moxxo@qq.com";
@@ -26,9 +26,20 @@ export function AboutPage({ view }: { view: SettingsView }) {
           <div className="flex items-start gap-2">
             <span className="min-w-0 flex-1 text-muted-foreground">遇到问题或有建议，欢迎告诉我们</span>
             <Button asChild variant="ghost" size="sm" className="-my-1 h-7 shrink-0">
-              <a href={FEEDBACK_URL} target="_blank" rel="noreferrer">
+              <a href={feedbackUrl(view.appVersion, view.system)} target="_blank" rel="noreferrer">
                 <ExternalLink /> 填写反馈
               </a>
+            </Button>
+          </div>
+        </Row>
+        <Row label="诊断信息">
+          <DiagnosticsRow />
+        </Row>
+        <Row label="日志">
+          <div className="flex items-start gap-2">
+            <code className="min-w-0 flex-1 text-xs break-all text-muted-foreground">{view.logsPath}</code>
+            <Button variant="ghost" size="sm" className="-my-1 h-7 shrink-0" onClick={() => void bridge?.revealLogs()}>
+              <FolderOpen /> 打开
             </Button>
           </div>
         </Row>
@@ -102,6 +113,33 @@ function UpdateRow() {
           </Button>
         )
       )}
+    </div>
+  );
+}
+
+function DiagnosticsRow() {
+  const [state, setState] = useState<{ busy?: boolean; saved?: string; error?: string }>({});
+  const run = async () => {
+    setState({ busy: true });
+    try {
+      const saved = await bridge?.exportDiagnostics();
+      setState(saved ? { saved } : {});
+    } catch (e) {
+      setState({ error: (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "") });
+    }
+  };
+  return (
+    <div className="flex items-start gap-2">
+      <span className={state.error ? "min-w-0 flex-1 break-words text-destructive" : "min-w-0 flex-1 text-muted-foreground"}>
+        {state.error
+          ? `导出失败：${state.error}`
+          : state.saved
+            ? "已导出，填写反馈时把这个 zip 作为附件上传"
+            : "出问题时导出日志和系统信息，附在反馈里。不包含文档、对话和账号密钥"}
+      </span>
+      <Button variant="ghost" size="sm" className="-my-1 h-7 shrink-0" disabled={state.busy} onClick={() => void run()}>
+        {state.busy ? <Loader2 className="animate-spin" /> : <FileArchive />} 导出
+      </Button>
     </div>
   );
 }

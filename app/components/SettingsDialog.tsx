@@ -1,4 +1,4 @@
-import { Bot, Info, type LucideIcon } from "lucide-react";
+import { Bot, Info, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -6,6 +6,7 @@ import { bridge, type SettingsView } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
 import { AboutPage } from "./settings/AboutPage";
 import { ModelPage } from "./settings/ModelPage";
+import { PrivacyPage } from "./settings/PrivacyPage";
 import { type SettingsTab, useOwlpinBalance } from "./settings/shared";
 
 export type { SettingsTab };
@@ -13,6 +14,7 @@ export type { SettingsTab };
 const TABS: { id: SettingsTab; label: string; icon: LucideIcon }[] = [
   { id: "model", label: "模型", icon: Bot },
   { id: "about", label: "关于", icon: Info },
+  { id: "privacy", label: "隐私与协议", icon: ShieldCheck },
 ];
 
 export function SettingsDialog({
@@ -48,7 +50,8 @@ export function SettingsDialog({
 
   const description: Record<SettingsTab, React.ReactNode> = {
     model: "选择对话使用的模型来源，同一时间只用其中一个。",
-    about: "版本、更新与本机数据位置。",
+    about: "版本、更新、反馈与本机数据位置。",
+    privacy: "你的文件和数据去了哪里，以及使用 Doc Studio 的约定。",
   };
 
   return (
@@ -97,8 +100,10 @@ export function SettingsDialog({
                   <p className="text-sm text-muted-foreground">加载中…</p>
                 ) : id === "model" ? (
                   <ModelPage view={view} balance={balance} onChanged={onChanged} />
-                ) : (
+                ) : id === "about" ? (
                   <AboutPage view={view} />
+                ) : (
+                  <PrivacyPage />
                 )}
               </div>
             </TabsContent>

@@ -21,6 +21,7 @@ export function WelcomeDialog({
   onImport,
   onTour,
   onSkip,
+  onOpenPrivacy,
 }: {
   open: boolean;
   /** Nothing signed in yet: offer that first. */
@@ -31,6 +32,7 @@ export function WelcomeDialog({
   onImport: () => void;
   onTour: () => void;
   onSkip: () => void;
+  onOpenPrivacy: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -95,6 +97,14 @@ export function WelcomeDialog({
             跳过
           </Button>
         </div>
+
+        <p className="text-[11px] leading-snug text-muted-foreground">
+          你的文件保存在本机；向 AI 提问时，问题和相关的文档内容会发给你选择的模型服务处理。使用即表示你同意
+          <button type="button" className="mx-0.5 underline underline-offset-2 hover:text-foreground" onClick={onOpenPrivacy}>
+            《隐私说明》和《用户协议》
+          </button>
+          。
+        </p>
       </DialogContent>
     </Dialog>
   );

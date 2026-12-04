@@ -7,6 +7,8 @@ import { IMPORT_FILTERS, IMPORTABLE_EXTENSIONS, REFERENCE_FILTERS } from "../age
 import type { CompareSide, CompareSpec, DocPreview } from "./bridge-types";
 import { DraftsClient } from "./drafts-client";
 import { clientAppFor } from "./client-app";
+import { exportDiagnostics } from "./diagnostics";
+import { logDir } from "./log";
 import { ExternalEditor } from "./external-edit";
 import { LinkedFiles } from "./linked-files";
 import * as owlpin from "./owlpin-account";
@@ -35,6 +37,17 @@ async function shrinkImage(store: DocumentStore, meta: DocMeta): Promise<DocMeta
   } finally {
     await rm(tmp, { force: true });
   }
+}
+
+/** App state for the diagnostics zip: which kind of model source is active and how many documents there are (no names). */
+export async function diagnosticsExtra(store: DocumentStore): Promise<Record<string, unknown>> {
+  const view = await settings.settingsView({ isDev: false, workspace: store.root, appVersion: app.getVersion() }).catch(() => null);
+  const docs = await store.list().catch(() => []);
+  return {
+    modelSource: view?.active ?? null,
+    modelError: view?.activeError ?? null,
+    documents: { total: docs.length, byExtension: docs.reduce<Record<string, number>>((n, d) => ((n[d.ext] = (n[d.ext] ?? 0) + 1), n), {}) },
+  };
 }
 
 export function registerIpc(opts: {
@@ -327,6 +340,11 @@ export function registerIpc(opts: {
   handle("workspace:reveal", async () => {
     await mkdir(store.docsDir, { recursive: true });
     await shell.openPath(store.root);
+  });
+  handle("diagnostics:export", async () => exportDiagnostics(await diagnosticsExtra(store)));
+  handle("logs:reveal", async () => {
+    await mkdir(logDir(), { recursive: true });
+    await shell.openPath(logDir());
   });
 
   const view = () => settings.settingsView({ isDev: opts.isDev, workspace: store.root, appVersion: app.getVersion() });

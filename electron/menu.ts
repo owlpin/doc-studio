@@ -1,11 +1,12 @@
 import { app, BrowserWindow, Menu, type MenuItemConstructorOptions, shell } from "electron";
-import type { MenuCommand } from "./bridge-types";
-import { CREDITS_SHOP_URL, FEEDBACK_URL, OWLPIN_BILLING_URL } from "./links";
+import type { MenuCommand, SettingsPage } from "./bridge-types";
+import { systemSummary } from "./diagnostics";
+import { CREDITS_SHOP_URL, feedbackUrl, OWLPIN_BILLING_URL } from "./links";
 import { isStoreApp } from "./store-app";
 import { checkNow } from "./updater";
 
 /** Ask the focused window's renderer to open Settings (optionally on a page). */
-function openSettings(page?: "about") {
+function openSettings(page?: SettingsPage) {
   const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
   if (!win) return;
   if (win.isMinimized()) win.restore();
@@ -28,7 +29,7 @@ function sendCommand(cmd: MenuCommand) {
 }
 
 /** Native menu: Settings on ⌘, (Ctrl+, elsewhere) plus the standard Edit/View/Window roles. */
-export function installMenu({ isDev }: { isDev: boolean }) {
+export function installMenu({ isDev, onExportDiagnostics }: { isDev: boolean; onExportDiagnostics: () => void }) {
   const isMac = process.platform === "darwin";
   const settingsItem: MenuItemConstructorOptions = { id: "settings", label: "设置…", accelerator: "CmdOrCtrl+,", click: () => openSettings() };
   const updateItem: MenuItemConstructorOptions = { id: "checkUpdates", label: "检查更新…", click: checkForUpdates };
@@ -126,7 +127,11 @@ export function installMenu({ isDev }: { isDev: boolean }) {
         { type: "separator" },
         { label: "充值积分…", click: () => void shell.openExternal(OWLPIN_BILLING_URL) },
         { label: "购买积分兑换码…", click: () => void shell.openExternal(CREDITS_SHOP_URL) },
-        { label: "意见反馈…", click: () => void shell.openExternal(FEEDBACK_URL) },
+        { type: "separator" },
+        { label: "意见反馈…", click: () => void shell.openExternal(feedbackUrl(app.getVersion(), systemSummary())) },
+        { label: "导出诊断信息…", click: onExportDiagnostics },
+        { type: "separator" },
+        { id: "privacy", label: "隐私说明与用户协议", click: () => openSettings("privacy") },
       ],
     },
   ];

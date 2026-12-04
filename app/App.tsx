@@ -391,8 +391,8 @@ export function App() {
     }
   }, [flash]);
   const onImport = useCallback(() => void importDialog(), [importDialog]);
-  const openSettings = useCallback(() => {
-    setSettingsTab("model");
+  const openSettings = useCallback((tab: SettingsTab = "model") => {
+    setSettingsTab(tab);
     setSettingsOpen(true);
   }, []);
 
@@ -546,7 +546,7 @@ export function App() {
                 onImport={onImport}
                 onNew={startNewFile}
                 onRemove={onRemove}
-                onSettings={openSettings}
+                onSettings={() => openSettings()}
                 activity={activity}
                 actions={rowActions}
                 onOpenInClient={onOpenInClient}
@@ -576,7 +576,7 @@ export function App() {
                   onRevealSelection={revealSelection}
                   onRetoken={retokened}
                   needsModel={needsModel}
-                  onOpenSettings={openSettings}
+                  onOpenSettings={() => openSettings()}
                   onOpenDoc={openFromChat}
                   takePendingFocus={takePendingFocus}
                   onSwitchSession={switchSession}
@@ -636,7 +636,8 @@ export function App() {
           // Hidden while signing in from it (Settings opens on top), back once that closes.
           open={onboarding === "welcome" && !settingsOpen}
           needsModel={needsModel}
-          onSignIn={openSettings}
+          onSignIn={() => openSettings()}
+          onOpenPrivacy={() => openSettings("privacy")}
           onTrySamples={trySamples}
           onImport={() => {
             endOnboarding();

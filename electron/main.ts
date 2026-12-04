@@ -5,8 +5,11 @@ import { pathToFileURL } from "node:url";
 import { DocumentStore } from "../agent/lib/document-store";
 import { APP_NAME } from "../agent/lib/paths";
 import { startKeyBroker } from "./api-keys";
+import { installCrashHandlers, installCrashReporter } from "./crash";
 import { startEve, type EveServer } from "./eve-process";
-import { registerIpc, watchDocs } from "./ipc";
+import { exportDiagnostics } from "./diagnostics";
+import { diagnosticsExtra, registerIpc, watchDocs } from "./ipc";
+import { installConsoleLog } from "./log";
 import { installMenu } from "./menu";
 import { exportPdf } from "./pdf-export";
 import { RENDERER_CSP } from "./security-policy";
@@ -15,6 +18,9 @@ import { appWorkspace } from "./store-app";
 import { initUpdater, updateUrlOverride, updatesEnabled } from "./updater";
 
 app.setName(APP_NAME);
+// Logs and crash capture first (the log folder is named after the app): see log.ts and crash.ts.
+installConsoleLog();
+installCrashReporter();
 
 // Bundled to dist/electron/main.mjs; the project root is two levels up.
 const projectRoot = path.resolve(import.meta.dirname, "..", "..");
@@ -25,6 +31,7 @@ const devUrl = devEnv("DOC_STUDIO_DEV_URL"); // set by `npm run dev`
 const appUrl = devUrl ?? "app://doc-studio/";
 
 const smoke = devEnv("DOC_STUDIO_SMOKE") === "1"; // `npm run smoke`: headless end-to-end check
+installCrashHandlers({ quiet: smoke });
 
 // One instance at a time: a second one (the icon clicked again on Windows) would share the workspace,
 // the eve runtime and the Owlpin sign-in with the first, each watching and writing the same files.
@@ -230,7 +237,16 @@ app.whenReady().then(async () => {
     // First-launch samples: shipped as extraResources (electron-builder.yml), read from the repo in development.
     samplesDir: app.isPackaged ? path.join(process.resourcesPath, "samples") : path.join(projectRoot, "resources", "samples"),
   });
-  installMenu({ isDev: Boolean(devUrl) });
+  installMenu({
+    isDev: Boolean(devUrl),
+    onExportDiagnostics: () =>
+      void diagnosticsExtra(store)
+        .then(exportDiagnostics)
+        .catch((error) => {
+          console.error("[doc-studio] exporting diagnostics:", error);
+          dialog.showErrorBox("导出诊断信息失败", (error as Error).message);
+        }),
+  });
   // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
   initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(updateUrlOverride())) && !devEnv("DOC_STUDIO_EXPORT_PDF") });
   await watchDocs(store, ipc.onDocSaved);
