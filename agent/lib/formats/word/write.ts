@@ -4,6 +4,7 @@ import { isInline, isMarker } from "./model";
 import { ALIGN, openDocx } from "./read";
 import { builtinStyleXml } from "./template";
 import {
+  descendants,
   elements,
   isW,
   parseXml,
@@ -64,6 +65,7 @@ export async function writeDocx(opts: { base: string | Buffer; initial: WordDoc;
   if (opts.final.length === 0 || opts.final.at(-1)!.type === "table") body.appendChild(wEl(dom, "p"));
   if (sectPr) body.appendChild(sectPr);
 
+  dropStaleTextFills(body);
   pkg.zip.file("word/document.xml", serialize(x, dom));
   await w.saveParts();
   const buf = await pkg.zip.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
@@ -72,6 +74,20 @@ export async function writeDocx(opts: { base: string | Buffer; initial: WordDoc;
 }
 
 /** Schema order of `<w:tcPr>` children. */
+/**
+ * A theme-color `w14:textFill` beside a plain `w:color` is left over from a color set without it (by
+ * earlier versions of this writer, or an editor that doesn't know w14): Word and WPS would paint the
+ * old theme color. Whoever writes a theme fill also names the theme color on `w:color`.
+ */
+function dropStaleTextFills(body: Element) {
+  for (const rPr of descendants(body, W_NS, "rPr")) {
+    const color = wChild(rPr, "color");
+    if (!color || color.hasAttributeNS(W_NS, "themeColor")) continue;
+    for (const c of elements(rPr))
+      if (c.namespaceURI === W14_NS && c.localName === "textFill" && descendants(c, W14_NS, "schemeClr").length) rPr.removeChild(c);
+  }
+}
+
 /**
  * The formatting a draft gave to all of a paragraph's text: every text run now has the same value, and
  * at least one was changed to it. Underline, strike-through and highlight stay off the mark (they would

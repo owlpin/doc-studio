@@ -213,4 +213,17 @@ describe("word fixes", () => {
     const xml = await documentXml(await writeDocx({ base: file, initial: doc, final: state }));
     expect(xml).toContain(`<w:rPr><w:strike w:val="0"/></w:rPr>`);
   });
+
+  it("saving repairs text whose color was set over a theme textFill, in paragraphs the edit left alone", async () => {
+    const fill = `<w14:textFill xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w14:solidFill><w14:schemeClr w14:val="accent6"/></w14:solidFill></w14:textFill>`;
+    const stale = `<w:p><w:r><w:rPr>${fill}<w:color w:val="595959"/></w:rPr><w:t>数量</w:t></w:r></w:p>`;
+    const themed = `<w:p><w:r><w:rPr><w:color w:val="F79646" w:themeColor="accent6"/>${fill}</w:rPr><w:t>密</w:t></w:r></w:p>`;
+    const file = await docx(stale + themed + P("其他"));
+    const doc = await parse(file);
+    const state = structuredClone(doc.blocks);
+    applyWordOps(state, [{ kind: "replace", ids: ["b2"], find: "其他", replace: "别的" }]);
+    const xml = await documentXml(await writeDocx({ base: file, initial: doc, final: state }));
+    expect(xml).toContain(`<w:rPr><w:color w:val="595959"/></w:rPr>`);
+    expect(xml).toMatch(/<w:color w:val="F79646" w:themeColor="accent6"\/><w14:textFill/);
+  });
 });
