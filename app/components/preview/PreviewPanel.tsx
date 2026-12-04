@@ -241,6 +241,11 @@ function PreviewPanelImpl({
   /** The preview of a document edited through a draft. */
   const drafted = excel ?? word;
   const mode = drafted?.draft.mode ?? "clean";
+  /**
+   * AI changes still being written: what the side-by-side view compares. The user's own edits wait in
+   * the draft too (about 1.5 s, see drafts-worker) but are not reviewed, so they never open it.
+   */
+  const reviewable = Boolean(drafted && mode !== "clean" && drafted.draft.entries.some((e) => e.author === "agent"));
   const sheetName = excel?.sheet;
   useEffect(() => onSelectionChange(null), [doc?.id, sheetName, onSelectionChange]);
 
@@ -471,7 +476,7 @@ function PreviewPanelImpl({
       } else if (cmd === "toggleSplit") {
         // A history comparison is always side by side.
         if (picked) return;
-        if (drafted && mode !== "clean") setSplit(!split);
+        if (reviewable) setSplit(!split);
         else flash("没有修改可以对比");
       }
     },
@@ -522,7 +527,7 @@ function PreviewPanelImpl({
               </IconButton>
             </>
           )}
-          {drafted && mode !== "clean" && !picked && drafted.draft.entries.some((e) => e.author === "agent") && (
+          {reviewable && !picked && (
             <IconButton label={`${split ? "切换为内联视图" : "左右并排对比修改"}（${MOD}\\）`} onClick={() => setSplit(!split)}>
               <Columns2 className={cn(split && "text-primary")} />
             </IconButton>
@@ -699,7 +704,7 @@ function PreviewPanelImpl({
                 onClose={() => setHistorySel(null)}
               />
             </Suspense>
-          ) : split && drafted && mode !== "clean" && !error ? (
+          ) : split && reviewable && !error ? (
             <Suspense fallback={null}>
               <CompareView
                 spec={{ kind: "draft", docId: doc.id }}
