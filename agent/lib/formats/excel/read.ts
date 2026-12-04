@@ -2,9 +2,9 @@ import { randomBytes } from "node:crypto";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import v8 from "node:v8";
-import type { ConditionalFormat, DataValidation } from "../../drafts/ops";
+import type { Border, ConditionalFormat, DataValidation } from "../../drafts/ops";
 import { colLetter } from "./a1";
-import { parseConditional, parseDxfs, parseFreeze, parseValidations } from "./rules";
+import { parseBorders, parseConditional, parseDxfs, parseFreeze, parseValidations } from "./rules";
 
 export type Cell = string | number | boolean | null;
 
@@ -56,6 +56,8 @@ export type FileStyle = {
   /** Wrap text; vertical alignment when set. */
   wrap?: boolean;
   valign?: "top" | "middle" | "bottom";
+  /** The sides with a line. */
+  border?: Border;
 };
 
 export type WorkbookGrid = {
@@ -68,7 +70,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 9;
+const GRID_FORMAT = 10;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -266,7 +268,7 @@ function fileStyle(cell: XlsxCell): FileStyle | undefined {
 }
 type Ssf = typeof import("xlsx").SSF;
 
-type Xf = { fontId?: number; alignment?: { horizontal?: string; vertical?: string; wrapText?: boolean | string | number } };
+type Xf = { fontId?: number; borderId?: number | string; alignment?: { horizontal?: string; vertical?: string; wrapText?: boolean | string | number } };
 type Font = {
   bold?: boolean | number;
   italic?: boolean | number;
@@ -277,8 +279,10 @@ type Font = {
 };
 
 /** Alignment, bold, italic and an explicit color from a cell style (the default font is ignored). */
-function xfStyle(xf: Xf, fonts: Font[]): FileStyle | undefined {
+function xfStyle(xf: Xf, fonts: Font[], borders: (Border | undefined)[]): FileStyle | undefined {
   const o: FileStyle = {};
+  const border = xf.borderId !== undefined ? borders[Number(xf.borderId)] : undefined;
+  if (border) o.border = border;
   const h = xf.alignment?.horizontal;
   if (h === "left" || h === "center" || h === "right") o.align = h;
   const v = xf.alignment?.vertical;
@@ -323,7 +327,8 @@ function sheetExtras(XLSX: typeof import("xlsx"), wb: import("xlsx").WorkBook): 
   const text = (p: string) => bytes(p)?.toString("utf8") ?? "";
   try {
     const styles = (wb as { Styles?: { CellXf?: Xf[]; Fonts?: Font[] } }).Styles;
-    const byXf = (styles?.CellXf ?? []).map((xf) => xfStyle(xf, styles?.Fonts ?? []));
+    const borders = parseBorders(text("xl/styles.xml"));
+    const byXf = (styles?.CellXf ?? []).map((xf) => xfStyle(xf, styles?.Fonts ?? [], borders));
     const anyXf = byXf.some(Boolean);
     let dxfs: ReturnType<typeof parseDxfs> | undefined;
     const targets = new Map<string, string>();

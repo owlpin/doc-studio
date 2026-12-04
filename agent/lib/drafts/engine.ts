@@ -172,6 +172,8 @@ function mergeStyle(prev: CellStyle | undefined, change: CellStyle): CellStyle |
   for (const [k, v] of Object.entries(change) as [keyof CellStyle, unknown][]) {
     if (k === "clear") continue;
     if (v === null) delete out[k];
+    // Border sides add up: setting the bottom keeps the top set before.
+    else if (k === "border") out.border = { ...out.border, ...(v as CellStyle["border"]) };
     else if (v !== undefined) (out as Record<string, unknown>)[k] = v;
   }
   return Object.keys(out).length ? out : undefined;

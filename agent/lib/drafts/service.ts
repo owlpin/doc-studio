@@ -412,7 +412,11 @@ export class DraftService {
         for (const [c, style] of Object.entries(own)) {
           // 清除格式 hides the file's formatting too.
           const { clear, ...rest } = style;
-          row.set(Number(c), clear ? rest : { ...row.get(Number(c)), ...rest });
+          const file = row.get(Number(c));
+          row.set(
+            Number(c),
+            clear ? rest : { ...file, ...rest, ...(rest.border && file?.border ? { border: { ...file.border, ...rest.border } } : {}) },
+          );
         }
       for (const [c, style] of row) if (Object.keys(style).length) styles.push([r, c, style]);
     }

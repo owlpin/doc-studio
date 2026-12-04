@@ -14,7 +14,7 @@ import {
   type Rectangle,
   type Theme,
 } from "@glideapps/glide-data-grid";
-import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, TableCellsMerge, TableCellsSplit, Underline, WrapText, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, TableCellsMerge, TableCellsSplit, Underline, Grid2x2, WrapText, AlignVerticalJustifyStart, AlignVerticalJustifyCenter, AlignVerticalJustifyEnd } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff } from "@/lib/bridge";
@@ -23,6 +23,7 @@ import { hexOf, CHUNK, darkTheme, FONT, formatValue, lightTheme, parseInput, sam
 import { cn } from "@/lib/utils";
 import { fillSeries, type Series } from "./fillSeries";
 import { wrapLines } from "./cellText";
+import { BORDER_KINDS, borderOps, type BorderKind } from "./sheetBorders";
 import { copiedBlock, pasteFormats, rememberCopy } from "./sheetClipboard";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
@@ -49,7 +50,38 @@ const heightToPx = (pt: number) => Math.max(8, Math.round((pt * 4) / 3) + 14);
 /** Pixel size of a font size in points: the default 11 pt is the grid's 13 px. */
 const fontPx = (pt: number | null | undefined) => (pt ? Math.max(6, Math.round((pt * 13) / 11)) : 13);
 /** Extra drawing for a cell the grid returned (see drawCell), keyed by the cell object. */
-const decorations = new WeakMap<GridCell, { underline?: boolean; wrap?: boolean; valign?: "top" | "middle" | "bottom"; custom: boolean }>();
+const decorations = new WeakMap<
+  GridCell,
+  { underline?: boolean; wrap?: boolean; valign?: "top" | "middle" | "bottom"; custom: boolean; border?: CellStyle["border"] }
+>();
+
+/** Draws the cell's border lines just inside its edges (the grid's own lines are on the edges). */
+function drawBorder(ctx: CanvasRenderingContext2D, rect: Rectangle, border: NonNullable<CellStyle["border"]>, fallback: string) {
+  const sides = [
+    ["top", rect.x, rect.y, rect.x + rect.width, rect.y],
+    ["bottom", rect.x, rect.y + rect.height, rect.x + rect.width, rect.y + rect.height],
+    ["left", rect.x, rect.y, rect.x, rect.y + rect.height],
+    ["right", rect.x + rect.width, rect.y, rect.x + rect.width, rect.y + rect.height],
+  ] as const;
+  for (const [side, x0, y0, x1, y1] of sides) {
+    const b = border[side];
+    if (!b || b === "none") continue;
+    const w = b.style === "thick" ? 3 : b.style === "medium" || b.style === "double" ? 2 : 1;
+    // Inset by half the width (plus the grid line) so the line stays in this cell.
+    const inset = w / 2 + (side === "top" || side === "left" ? 0 : 1);
+    const dx = side === "left" ? inset : side === "right" ? -inset : 0;
+    const dy = side === "top" ? inset : side === "bottom" ? -inset : 0;
+    ctx.save();
+    ctx.strokeStyle = b.color ? `#${b.color}` : fallback;
+    ctx.lineWidth = w;
+    ctx.setLineDash(b.style === "dashed" ? [4, 2] : b.style === "dotted" ? [1, 2] : []);
+    ctx.beginPath();
+    ctx.moveTo(x0 + dx, y0 + dy);
+    ctx.lineTo(x1 + dx, y1 + dy);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
 /** Excel's sheet size: a paste stops at its edge. */
 const MAX_ROWS = 1_048_576;
 const MAX_COLS = 16_384;
@@ -304,8 +336,15 @@ export default function SheetPreview({
       };
       // Wrapped or top / bottom aligned text is drawn by drawCell; underline too.
       const custom = Boolean(style?.wrap || (style?.valign && style.valign !== "middle"));
-      if (shown && (custom || style?.underline))
-        decorations.set(out, { underline: style?.underline ?? undefined, wrap: style?.wrap ?? undefined, valign: style?.valign ?? undefined, custom });
+      const border = style?.border && Object.values(style.border).some((b) => b && b !== "none") ? style.border : undefined;
+      if ((shown && (custom || style?.underline)) || border)
+        decorations.set(out, {
+          underline: (shown && style?.underline) || undefined,
+          wrap: style?.wrap ?? undefined,
+          valign: style?.valign ?? undefined,
+          custom: Boolean(shown) && custom,
+          border,
+        });
       return out;
     },
     // tick: re-render when fetched chunks arrive
@@ -320,6 +359,8 @@ export default function SheetPreview({
     if (!deco?.custom) drawContent();
     if (!deco || args.cell.kind !== GridCellKind.Text) return;
     const { ctx, rect, theme } = args;
+    if (deco.border) drawBorder(ctx, rect, deco.border, dark ? "#d4d4d4" : "#000000");
+    if (!deco.custom && !deco.underline) return;
     const pad = theme.cellHorizontalPadding;
     const size = Number(/(\d+(?:\.\d+)?)px/.exec(theme.baseFontStyle)?.[1] ?? 13);
     ctx.save();
@@ -353,7 +394,7 @@ export default function SheetPreview({
       }
     });
     ctx.restore();
-  }, []);
+  }, [dark]);
 
   // Copy needs every selected row, including ones never scrolled into view.
   const getCellsForSelection = useCallback(
@@ -741,6 +782,13 @@ export default function SheetPreview({
     },
     [selection, editable, onEdit],
   );
+  const applyBorder = useCallback(
+    (kind: BorderKind, label: string) => {
+      if (!selection || !editable || !onEdit) return;
+      onEdit(borderOps(selection, kind), `${label} ${rangeLabel(selection)}`);
+    },
+    [selection, editable, onEdit],
+  );
   /** The selection overlaps a merged range (the merge button then undoes it). */
   const selectionMerged = useMemo(
     () => !!selection && mergeRects.some((m) => m.r0 <= selection.r1 && m.r1 >= selection.r0 && m.c0 <= selection.c1 && m.c1 >= selection.c0),
@@ -817,7 +865,7 @@ export default function SheetPreview({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      {editable && <FormatBar style={activeStyle} disabled={!selection} onApply={applyFormat} merged={selectionMerged} onMerge={toggleMerge} />}
+      {editable && <FormatBar style={activeStyle} disabled={!selection} onApply={applyFormat} merged={selectionMerged} onMerge={toggleMerge} onBorder={applyBorder} />}
       <FormulaBar
         address={activeInfo?.address ?? ""}
         raw={activeInfo?.raw ?? ""}
@@ -1083,15 +1131,17 @@ function FormatBar({
   onApply,
   merged,
   onMerge,
+  onBorder,
 }: {
   style?: CellStyle;
   disabled: boolean;
   onApply: (s: CellStyle, what: string) => void;
+  onBorder: (kind: BorderKind, label: string) => void;
   /** The selection has merged cells: the merge button undoes them. */
   merged: boolean;
   onMerge: () => void;
 }) {
-  const [open, setOpen] = useState<"color" | "fill" | null>(null);
+  const [open, setOpen] = useState<"color" | "fill" | "border" | null>(null);
   useEffect(() => {
     if (!open) return;
     const close = () => setOpen(null);
@@ -1240,6 +1290,28 @@ function FormatBar({
       <button type="button" title={`下划线（${MOD}U）`} disabled={disabled} className={btn(Boolean(style?.underline))} onClick={() => onApply({ underline: !style?.underline }, style?.underline ? "取消下划线" : "下划线")}>
         <Underline />
       </button>
+      <div className="relative">
+        <button type="button" title="边框" disabled={disabled} className={btn(false)} onPointerDown={(e) => e.stopPropagation()} onClick={() => setOpen(open === "border" ? null : "border")}>
+          <Grid2x2 />
+        </button>
+        {open === "border" && (
+          <div className="absolute top-7 left-0 z-50 w-max rounded-md border bg-popover p-1 text-xs shadow-md" onPointerDown={(e) => e.stopPropagation()}>
+            {BORDER_KINDS.map(([kind, label]) => (
+              <button
+                key={kind}
+                type="button"
+                className="block w-full rounded px-2 py-1 text-left hover:bg-accent"
+                onClick={() => {
+                  setOpen(null);
+                  onBorder(kind, label);
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
       <button type="button" title={merged ? "取消合并单元格" : "合并后居中"} disabled={disabled} className={btn(merged)} onClick={onMerge}>
         {merged ? <TableCellsSplit /> : <TableCellsMerge />}
       </button>

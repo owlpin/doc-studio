@@ -349,6 +349,15 @@ function applyStyles(ws: Worksheet, fs: SheetState, bs: SheetState | undefined, 
         cell.alignment = rest;
       } else if (st.wrap) cell.alignment = { ...cell.alignment, wrapText: true };
       if (st.valign) cell.alignment = { ...cell.alignment, vertical: st.valign };
+      if (st.border) {
+        const border = { ...(st.clear ? {} : cell.border) } as Record<string, unknown>;
+        for (const side of ["top", "right", "bottom", "left"] as const) {
+          const b = st.border[side];
+          if (b === "none") delete border[side];
+          else if (b) border[side] = { style: b.style, ...(b.color ? { color: { argb: `FF${b.color.toUpperCase()}` } } : {}) };
+        }
+        cell.border = border as NonNullable<Style["border"]>;
+      }
       if (st.numFmt) cell.numFmt = st.numFmt;
     }
   });

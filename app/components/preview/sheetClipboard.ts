@@ -46,6 +46,18 @@ function fullStyle(st: CellStyle | undefined): CellStyle {
     fill: st?.fill ?? "none",
     align: st?.align ?? "general",
     numFmt: st?.numFmt ?? "General",
+    underline: st?.underline ?? false,
+    wrap: st?.wrap ?? false,
+    // Size, font and vertical alignment only when the copied cell has them (no "default" to set otherwise).
+    ...(st?.fontSize ? { fontSize: st.fontSize } : {}),
+    ...(st?.fontName ? { fontName: st.fontName } : {}),
+    ...(st?.valign ? { valign: st.valign } : {}),
+    border: {
+      top: st?.border?.top ?? "none",
+      right: st?.border?.right ?? "none",
+      bottom: st?.border?.bottom ?? "none",
+      left: st?.border?.left ?? "none",
+    },
   };
 }
 
@@ -58,7 +70,13 @@ function plain(st: CellStyle | undefined | null): boolean {
     (!st.color || st.color === "auto") &&
     (!st.fill || st.fill === "none") &&
     (!st.align || st.align === "general") &&
-    (!st.numFmt || st.numFmt === "General")
+    (!st.numFmt || st.numFmt === "General") &&
+    !st.underline &&
+    !st.wrap &&
+    !st.fontSize &&
+    !st.fontName &&
+    !st.valign &&
+    !Object.values(st.border ?? {}).some((b) => b && b !== "none")
   );
 }
 

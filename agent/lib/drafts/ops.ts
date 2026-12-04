@@ -9,6 +9,21 @@ import { transformOpSchema } from "../formats/excel/schemas";
 const cellValue = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
 const hex = z.string().regex(/^[0-9A-Fa-f]{6}$/, "颜色用 6 位十六进制，如 FF0000");
+/** One side of a cell's border: a line, or "none" for no line there. */
+export const borderSideSchema = z.union([
+  z.literal("none"),
+  z.object({ style: z.enum(["thin", "medium", "thick", "dashed", "dotted", "double"]), color: hex.optional() }),
+]);
+export type BorderSide = z.infer<typeof borderSideSchema>;
+/** Border sides set on a cell; sides left out keep what they have. */
+export const borderSchema = z.object({
+  top: borderSideSchema.optional(),
+  right: borderSideSchema.optional(),
+  bottom: borderSideSchema.optional(),
+  left: borderSideSchema.optional(),
+});
+export type Border = z.infer<typeof borderSchema>;
+
 /**
  * Formatting applied on top of the file's own style. `null` removes that override (back to the
  * file's style); `clear: true` resets the cell to no formatting at all, like Excel's 清除格式.
@@ -26,6 +41,7 @@ export const cellStyleSchema = z.object({
   underline: z.boolean().nullable().optional().describe("下划线"),
   wrap: z.boolean().nullable().optional().describe("自动换行"),
   valign: z.enum(["top", "middle", "bottom"]).nullable().optional().describe("垂直对齐"),
+  border: borderSchema.nullable().optional().describe("边框：各边 {style: thin|medium|thick|dashed|dotted|double, color?} 或 none（去掉该边）；没给的边不变"),
 });
 export type CellStyle = Omit<z.infer<typeof cellStyleSchema>, "clear"> & { clear?: true };
 

@@ -4,7 +4,7 @@
  * same rules found again in ExcelJS's model, replaced when the draft changed them), so both
  * agree on which rules are "ours". A rule outside these kinds is left alone in the file.
  */
-import type { ConditionalFormat, ConditionalRule, DataValidation, ValidationRule } from "../../drafts/ops";
+import type { Border, ConditionalFormat, ConditionalRule, DataValidation, ValidationRule } from "../../drafts/ops";
 
 /** A conditional-format rule, from either source. `extra`: its style has parts we can't show (kept as is). */
 export type RawCfRule = { type: string; operator?: string; formulae: string[]; fill?: string; color?: string; bold?: boolean; extra?: boolean };
@@ -107,6 +107,32 @@ const rgbOf = (tag: string | undefined) => {
   const rgb = tag ? attr(tag, "rgb") : undefined;
   return rgb && /^([0-9A-Fa-f]{2})?[0-9A-Fa-f]{6}$/.test(rgb) ? rgb.slice(-6).toUpperCase() : undefined;
 };
+
+/**
+ * The cell borders of styles.xml (<borders>, indexed by an xf's borderId): the sides with a line.
+ * A color given as RGB is kept; theme / indexed colors show as the default.
+ */
+export function parseBorders(stylesXml: string): (Border | undefined)[] {
+  const block = /<borders\b[^>]*>([\s\S]*?)<\/borders>/.exec(stylesXml)?.[1];
+  if (!block) return [];
+  const styles = new Set(["thin", "medium", "thick", "dashed", "dotted", "double"]);
+  const aliases: Record<string, BorderLine> = { hair: "dotted", mediumDashed: "dashed", dashDot: "dashed", mediumDashDot: "dashed", dashDotDot: "dotted", mediumDashDotDot: "dotted", slantDashDot: "dashed" };
+  return [...block.matchAll(/<border\b[^>]*\/>|<border\b[^>]*>([\s\S]*?)<\/border>/g)].map((m) => {
+    const body = m[1] ?? "";
+    const out: Border = {};
+    for (const side of ["top", "right", "bottom", "left"] as const) {
+      const tag = new RegExp(`<${side}\\b[^>]*?(?:/>|>([\\s\\S]*?)</${side}>)`).exec(body);
+      const style = tag ? attr(tag[0], "style") : undefined;
+      if (!style || style === "none") continue;
+      const line = styles.has(style) ? (style as BorderLine) : aliases[style];
+      if (!line) continue;
+      const color = rgbOf(/<color\b[^>]*\/>/.exec(tag![1] ?? "")?.[0]);
+      out[side] = color ? { style: line, color } : { style: line };
+    }
+    return Object.keys(out).length ? out : undefined;
+  });
+}
+type BorderLine = Exclude<Border["top"], "none" | undefined>["style"];
 
 /** A differential style (styles.xml <dxf>) as the parts a conditional format can show. */
 type Dxf = Pick<RawCfRule, "fill" | "color" | "bold" | "extra">;

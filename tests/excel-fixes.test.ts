@@ -609,3 +609,29 @@ describe("wrap, vertical alignment and row heights", () => {
     expect((await drafts().preview(docId, "S")).rowHeights).toEqual([[2, 40]]);
   });
 });
+
+describe("borders", () => {
+  const styleAt = async (docId: string, r: number, c: number) =>
+    (await drafts().preview(docId, "S")).styles.find(([sr, sc]) => sr === r && sc === c)?.[2];
+
+  it("shows the file's borders, adds sides, and none removes a side from the file", async () => {
+    const docId = await importWorkbook((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["a", "b"], ["c", "d"]]);
+      ws.getCell("A1").border = { top: { style: "thin", color: { argb: "FFFF0000" } }, bottom: { style: "medium" } };
+    });
+    expect((await styleAt(docId, 0, 0))?.border).toEqual({ top: { style: "thin", color: "FF0000" }, bottom: { style: "medium" } });
+
+    // Sides add up across ops; the file's sides stay unless named.
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 0, style: { border: { left: { style: "thin" } } } }]);
+    await add(docId, [{ kind: "format", sheet: "S", r0: 0, r1: 0, c0: 0, c1: 0, style: { border: { bottom: "none", right: { style: "dashed" } } } }]);
+    expect((await styleAt(docId, 0, 0))?.border).toMatchObject({ top: { style: "thin" }, left: { style: "thin" }, right: { style: "dashed" }, bottom: "none" });
+    await drafts().save(docId);
+    const b = (await openDoc(docId)).getWorksheet("S")!.getCell("A1").border;
+    expect(b.top).toMatchObject({ style: "thin", color: { argb: "FFFF0000" } });
+    expect(b.left).toMatchObject({ style: "thin" });
+    expect(b.right).toMatchObject({ style: "dashed" });
+    expect(b.bottom?.style).toBeUndefined();
+    expect((await styleAt(docId, 0, 0))?.border).toEqual({ top: { style: "thin", color: "FF0000" }, left: { style: "thin" }, right: { style: "dashed" } });
+  });
+});
