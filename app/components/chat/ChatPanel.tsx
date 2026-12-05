@@ -15,7 +15,7 @@ import { isMac, MOD, modOnly } from "@/lib/keys";
 import { InputHistory, type Snap } from "@/lib/input-history";
 import { bridge, type DocMeta } from "@/lib/bridge";
 import { type ContextSelection, insertToken, type PinnedSelection, retoken, sentSelections, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep, withoutTokens } from "@/lib/selections";
-import { DOC_DRAG_TYPE, docToken, type FileRef, groupDocs, type MentionRef, mentionQuery, resolveMentions, startMention } from "@/lib/mentions";
+import { DOC_DRAG_TYPE, docToken, type FileRef, groupDocs, type MentionRef, mentionQuery, resolveMentions, resolveTypedTokens, startMention } from "@/lib/mentions";
 import { type Activity, activityOf, cachedEvents, cacheEvents } from "@/lib/background-sessions";
 import { listGroupSessions, loadGroupSession, saveGroupSession, type SessionEntry, sessionGone, titleGroupSession } from "@/lib/saved-session";
 import { pendingIndicator } from "@/lib/turn-activity";
@@ -555,12 +555,16 @@ export function ChatPanel({
       agent.send(t).catch((error: unknown) => console.warn("[doc-studio] sending failed", error));
       return;
     }
-    // `[文件名]` / `[路径]` tokens in the order they appear, then any `@文件名` typed by hand.
-    const tokenRefs: MentionRef[] = fileRefs
-      .map((r) => ({ r, at: from.indexOf(r.token) }))
-      .filter((x) => x.at >= 0)
+    // `[文件名]` / `[路径]` tokens in the order they appear (picked, or a document's name typed by hand), then
+    // any `@文件名` typed by hand.
+    const picked = fileRefs
+      .map((r) => ({ at: from.indexOf(r.token), docId: r.doc.id, name: r.doc.name, format: r.doc.format, token: r.token, ...(r.doc.external ? { external: true as const } : {}) }))
+      .filter((x) => x.at >= 0);
+    const typed = resolveTypedTokens(from, docs).filter((t) => !picked.some((p) => p.token === t.token));
+    const tokenRefs: MentionRef[] = [...picked, ...typed]
       .sort((a, b) => a.at - b.at)
-      .map(({ r }) => ({ docId: r.doc.id, name: r.doc.name, format: r.doc.format, token: r.token, ...(r.doc.external ? { external: true as const } : {}) }));
+      .filter((r, i, all) => all.findIndex((o) => o.docId === r.docId) === i)
+      .map(({ at: _at, ...ref }) => ref);
     refsRef.current = [...tokenRefs, ...resolveMentions(t, docs).filter((m) => !tokenRefs.some((r) => r.docId === m.docId))];
     selectionsRef.current = sentSelections(pinned, from, selection);
     lastSent.current = { text: t, refs: refsRef.current, selections: selectionsRef.current };

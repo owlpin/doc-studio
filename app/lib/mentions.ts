@@ -117,6 +117,23 @@ export function splitMentions(text: string, docs: MentionDoc[], picked?: Readonl
   return out;
 }
 
+/**
+ * `[文件名]` tokens typed by hand (not inserted by the picker) that name a workspace document, in the order they
+ * appear: they look like references in the message, so they are sent as ones. Of several documents with the
+ * name, the newest.
+ */
+export function resolveTypedTokens(text: string, docs: MentionDoc[]): (MentionRef & { at: number })[] {
+  const refs: (MentionRef & { at: number })[] = [];
+  for (const m of text.matchAll(FILE_TOKEN_PATTERN)) {
+    const name = m[0].slice(1, -1);
+    const doc = docs
+      .filter((d) => d.name === name && !d.external)
+      .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))[0];
+    if (doc) refs.push({ docId: doc.id, name: doc.name, format: doc.format, token: m[0], at: m.index });
+  }
+  return refs;
+}
+
 /** The documents a message refers to, in order, without duplicates. */
 export function resolveMentions(text: string, docs: MentionDoc[], picked?: ReadonlyMap<string, string>): MentionRef[] {
   const seen = new Set<string>();

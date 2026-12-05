@@ -297,3 +297,35 @@ describe("third round: low-priority findings", () => {
     expect(log[0]).toContain("无法转换");
   });
 });
+
+describe("Word rewrite of a list item", () => {
+  it("drops the number or bullet copied from word_read, keeps one the text really starts with", async () => {
+    const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+    const { paraText } = await import("../agent/lib/formats/word/model");
+    const p = (id: string, text: string, list?: object) => ({ type: "p", id, role: "p", runs: [{ t: text, m: {} }], ...(list ? { list } : {}) });
+    const state: any[] = [
+      p("b0", "所有资料须经审核", { ordered: true, level: 0, numId: "7" }),
+      p("b1", "演示设备提前调试", { ordered: false, level: 0 }),
+      p("b2", "2026 年计划", { ordered: true, level: 0, numId: "7" }),
+      p("b3", "1. 手写的编号", { ordered: true, level: 0, numId: "7" }),
+      p("b4", "**重点**提示", { ordered: false, level: 0 }),
+      p("b5", "普通段落"),
+    ];
+    applyWordOps(state, [
+      { kind: "rewrite", id: "b0", text: "1. 所有对外资料必须经市场部审核后方可发布。" },
+      { kind: "rewrite", id: "b1", text: "- 演示设备须提前一天调试。" },
+      { kind: "rewrite", id: "b2", text: "2026 年度计划" },
+      { kind: "rewrite", id: "b3", text: "1. 手写的编号（改）" },
+      { kind: "rewrite", id: "b4", text: "**重点**提示（改）" },
+      { kind: "rewrite", id: "b5", text: "1. 不是列表" },
+    ]);
+    expect(state.map((b) => paraText(b))).toEqual([
+      "所有对外资料必须经市场部审核后方可发布。",
+      "演示设备须提前一天调试。",
+      "2026 年度计划",
+      "1. 手写的编号（改）",
+      "重点提示（改）",
+      "1. 不是列表",
+    ]);
+  });
+});

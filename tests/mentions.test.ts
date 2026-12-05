@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { docToken, fileToken, FILE_TOKEN_PATTERN, groupDocs, insertMention, mentionQuery, resolveMentions, splitMentions, startMention } from "../app/lib/mentions";
+import { docToken, fileToken, FILE_TOKEN_PATTERN, groupDocs, insertMention, mentionQuery, resolveMentions, resolveTypedTokens, splitMentions, startMention } from "../app/lib/mentions";
 
 const docs = [
   { id: "d_a", name: "销售.xlsx", format: "excel", createdAt: "2026-01-01" },
@@ -63,6 +63,22 @@ describe("mentions", () => {
       { text: "看 " },
       { doc: docs[3], text: "@销售.xlsx" },
       { text: " 的数据" },
+    ]);
+  });
+});
+
+describe("resolveTypedTokens", () => {
+  it("sends a typed [文件名] naming a document as a reference, the newest of the same name", () => {
+    const docs = [
+      { id: "d_a", name: "销售.xlsx", format: "excel", createdAt: "2026-01-01" },
+      { id: "d_b", name: "销售.xlsx", format: "excel", createdAt: "2026-02-01" },
+      { id: "d_c", name: "通知.docx", format: "word" },
+      { id: "d_x", name: "外部.csv", format: "excel", external: true },
+    ];
+    const refs = resolveTypedTokens("[通知.docx] 和 [销售.xlsx] 对一下，[不存在.xlsx] [外部.csv]", docs);
+    expect(refs.map((r) => [r.docId, r.token])).toEqual([
+      ["d_c", "[通知.docx]"],
+      ["d_b", "[销售.xlsx]"],
     ]);
   });
 });

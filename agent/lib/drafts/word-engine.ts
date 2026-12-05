@@ -437,6 +437,20 @@ function matchNeighbors(state: WordState, start: number, count: number) {
 
 // ---- ops ----
 
+/** The marker word_read shows before a list item (`1.`, `-`); Word numbers the item itself. */
+const NUMBER_MARKER = /^\s*\d{1,3}[.、．)）]\s*/;
+const BULLET_MARKER = /^\s*(?:[-•·]|\*(?=\s))\s+/;
+
+/**
+ * A list item's new text without the marker the model copied from word_read: Word adds the number or
+ * bullet, so a written one shows twice ("1. 1. …"). Kept when the paragraph's own text starts with one.
+ */
+function withoutListMarker(p: Para, text: string): string {
+  if (!p.list) return text;
+  const marker = p.list.ordered ? NUMBER_MARKER : BULLET_MARKER;
+  return marker.test(paraText(p)) ? text : text.replace(marker, "");
+}
+
 export function applyWordOps(state: WordState, ops: WordOp[]): string[] {
   return ops.map((op) => applyOp(state, op));
 }
@@ -445,7 +459,7 @@ function applyOp(state: WordState, op: WordOp): string {
   switch (op.kind) {
     case "rewrite": {
       const { i, p } = findPara(state, op.id, "改写");
-      state[i] = rewritePara(p, parseInlineMarkup(op.text), op.dropInline);
+      state[i] = rewritePara(p, parseInlineMarkup(withoutListMarker(p, op.text)), op.dropInline);
       return `改写 ${op.id}`;
     }
     case "replace": {

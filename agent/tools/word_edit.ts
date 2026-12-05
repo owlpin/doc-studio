@@ -18,7 +18,7 @@ const editSchema = z.discriminatedUnion("action", [
   z.object({
     action: z.literal("rewrite"),
     id: z.string().describe("段落块 id"),
-    text: z.string().describe("改写后的完整段落文字：**粗体**、*斜体*、↵ 段内换行；原有的 ⟦…⟧ 占位符必须原样保留"),
+    text: z.string().describe("改写后的完整段落文字：**粗体**、*斜体*、↵ 段内换行；原有的 ⟦…⟧ 占位符必须原样保留。编号列表 / 项目符号的序号（word_read 里显示的 1. 或 -）由 Word 自动生成，不要写进来"),
     dropInline: z.boolean().optional().describe("确实要删掉段落中的图片/脚注等对象时设为 true"),
   }),
   z.object({

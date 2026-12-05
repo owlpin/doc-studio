@@ -76,6 +76,30 @@ export function sanitizeMarkdownHtml(html: string): string {
   return purify.sanitize(html, PURIFY) as string;
 }
 
+/**
+ * `**粗体**` next to full-width punctuation. marked (4.x) counts only ASCII punctuation when deciding whether `**`
+ * opens or closes bold, so `完成率 **86.7%**（…）` or `是 **264.7%**，` stayed as literal asterisks. This takes
+ * `**…**` (no line break or `*` inside, no space just inside the markers) as bold wherever it starts; anything
+ * else falls through to marked's own rules.
+ */
+marked.use({
+  extensions: [
+    {
+      name: "cjkStrong",
+      level: "inline",
+      start: (src: string) => {
+        const i = src.indexOf("**");
+        return i < 0 ? undefined : i;
+      },
+      tokenizer(src: string) {
+        const m = /^\*\*(?![\s*])([^*\n]*?[^\s*])\*\*(?!\*)/.exec(src);
+        if (!m) return undefined;
+        return { type: "strong", raw: m[0], text: m[1]!, tokens: this.lexer.inlineTokens(m[1]!) };
+      },
+    },
+  ],
+});
+
 /** Markdown (gfm, line breaks kept) to sanitized HTML. */
 export function renderMarkdown(md: string): string {
   if (!md.trim()) return "";
