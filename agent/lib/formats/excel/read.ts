@@ -4,6 +4,7 @@ import path from "node:path";
 import v8 from "node:v8";
 import type { Border, ConditionalFormat, DataValidation, SheetFilter } from "../../drafts/ops";
 import { colLetter } from "./a1";
+import { arrayFormula } from "./array-formula";
 import { parseBorders, parseConditional, parseDxfs, parseFilter, parseFreeze, parseValidations } from "./rules";
 
 export type Cell = string | number | boolean | null;
@@ -75,7 +76,7 @@ const cache = new Map<string, { mtimeMs: number; size: number; wb: WorkbookGrid;
 /** Cells kept in memory across cached workbooks (a 200k × 8 sheet is 1.6M cells, ~150 MB); the newest is always kept. */
 const CELL_BUDGET = 2_000_000;
 /** Bump when the parsed shape changes, so stale on-disk caches are ignored. */
-const GRID_FORMAT = 12;
+const GRID_FORMAT = 13;
 /** Only persist parses slow enough to be worth it. */
 const PERSIST_MIN_MS = 300;
 
@@ -189,7 +190,9 @@ async function parseWorkbook(filePath: string): Promise<WorkbookGrid> {
             if (!cell) continue;
             if (cell.f) {
               formulaCount++;
-              (formulas[r] ??= {})[c] = cell.f;
+              // An array formula (its anchor cell; the others of its range hold values): see array-formula.
+              const range = typeof cell.F === "string" ? XLSX.utils.decode_range(cell.F) : undefined;
+              (formulas[r] ??= {})[c] = range ? arrayFormula(cell.f, range.e.r - range.s.r + 1, range.e.c - range.s.c + 1) : cell.f;
               for (const ref of sheetRefs(cell.f)) refs.add(ref);
             }
             row[c] = csv ? csvCellValue(cell, XLSX.SSF, date1904) : cellValue(cell, XLSX.SSF, date1904);
@@ -269,6 +272,8 @@ type XlsxCell = {
   w?: string;
   z?: string | number;
   f?: string;
+  /** The range of the array formula the cell is in. */
+  F?: string;
   /** With cellStyles: the cell's fill (SheetJS reads fills, not fonts or alignment). */
   s?: { patternType?: string; fgColor?: { rgb?: string } };
 };

@@ -4,13 +4,14 @@ import { cn } from "@/lib/utils";
 import { diffText } from "../../../agent/lib/formats/word/diff";
 import { colLetter } from "./rangeLabel";
 import { formatValue } from "./sheetShared";
+import { displayFormula } from "../../../agent/lib/formats/excel/array-formula";
 
 type Changes = ExcelCompare["changes"];
 type Entry = Changes["entries"][number];
 /** A whole row added or removed (TS doesn't narrow these through the nested JSX conditions below). */
 type RowEntry = Extract<Entry, { kind: "added" | "removed" }>;
 
-const show = (v: Cell, f?: string) => (f ? `=${f}${v !== null && v !== "" ? `  → ${formatValue(v)}` : ""}` : formatValue(v));
+const show = (v: Cell, f?: string) => (f ? `${displayFormula(f)}${v !== null && v !== "" ? `  → ${formatValue(v)}` : ""}` : formatValue(v));
 
 /**
  * Excel changes as a list (fits a narrow panel): each changed row with its cells' old and new

@@ -5,6 +5,7 @@ import { colLetter, parseRange, rangeRef } from "../lib/formats/excel/a1";
 import type { CellStyle, ConditionalFormat, DataValidation } from "../lib/drafts/ops";
 import { findSheet } from "../lib/formats/excel/read";
 import { docIdSchema, sheetSchema } from "../lib/formats/excel/schemas";
+import { displayFormula } from "../lib/formats/excel/array-formula";
 
 /** Columns per read: a whole wide sheet (100+ columns × 500 rows) would flood the model's context. */
 const MAX_COLS = 50;
@@ -47,7 +48,7 @@ export default defineTool({
       const f = grid.formulas?.[r];
       if (f)
         for (const [c, text] of Object.entries(f))
-          if (Number(c) >= full.c0 && Number(c) <= c1 && formulas.length < 50) formulas.push(`${colLetter(Number(c))}${r + 1}: =${text}`);
+          if (Number(c) >= full.c0 && Number(c) <= c1 && formulas.length < 50) formulas.push(`${colLetter(Number(c))}${r + 1}: ${displayFormula(text)}`);
     }
     return {
       sheet: grid.name,

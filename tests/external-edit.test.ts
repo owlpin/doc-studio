@@ -51,6 +51,10 @@ async function until(cond: () => boolean, ms = 5000) {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+async function writeAndReturn(file: string, bytes: Buffer) {
+  await writeFile(file, bytes);
+  return file;
+}
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** What a client does on save: write a temp file next to the document, then rename it over. */
@@ -118,6 +122,28 @@ describe("open in the desktop client", () => {
     expect(errors[0]).toMatch(/AI 的修改正在写入/);
     expect(events).toHaveLength(2);
     await word.drop(id);
+    ed.close();
+  });
+
+  it("opening again imports a client save not imported yet before it makes a new copy", async () => {
+    const src = path.join(dir, "再开.docx");
+    await makeSampleDocx(src);
+    const id = (await store.importFile(src)).id;
+    const events: ExternalImport[] = [];
+    const opened: string[] = [];
+    const ed = editor(events, opened);
+    await ed.open(id);
+    const copy = opened[0]!;
+    // Changed in the app meanwhile (an AI edit saved), then saved in the client and opened again at once.
+    await store.overwrite(id, await writeAndReturn(path.join(dir, "ai.docx"), await edited(copy, "AI 改的")), { kind: "edit", summary: "AI" });
+    await clientSave(copy, await edited(copy, "客户端改的"));
+    await ed.open(id);
+    expect(events).toEqual([{ docId: id, name: "再开.docx", replacedNewer: true }]);
+    const doc = await readDocx(store.filePath(await store.get(id)));
+    expect(doc.blocks.map((b) => (b.type === "p" ? paraText(b) : "")).join("|")).toContain("客户端改的");
+    // The copy (holding the client's edit) was kept and opened again.
+    expect(opened[1]).toBe(copy);
+    expect((await stat(copy)).isFile()).toBe(true);
     ed.close();
   });
 

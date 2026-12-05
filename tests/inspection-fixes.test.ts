@@ -163,3 +163,157 @@ describe("Word: long paragraphs", () => {
     expect(formatBlock(b!, undefined, Infinity)).toContain("结尾条款");
   });
 });
+
+// ---- second batch: what ExcelJS's rewrite lost or left behind
+
+async function importPatched(build: (wb: import("exceljs").Workbook) => void, patch: (files: Map<string, string>) => void = () => {}): Promise<string> {
+  const wb = new ExcelJS.Workbook();
+  build(wb);
+  const z = await JSZip.loadAsync(await wb.xlsx.writeBuffer());
+  const files = new Map<string, string>();
+  for (const name of Object.keys(z.files)) if (name.endsWith(".xml") || name.endsWith(".rels")) files.set(name, await z.file(name)!.async("string"));
+  patch(files);
+  for (const [name, text] of files) z.file(name, text);
+  const f = path.join(dir, `patched-${n++}.xlsx`);
+  await writeFile(f, await z.generateAsync({ type: "nodebuffer" }));
+  return (await new DocumentStore().importFile(f)).id;
+}
+async function savedFiles(docId: string) {
+  const s = new DocumentStore();
+  const { readFile } = await import("node:fs/promises");
+  return JSZip.loadAsync(await readFile(s.filePath(await s.get(docId))));
+}
+const sheetXml = async (docId: string, n = 1) => (await savedFiles(docId)).file(`xl/worksheets/sheet${n}.xml`)!.async("string");
+const edit = (docId: string, ops: any[]) => drafts().addEntry(docId, { author: "user", label: "x", ops });
+
+describe("array formulas", () => {
+  const build = (wb: import("exceljs").Workbook) => {
+    const ws = wb.addWorksheet("S");
+    ws.addRows([["a", "b"], [1, 2], [3, 4], [5, 6]]);
+  };
+  const patch = (files: Map<string, string>) => {
+    const p = "xl/worksheets/sheet1.xml";
+    files.set(
+      p,
+      files.get(p)!.replace(
+        "</sheetData>",
+        `<row r="6"><c r="D6"><f t="array" ref="D6">SUM(A2:A4*B2:B4)</f><v>44</v></c></row>` +
+          `<row r="7"><c r="D7"><f t="array" ref="D7:D9">A2:A4*2</f><v>2</v></c></row><row r="8"><c r="D8"><v>6</v></c></row><row r="9"><c r="D9"><v>10</v></c></row></sheetData>`,
+      ),
+    );
+  };
+
+  it("stay array formulas (with their value) when an input changes", async () => {
+    const docId = await importPatched(build, patch);
+    await edit(docId, [{ kind: "setCells", sheet: "S", cells: [{ r: 1, c: 0, v: 10 }] }]);
+    const pv = await drafts().preview(docId, "S");
+    expect(pv.rows[5]![3]).toBe(44); // kept: the draft doesn't compute arrays
+    await drafts().save(docId);
+    const xml = await sheetXml(docId);
+    expect(xml).toMatch(/<c r="D6"[^>]*><f t="array" ref="D6">SUM\(A2:A4\*B2:B4\)<\/f>/);
+    expect(xml).toMatch(/<c r="D7"[^>]*><f t="array" ref="D7:D9">A2:A4\*2<\/f>/);
+  });
+
+  it("move with inserted rows, references and range too", async () => {
+    const docId = await importPatched(build, patch);
+    await edit(docId, [{ kind: "insertRows", sheet: "S", at: 0, count: 1 }]);
+    await drafts().save(docId);
+    const xml = await sheetXml(docId);
+    expect(xml).toMatch(/<c r="D7"[^>]*><f t="array" ref="D7">SUM\(A3:A5\*B3:B5\)<\/f>/);
+    expect(xml).toMatch(/<c r="D8"[^>]*><f t="array" ref="D8:D10">A3:A5\*2<\/f>/);
+  });
+});
+
+describe("rules kept from the file follow rows and sheets", () => {
+  it("a dropdown's source and a formula rule move with inserted rows", async () => {
+    const docId = await importPatched((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["状态", null, null, null, "选项"], ["完成", null, null, null, "完成"], ["待办", null, null, null, "取消"], [null, null, null, null, "待办"]]);
+      (ws as any).dataValidations.add("A2:A4", { type: "list", allowBlank: true, formulae: ["$E$2:$E$4"] });
+      ws.addConditionalFormatting({ ref: "A2:A4", rules: [{ priority: 1, type: "expression", formulae: ['$A2="完成"'], style: { font: { color: { theme: 4 } } } } as any] });
+    });
+    await edit(docId, [{ kind: "insertRows", sheet: "S", at: 0, count: 2 }]);
+    await drafts().save(docId);
+    const xml = await sheetXml(docId);
+    expect(xml).toMatch(/sqref="A4:A6"><formula1>\$E\$4:\$E\$6<\/formula1>/);
+    expect(xml).toMatch(/<conditionalFormatting sqref="A4:A6">[\s\S]*?<formula>\$A4=&quot;完成&quot;<\/formula>/);
+  });
+
+  it("a renamed sheet is renamed in their formulas", async () => {
+    const docId = await importPatched((wb) => {
+      wb.addWorksheet("S").addRows([["x"], ["a"]]);
+      wb.addWorksheet("参数").addRows([["甲"], ["乙"]]);
+      (wb.getWorksheet("S") as any).dataValidations.add("A2:A3", { type: "list", allowBlank: true, formulae: ["参数!$A$1:$A$2"] });
+    });
+    await edit(docId, [{ kind: "renameSheet", sheet: "参数", name: "设置" }]);
+    await drafts().save(docId);
+    expect(await sheetXml(docId)).toContain("<formula1>设置!$A$1:$A$2</formula1>");
+  });
+});
+
+describe("Excel tables follow inserted and deleted rows / columns", () => {
+  const build = (wb: import("exceljs").Workbook) =>
+    wb.addWorksheet("S").addTable({ name: "T1", ref: "A1", headerRow: true, columns: [{ name: "名称" }, { name: "金额" }], rows: [["a", 1], ["b", 2], ["c", 3]] });
+  const tableXml = async (docId: string) => (await savedFiles(docId)).file("xl/tables/table1.xml")!.async("string");
+
+  it("rows", async () => {
+    const docId = await importPatched(build);
+    await edit(docId, [{ kind: "insertRows", sheet: "S", at: 0, count: 2 }]);
+    await drafts().save(docId);
+    expect(await tableXml(docId)).toMatch(/ ref="A3:B6"[\s\S]*<autoFilter ref="A3:B6"/);
+    const d2 = await importPatched(build);
+    await edit(d2, [{ kind: "deleteRows", sheet: "S", at: 1, count: 2 }]);
+    await drafts().save(d2);
+    expect(await tableXml(d2)).toContain(' ref="A1:B2"');
+  });
+
+  it("columns: an inserted one gets a name, in its header cell too", async () => {
+    const docId = await importPatched(build);
+    await edit(docId, [{ kind: "insertCols", sheet: "S", at: 1, count: 1 }]);
+    await drafts().save(docId);
+    const xml = await tableXml(docId);
+    expect(xml).toContain(' ref="A1:C4"');
+    expect([...xml.matchAll(/<tableColumn [^>]*name="([^"]+)"/g)].map((m) => m[1])).toEqual(["名称", "列2", "金额"]);
+    expect((await drafts().preview(docId, "S")).rows[0]).toEqual(["名称", "列2", "金额"]);
+  });
+});
+
+describe("text boxes, newer data validations and sparklines survive a save", () => {
+  it("are carried over from the file", async () => {
+    const X14 =
+      `<extLst><ext uri="{CCE6A557-97BC-4b89-ADB6-D9C93CAAB3DF}" xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main">` +
+      `<x14:dataValidations count="1" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"><x14:dataValidation type="list" allowBlank="1">` +
+      `<x14:formula1><xm:f>列表!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>A2:A9</xm:sqref></x14:dataValidation></x14:dataValidations></ext></extLst>`;
+    const DRAWING =
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">` +
+      `<xdr:twoCellAnchor><xdr:from><xdr:col>3</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>1</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from><xdr:to><xdr:col>6</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>4</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:to>` +
+      `<xdr:sp macro="" textlink=""><xdr:nvSpPr><xdr:cNvPr id="2" name="文本框 1"/><xdr:cNvSpPr txBox="1"/></xdr:nvSpPr><xdr:spPr><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr>` +
+      `<xdr:txBody><a:bodyPr/><a:p><a:r><a:t>审批意见：同意</a:t></a:r></a:p></xdr:txBody></xdr:sp><xdr:clientData/></xdr:twoCellAnchor></xdr:wsDr>`;
+    const docId = await importPatched(
+      (wb) => {
+        wb.addWorksheet("S").addRows([["x"], ["a"]]);
+        wb.addWorksheet("列表").addRows([["甲"], ["乙"], ["丙"]]);
+      },
+      (files) => {
+        const p = "xl/worksheets/sheet1.xml";
+        files.set(p, files.get(p)!.replace("</worksheet>", `<drawing r:id="rIdD"/>${X14}</worksheet>`));
+        files.set(
+          "xl/worksheets/_rels/sheet1.xml.rels",
+          `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdD" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="../drawings/drawing1.xml"/></Relationships>`,
+        );
+        files.set("xl/drawings/drawing1.xml", DRAWING);
+        files.set(
+          "[Content_Types].xml",
+          files.get("[Content_Types].xml")!.replace("</Types>", `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/></Types>`),
+        );
+      },
+    );
+    await edit(docId, [{ kind: "setCells", sheet: "S", cells: [{ r: 1, c: 0, v: "b" }] }]);
+    await drafts().save(docId);
+    const z = await savedFiles(docId);
+    const drawings = Object.keys(z.files).filter((f) => /xl\/drawings\/drawing\d+\.xml$/.test(f));
+    expect(drawings).toHaveLength(1);
+    expect(await z.file(drawings[0]!)!.async("string")).toContain("审批意见：同意");
+    expect(await sheetXml(docId)).toContain("<xm:f>列表!$A$1:$A$3</xm:f>");
+  });
+});

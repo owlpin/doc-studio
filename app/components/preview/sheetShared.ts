@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from "react";
 import type { Theme } from "@glideapps/glide-data-grid";
 import { bridge, type Cell, type CellStyle } from "@/lib/bridge";
 import type { SheetRows } from "../../../electron/bridge-types";
+import { arrayFormula, parseArrayFormula } from "../../../agent/lib/formats/excel/array-formula";
 
 export const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif";
 
@@ -71,6 +72,9 @@ export function parseInput(text: string): { v: Cell; f?: string } {
   const t = text.trim();
   if (t === "") return { v: null };
   if (t.startsWith("=") && t.length > 1) return { v: null, f: t.slice(1) };
+  // An array formula as the formula bar shows one ({=SUM(A2:A4*B2:B4)}).
+  const array = parseArrayFormula(t);
+  if (array && array.f.trim()) return { v: null, f: arrayFormula(array.f.trim()) };
   if (/^[-+]?(\d+|\d{1,3}(,\d{3})+)(\.\d+)?$/.test(t)) return { v: Number(t.replace(/,/g, "")) };
   if (/^(true|false)$/i.test(t)) return { v: t.toLowerCase() === "true" };
   return { v: text };
@@ -81,7 +85,12 @@ export function parseInput(text: string): { v: Cell; f?: string } {
  * result while parsed input has none: only the formulas are compared then.
  */
 export function sameInput(cur: { v: Cell; f?: string }, input: { v: Cell; f?: string }): boolean {
-  if (cur.f || input.f) return cur.f === input.f;
+  if (cur.f || input.f) {
+    // An array formula over several cells is typed back without its size: same formula, same cell.
+    const a = cur.f ? parseArrayFormula(cur.f) : null;
+    const b = input.f ? parseArrayFormula(input.f) : null;
+    return a && b ? a.f === b.f : cur.f === input.f;
+  }
   return cur.v === input.v;
 }
 

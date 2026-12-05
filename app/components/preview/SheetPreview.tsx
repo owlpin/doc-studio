@@ -28,6 +28,7 @@ import { SheetFindBar } from "./SheetFindBar";
 import { SheetFilterPopover } from "./SheetFilterPopover";
 import { copiedBlock, pasteFormats, rememberCopy } from "./sheetClipboard";
 import { commitOpenEditor, guardEditorKeys, startTypeAhead } from "./typeAhead";
+import { displayFormula } from "../../../agent/lib/formats/excel/array-formula";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
 export type SheetOp = DraftOp extends infer O ? (O extends { sheet: string } ? Omit<O, "sheet"> : never) : never;
@@ -411,7 +412,7 @@ export default function SheetPreview({
       const v = blankRow ? null : info.v;
       const f = blankRow ? undefined : info.f;
       const span = m && m.c1 > m.c0 ? ([m.c0 + 1, m.c1 + 1] as const) : undefined;
-      const shown = v !== null ? formatValue(v, style?.numFmt ?? undefined) : f ? `=${f}` : "";
+      const shown = v !== null ? formatValue(v, style?.numFmt ?? undefined) : f ? displayFormula(f) : "";
       const key = `${r}:${c}`;
       const bg = r < rowCount && (addedRows.has(r) || addedCols.has(c)) && (v !== null || f) ? colors.added : changed.has(key) ? colors.changed : undefined;
       const theme: Partial<Theme> = {};
@@ -431,7 +432,7 @@ export default function SheetPreview({
       if (style?.fontName) theme.fontFamily = `"${style.fontName}", ${FONT}`;
       const out: GridCell = {
         kind: GridCellKind.Text,
-        data: f ? `=${f}` : v === null ? "" : String(v),
+        data: f ? displayFormula(f) : v === null ? "" : String(v),
         displayData: shown,
         allowOverlay: editable && !blankRow,
         readonly: !editable || blankRow,
@@ -701,7 +702,7 @@ export default function SheetPreview({
         for (let c = range.x - 1; c < range.x - 1 + range.width; c++) {
           const info = cell(r, c);
           if (!info.loaded) return rememberCopy(null);
-          rawRow.push(info.f ? `=${info.f}` : info.v === null ? "" : String(info.v));
+          rawRow.push(info.f ? displayFormula(info.f) : info.v === null ? "" : String(info.v));
           styleRow.push(info.style);
         }
         raws.push(rawRow);
@@ -893,9 +894,9 @@ export default function SheetPreview({
     const key = `${r}:${c}`;
     return {
       address: addr(r, c),
-      content: f ? `=${f}${v !== null ? `  →  ${formatValue(v)}` : ""}` : formatValue(v),
+      content: f ? `${displayFormula(f)}${v !== null ? `  →  ${formatValue(v)}` : ""}` : formatValue(v),
       old: changed.has(key) ? showOld(changed.get(key) ?? null) : undefined,
-      raw: f ? `=${f}` : v === null ? "" : String(v),
+      raw: f ? displayFormula(f) : v === null ? "" : String(v),
       result: f && v !== null ? formatValue(v) : undefined,
       cell: { r, c },
     } as Info;

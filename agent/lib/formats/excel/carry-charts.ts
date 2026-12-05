@@ -61,12 +61,15 @@ export async function carryOverCharts(opts: { base: Buffer; out: Buffer; sheets:
   const chartsheets = [...baseSheets].filter(([, s]) => s.chartsheet).map(([n]) => n);
   if (chartsheets.length) warnings.push(`图表工作表「${chartsheets.join("、")}」不会保留，请在原文件中查看`);
 
-  // Base sheets whose drawing holds charts.
+  // Base sheets whose drawing holds charts, or shapes (text boxes, arrows…), which ExcelJS drops too.
+  // A drawing of pictures only is rewritten by ExcelJS itself.
   const withCharts: { fate: SheetFate | undefined; name: string; drawing: string }[] = [];
   for (const [name, s] of baseSheets) {
     if (s.chartsheet) continue;
     const drawing = await base.drawingOf(s.part);
-    if (!drawing || !(await base.rels(drawing)).some((r) => r.type === REL.chart)) continue;
+    if (!drawing) continue;
+    const charts = (await base.rels(drawing)).some((r) => r.type === REL.chart);
+    if (!charts && !/<(?:\w+:)?(?:sp|grpSp|cxnSp)\b/.test((await base.text(drawing)) ?? "")) continue;
     withCharts.push({ name, drawing, fate: opts.sheets.find((f) => f.from === name) });
   }
   if (!withCharts.length) return { out: opts.out, warnings };
@@ -84,7 +87,7 @@ export async function carryOverCharts(opts: { base: Buffer; out: Buffer; sheets:
     if (!target || target.chartsheet) continue;
     if (await out.drawingOf(target.part)) {
       // ExcelJS wrote its own drawing (the sheet has pictures): don't merge two drawings.
-      warnings.push(`工作表「${fate.to}」中的图表未能保留（与图片在同一工作表），请在原文件中复制`);
+      warnings.push(`工作表「${fate.to}」中的图表或文本框未能保留（与图片在同一工作表），请在原文件中复制`);
       continue;
     }
     const copied = await copier.copy(drawing);

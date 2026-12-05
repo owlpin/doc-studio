@@ -1,5 +1,20 @@
 import type { SheetFilter } from "../../drafts/ops";
 import { NS, openXlsx } from "./package";
+import { parseFilter } from "./rules";
+
+/** The AutoFilters of a workbook's sheets that have criteria, by sheet name. */
+export async function fileFilters(buf: Buffer): Promise<{ name: string; filter: SheetFilter }[]> {
+  const pkg = await openXlsx(buf);
+  const out: { name: string; filter: SheetFilter }[] = [];
+  for (const [name, part] of await pkg.sheets()) {
+    if (part.chartsheet) continue;
+    const xml = await pkg.read(part.part);
+    const tail = xml.slice(xml.indexOf("</sheetData>") + 1);
+    const filter = xml.includes("<filterColumn") ? parseFilter(tail) : undefined;
+    if (filter && (Object.keys(filter.criteria).length || filter.kept)) out.push({ name, filter });
+  }
+  return out;
+}
 
 /**
  * Write AutoFilter value criteria into a saved workbook: ExcelJS writes only the filter's range.

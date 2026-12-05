@@ -361,12 +361,13 @@ describe("saved number formats, frozen panes, conditional formats and validation
     await saved(docId);
     let p = await drafts().preview(docId, "S");
     expect(p.conditional).toEqual([{ r0: 1, r1: 2, c0: 0, c1: 0, ...rule }]);
-    // A row inserted above: the rule moves with its cells, in the preview and in the file.
+    // A row inserted above: the rules move with their cells, in the preview and in the file (the
+    // file's own rule too).
     await add(docId, [{ kind: "insertRows", sheet: "S", at: 0, count: 1 }]);
     await saved(docId);
     p = await drafts().preview(docId, "S");
     expect(p.conditional).toEqual([{ r0: 2, r1: 3, c0: 0, c1: 0, ...rule }]);
-    expect((await sheet(docId)).conditionalFormattings.map((c: any) => c.ref).sort()).toEqual(["A2:A3", "A3:A4"]);
+    expect((await sheet(docId)).conditionalFormattings.map((c: any) => c.ref).sort()).toEqual(["A3:A4", "A3:A4"]);
     await add(docId, [{ kind: "clearConditional", sheet: "S", r0: 0, r1: 9, c0: 0, c1: 9 }]);
     await saved(docId);
     expect((await drafts().preview(docId, "S")).conditional).toEqual([]);

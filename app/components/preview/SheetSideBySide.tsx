@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 import { CompareSheetTabs } from "./CompareSheetTabs";
 import { colLetter } from "./rangeLabel";
 import { hexOf, CHUNK, darkTheme, formatValue, lightTheme, showOld, useRowStore } from "./sheetShared";
+import { displayFormula } from "../../../agent/lib/formats/excel/array-formula";
 
 type Side = "left" | "right";
 const ROW_H = 34;
@@ -237,7 +238,7 @@ export default function SheetSideBySide({
       const info = s.store.cell(r, c);
       if (!info.loaded) return { kind: GridCellKind.Loading, allowOverlay: false };
       const { v, f, style } = info;
-      const shown = v !== null ? formatValue(v, style?.numFmt ?? undefined) : f ? `=${f}` : "";
+      const shown = v !== null ? formatValue(v, style?.numFmt ?? undefined) : f ? displayFormula(f) : "";
       const oneSided = otherRows[y]! < 0 || otherCols[x]! < 0;
       const bg = changed.has(y * 65536 + x) ? strong : oneSided ? tint : hexOf(style?.fill) ? `#${style!.fill}` : undefined;
       const theme: Partial<Theme> = {};
@@ -247,7 +248,7 @@ export default function SheetSideBySide({
       if (style?.bold || style?.italic) theme.baseFontStyle = `${style.italic ? "italic " : ""}${style.bold ? "bold " : ""}13px`;
       return {
         kind: GridCellKind.Text,
-        data: f ? `=${f}` : v === null ? "" : String(v),
+        data: f ? displayFormula(f) : v === null ? "" : String(v),
         displayData: shown,
         allowOverlay: false,
         readonly: true,
@@ -289,7 +290,7 @@ export default function SheetSideBySide({
       if (r < 0 || c < 0) return { address: "—", text: "（无）" };
       const info = s.store.cell(r, c);
       if (!info.loaded) return { address: `${colLetter(c)}${r + 1}`, text: "加载中…" };
-      return { address: `${colLetter(c)}${r + 1}`, text: info.f ? `=${info.f}${info.v !== null ? ` → ${formatValue(info.v)}` : ""}` : showOld(info.v) };
+      return { address: `${colLetter(c)}${r + 1}`, text: info.f ? `${displayFormula(info.f)}${info.v !== null ? ` → ${formatValue(info.v)}` : ""}` : showOld(info.v) };
     };
     return { left: describe("left", left), right: describe("right", right), changed: changed.has(y * 65536 + x) };
     // eslint-disable-next-line react-hooks/exhaustive-deps

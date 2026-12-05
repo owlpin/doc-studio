@@ -1173,6 +1173,60 @@ export function shiftFormula(f: string, target: string, inTarget: boolean, axis:
   });
 }
 
+/** Where a sheet's rows or columns went: new index of old index `i`, undefined when it was deleted. */
+export type AxisMove = (i: number) => number | undefined;
+
+/**
+ * References of a formula kept in the file as it is (a data validation's or conditional format's)
+ * after the save: into sheets whose rows / columns were inserted or deleted (`moves`, by lower-case
+ * name as in the file), sheets renamed (to the new name) or deleted (#REF!). `home`: the sheet the
+ * formula belongs to, which its unqualified references point at.
+ */
+export function remapFormula(
+  f: string,
+  home: string,
+  moves: ReadonlyMap<string, { rows?: AxisMove; cols?: AxisMove }>,
+  renamed: ReadonlyMap<string, string>,
+  deleted: ReadonlySet<string>,
+): string {
+  const span = (a: number, b: number, to: AxisMove | undefined): [number, number] | null => {
+    if (!to) return [a, b];
+    // First and last surviving rows of the block (moves keep the order: rows inserted inside are in).
+    let lo = a;
+    while (lo <= b && to(lo) === undefined) lo++;
+    let hi = b;
+    while (hi >= lo && to(hi) === undefined) hi--;
+    return lo > hi ? null : [to(lo)!, to(hi)!];
+  };
+  const target = (sheet: string | undefined) => {
+    const lower = (sheet ?? home).toLowerCase();
+    const to = renamed.get(lower);
+    return { lower, gone: deleted.has(lower), prefix: sheet === undefined ? undefined : to !== undefined ? quoteSheet(to) : undefined };
+  };
+  f = rewriteWholeRefs(f, (w, text) => {
+    const t = target(w.sheet);
+    const prefix = t.prefix ?? prefixOf(text);
+    const pre = prefix ? `${prefix}!` : "";
+    if (t.gone) return `${pre}#REF!`;
+    const mv = moves.get(t.lower);
+    const sp = span(w.a, w.b, w.axis === "row" ? mv?.rows : mv?.cols);
+    if (!sp) return `${pre}#REF!`;
+    const part = (n: number, abs: boolean) => `${abs ? "$" : ""}${w.axis === "col" ? colLetter(n) : n + 1}`;
+    return `${pre}${part(sp[0], w.abs[0])}:${part(sp[1], w.abs[1])}`;
+  });
+  return rewriteRefs(f, (ref, text) => {
+    const t = target(ref.sheet);
+    const prefix = t.prefix ?? prefixOf(text);
+    if (t.gone) return `${prefix ? `${prefix}!` : ""}#REF!`;
+    const mv = moves.get(t.lower);
+    const b = ref.b ?? ref.a;
+    const rs = span(ref.a.r, b.r, mv?.rows);
+    const cs = span(ref.a.c, b.c, mv?.cols);
+    if (!rs || !cs) return `${prefix ? `${prefix}!` : ""}#REF!`;
+    return formatRef(prefix, { ...ref, a: { c: cs[0], r: rs[0] }, b: ref.b ? { c: cs[1], r: rs[1] } : null });
+  });
+}
+
 /**
  * A typed formula as Excel stores it: cell references and function names upper-cased
  * (=sum(a1:b2) -> SUM(A1:B2)); text in quotes and sheet names are left as typed.

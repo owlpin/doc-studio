@@ -71,17 +71,21 @@ export async function writeAppendingSheets(basePath: string, outPath: string, sh
     else fillGrid(ws, s.grid, s.typed);
   }
   await wb.xlsx.writeFile(outPath);
-  // ExcelJS drops charts: carry the workbook's own over from the base file.
+  // ExcelJS drops charts, text boxes, filter criteria, newer data validations and sparklines: carry
+  // the workbook's own over from the base file.
   const { readFile, writeFile } = await import("node:fs/promises");
   const { carryOverCharts } = await import("./carry-charts");
+  const { carryOverExtensions } = await import("./carry-ext");
+  const { fileFilters, writeFilterCriteria } = await import("./filter-xml");
   const written = await readFile(outPath);
-  const carried = await carryOverCharts({
-    base: await readFile(basePath),
-    out: written,
-    sheets: kept.map((name) => ({ from: name, to: name, restructured: false })),
-  });
-  if (carried.out !== written) await writeFile(outPath, carried.out);
-  return carried.warnings;
+  const base = await readFile(basePath);
+  const sheetsKept = kept.map((name) => ({ from: name, to: name, restructured: false }));
+  const carried = await carryOverCharts({ base, out: written, sheets: sheetsKept });
+  const ext = await carryOverExtensions({ base, out: carried.out, sheets: sheetsKept });
+  const filters = await fileFilters(base);
+  const out = filters.length ? await writeFilterCriteria(ext.out, filters) : ext.out;
+  if (out !== written) await writeFile(outPath, out);
+  return [...carried.warnings, ...ext.warnings];
 }
 
 function findHeaderRow(ws: Worksheet): number {

@@ -1,10 +1,11 @@
 import { carryOverCharts, type SheetFate } from "../formats/excel/carry-charts";
+import { parseArrayFormula } from "../formats/excel/array-formula";
 import { isExcelError } from "../formats/excel/expr";
 import { withFuturePrefixes } from "../formats/excel/formula-compat";
 import type { Cell } from "../formats/excel/read";
 import { gridToCsv, safeSheetName, toDate } from "../formats/excel/write";
 import { cfRule, dvRule, sqrefRects, type RawCfRule } from "../formats/excel/rules";
-import type { DraftState, SheetState } from "./engine";
+import { remapFormula, type AxisMove, type DraftState, type SheetState } from "./engine";
 
 type ExcelJS = typeof import("exceljs");
 type Worksheet = import("exceljs").Worksheet;
@@ -47,7 +48,12 @@ export async function writeDraft(opts: {
   const { base, final, outPath } = opts;
   if (opts.outExt === "csv") {
     const s = final.sheets[0]!;
-    const rows = s.rows.map((row, r) => row.map((v, c) => (v === null && s.formulas[r]?.[c] ? `=${s.formulas[r]![c]}` : v)));
+    const rows = s.rows.map((row, r) =>
+      row.map((v, c) => {
+        const f = s.formulas[r]?.[c];
+        return v === null && f ? `=${parseArrayFormula(f)?.f ?? f}` : v;
+      }),
+    );
     const { writeFile } = await import("node:fs/promises");
     await writeFile(outPath, gridToCsv(rows), "utf8");
     return [];
@@ -66,7 +72,14 @@ export async function writeDraft(opts: {
     wroteCell = true;
     if (f) {
       wroteFormula = true;
-      cell.value = { formula: withFuturePrefixes(f), result: isExcelError(v) ? { error: v } : (v ?? undefined) } as never;
+      const result = isExcelError(v) ? { error: v } : (v ?? undefined);
+      const array = parseArrayFormula(f);
+      if (array) {
+        // Its range starts at this cell (the other cells of it hold values).
+        const end = `${colLetterOf(Number(cell.col) - 1 + array.cols - 1)}${Number(cell.row) + array.rows - 1}`;
+        const ref = end === cell.address ? end : `${cell.address}:${end}`;
+        cell.value = { formula: withFuturePrefixes(array.f), result, shareType: "array", ref } as never;
+      } else cell.value = { formula: withFuturePrefixes(f), result } as never;
       return;
     }
     if (typeof v === "string" && DATE_RE.test(v)) {
@@ -99,6 +112,7 @@ export async function writeDraft(opts: {
     copyWorksheet(from, ws);
     copies.set(fs, ws);
   }
+  const refs = patching ? ruleRefMoves(base, final, baseOf) : undefined;
   for (const fs of final.sheets) {
     const origin = fs.sheetOrigin ? source.get(fs.sheetOrigin) : undefined;
     const copy = copies.get(fs);
@@ -134,6 +148,8 @@ export async function writeDraft(opts: {
     if (ws === origin) fates.push({ from: fs.sheetOrigin!, to: safeSheetName(fs.name), restructured: !identity });
     if (identity) patchCells(ws, bs, fs, writeValue);
     else warnings.push(...rebuildSheet(ws, bs, fs, writeValue));
+    // The file's own rules (before ours are added): their formulas follow rows, columns and sheets.
+    if (refs && ws === origin) remapRuleFormulas(ws, fs.sheetOrigin!, refs);
     applyStyles(ws, fs, bs, rewrite);
   }
   for (const ws of [...source.values()]) if (!used.has(ws)) wb.removeWorksheet(ws.id);
@@ -162,9 +178,13 @@ export async function writeDraft(opts: {
     // ExcelJS drops charts: carry them over from the base file.
     const { readFile, writeFile } = await import("node:fs/promises");
     const written = await readFile(outPath);
-    const carried = await carryOverCharts({ base: await readFile(opts.basePath), out: written, sheets: fates });
-    if (carried.out !== written) await writeFile(outPath, carried.out);
-    warnings.push(...carried.warnings);
+    const baseBuf = await readFile(opts.basePath);
+    const carried = await carryOverCharts({ base: baseBuf, out: written, sheets: fates });
+    // And the sheets' newer data validations and sparklines.
+    const { carryOverExtensions } = await import("../formats/excel/carry-ext");
+    const ext = await carryOverExtensions({ base: baseBuf, out: carried.out, sheets: fates });
+    if (ext.out !== written) await writeFile(outPath, ext.out);
+    warnings.push(...carried.warnings, ...ext.warnings);
   }
   return warnings;
 }
@@ -500,9 +520,11 @@ function copyWorksheet(src: Worksheet, dst: Worksheet) {
 type WriteValue = (cell: ExcelCell, v: Cell, f: string | undefined, numFmt: string | undefined) => void;
 
 /** A shared-formula master (`shareType: "shared"`) or clone (`sharedFormula: "B2"`). */
+/** A formula tied to addresses (shared formulas' master cell, array formulas' range): rewritten from the draft when moved. */
 function isSharedFormula(value: ExcelCell["value"]): boolean {
   if (!value || typeof value !== "object") return false;
-  return "sharedFormula" in value || (value as { shareType?: string }).shareType === "shared";
+  const type = (value as { shareType?: string }).shareType;
+  return "sharedFormula" in value || type === "shared" || type === "array";
 }
 
 function sameCell(bs: SheetState, ro: number, co: number, fs: SheetState, r: number, c: number) {
@@ -729,11 +751,140 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
       dropped.push(m);
   }
   shiftDataValidations(ws, rows, cols, { rows: fs.rows.length, cols: fs.colCount });
+  warnings.push(...shiftTables(ws, rows, cols, fs));
   if (dropped.length) warnings.push(`工作表「${fs.name}」的合并单元格 ${dropped.slice(0, 5).join("、")} 因行列变化已取消合并`);
-  // Our kinds of rules move with the draft; others stay where they were.
-  const cf = (ws as unknown as { conditionalFormattings?: { rules: ExcelCfRule[] }[] }).conditionalFormattings;
-  if (cf?.some((x) => x.rules.some((r) => !cfRule(rawCf(r))))) warnings.push(`工作表「${fs.name}」的条件格式按原区域保留，行列变化后请在 Excel 中核对范围`);
+  // The file's other conditional formats follow inserted and deleted rows / columns (their formulas
+  // too, see remapRuleFormulas). A sort leaves them where they are, as in Excel.
+  const internal2 = ws as unknown as { conditionalFormattings?: { ref: string; rules: ExcelCfRule[] }[] };
+  const rowsMoved = monotonic(fs.rowOrigin) ? rows : undefined;
+  const colsMoved = monotonic(fs.colOrigin) ? cols : undefined;
+  if (internal2.conditionalFormattings?.length && (rowsMoved || colsMoved)) {
+    internal2.conditionalFormattings = internal2.conditionalFormattings.flatMap((cf) => {
+      const parts = cf.ref.split(/\s+/).filter(Boolean).flatMap((part) => {
+        const rect = sqrefRects(part.includes(":") ? part : `${part}:${part}`)?.[0];
+        if (!rect) return [part];
+        const rs = rowsMoved ? spanOf(rowsMoved, rect.r0, rect.r1) : ([rect.r0, rect.r1] as [number, number]);
+        const cs = colsMoved ? spanOf(colsMoved, rect.c0, rect.c1) : ([rect.c0, rect.c1] as [number, number]);
+        if (!rs || !cs) return [];
+        return [`${colLetterOf(cs[0])}${rs[0] + 1}:${colLetterOf(cs[1])}${rs[1] + 1}`];
+      });
+      return parts.length ? [{ ...cf, ref: parts.join(" ") }] : [];
+    });
+  } else if (internal2.conditionalFormattings?.some((x) => x.rules.some((r) => !cfRule(rawCf(r)))))
+    warnings.push(`工作表「${fs.name}」的条件格式按原区域保留，行列变化后请在 Excel 中核对范围`);
   return warnings;
+}
+
+type TableModel = {
+  name: string;
+  tableRef: string;
+  autoFilterRef?: string;
+  headerRow?: boolean;
+  totalsRow?: boolean;
+  columns: { name: string; [k: string]: unknown }[];
+};
+
+/**
+ * The sheet's Excel tables (套用表格格式) follow their rows and columns: grown by rows / columns
+ * inserted inside, shrunk by deleted ones, columns named after their header cell. A table whose
+ * header row or every column was deleted goes away, as in Excel.
+ */
+function shiftTables(ws: Worksheet, rows: AxisMap, cols: AxisMap, fs: SheetState): string[] {
+  const internal = ws as unknown as { tables?: Record<string, { table: TableModel }>; removeTable(name: string): void };
+  const warnings: string[] = [];
+  /** Where [a, b] went: its first to last surviving row (a sort inside it leaves it as it was). */
+  const span = (map: AxisMap, a: number, b: number): [number, number] | undefined => {
+    const t: number[] = [];
+    for (let o = a; o <= b; o++) {
+      const x = map.to(o);
+      if (x !== undefined) t.push(x);
+    }
+    return t.length ? [Math.min(...t), Math.max(...t)] : undefined;
+  };
+  for (const [key, { table }] of Object.entries(internal.tables ?? {})) {
+    const rect = sqrefRects(table.tableRef)?.[0];
+    if (!rect) continue;
+    const rs = span(rows, rect.r0, rect.r1);
+    const cs = span(cols, rect.c0, rect.c1);
+    const headerGone = table.headerRow !== false && rows.to(rect.r0) === undefined;
+    if (!rs || !cs || headerGone) {
+      internal.removeTable(key);
+      warnings.push(`工作表「${fs.name}」的表格「${table.name}」${headerGone ? "的标题行" : ""}已被删除，表格格式随之取消`);
+      continue;
+    }
+    // Columns: kept ones keep their definition (name, totals); inserted ones are named after their header.
+    const used = new Set<string>();
+    const columns = [];
+    for (let c = cs[0]; c <= cs[1]; c++) {
+      const src = cols.source(c);
+      const old = src !== undefined && src >= rect.c0 && src <= rect.c1 ? table.columns[src - rect.c0] : undefined;
+      const header = table.headerRow !== false ? fs.rows[rs[0]]?.[c] : null;
+      let name = old?.name ?? (header !== null && header !== undefined && String(header).trim() ? String(header).trim() : `列${c - cs[0] + 1}`);
+      for (let k = 2; used.has(name.toLowerCase()); k++) name = `${old?.name ?? name}${k}`;
+      used.add(name.toLowerCase());
+      columns.push(old ? { ...old, name } : { name, totalsRowFunction: "none" });
+      // Excel wants the header cell to say the column's name (it fills one in for a column inserted there too).
+      if (!old && table.headerRow !== false && String(header ?? "").trim() !== name) ws.getCell(rs[0] + 1, c + 1).value = name;
+    }
+    table.columns = columns;
+    table.tableRef = `${colLetterOf(cs[0])}${rs[0] + 1}:${colLetterOf(cs[1])}${rs[1] + 1}`;
+    if (table.autoFilterRef) {
+      const last = rs[1] - (table.totalsRow ? 1 : 0);
+      table.autoFilterRef = `${colLetterOf(cs[0])}${rs[0] + 1}:${colLetterOf(cs[1])}${Math.max(rs[0], last) + 1}`;
+    }
+  }
+  return warnings;
+}
+
+/** Rows / columns only inserted or deleted, in their order (no sort): references into them follow. */
+function monotonic(origins: (number | null)[]): boolean {
+  let last = -1;
+  for (const o of origins) {
+    if (o === null) continue;
+    if (o <= last) return false;
+    last = o;
+  }
+  return true;
+}
+
+type RuleRefs = { moves: Map<string, { rows?: AxisMove; cols?: AxisMove }>; renamed: Map<string, string>; deleted: Set<string> };
+
+/** How the file's sheets changed, for the formulas of the rules the file keeps (by lower-case file name). */
+function ruleRefMoves(base: DraftState, final: DraftState, baseOf: (fs: SheetState, kept: boolean) => SheetState | undefined): RuleRefs {
+  const moves: RuleRefs["moves"] = new Map();
+  const renamed = new Map<string, string>();
+  const kept = new Set<string>();
+  for (const fs of final.sheets) {
+    const bs = fs.sheetOrigin ? baseOf(fs, true) : undefined;
+    if (!bs) continue;
+    const key = bs.name.toLowerCase();
+    kept.add(key);
+    if (safeSheetName(fs.name) !== bs.name) renamed.set(key, safeSheetName(fs.name));
+    const rowsSame = fs.rowOrigin.length === bs.rows.length && fs.rowOrigin.every((o, i) => o === i);
+    const colsSame = fs.colCount === bs.colCount && fs.colOrigin.every((o, i) => o === i);
+    const rows = !rowsSame && monotonic(fs.rowOrigin) ? axisMap(fs.rowOrigin, bs.rows.length).to : undefined;
+    const cols = !colsSame && monotonic(fs.colOrigin) ? axisMap(fs.colOrigin, bs.colCount).to : undefined;
+    if (rows || cols) moves.set(key, { rows, cols });
+  }
+  const deleted = new Set(base.sheets.map((s) => s.name.toLowerCase()).filter((n) => !kept.has(n)));
+  return { moves, renamed, deleted };
+}
+
+/** The formulas of the sheet's data validations and conditional formats, after `refs`. */
+function remapRuleFormulas(ws: Worksheet, home: string, refs: RuleRefs) {
+  if (!refs.moves.size && !refs.renamed.size && !refs.deleted.size) return;
+  const map = (f: unknown) => (typeof f === "string" ? remapFormula(f, home, refs.moves, refs.renamed, refs.deleted) : f);
+  const dv = (ws as unknown as { dataValidations?: { model: Record<string, { formulae?: unknown[] } | undefined> } }).dataValidations;
+  // One rule object is shared by the cells of its range: keep it shared.
+  const done = new Map<object, object>();
+  if (dv?.model)
+    for (const [addr, rule] of Object.entries(dv.model)) {
+      if (!rule?.formulae?.length) continue;
+      if (!done.has(rule)) done.set(rule, { ...rule, formulae: rule.formulae.map(map) });
+      dv.model[addr] = done.get(rule) as typeof rule;
+    }
+  const cf = (ws as unknown as { conditionalFormattings?: { rules: ExcelCfRule[] }[] }).conditionalFormattings;
+  for (const x of cf ?? []) for (const r of x.rules) if (r.formulae?.length) r.formulae = r.formulae.map(map);
 }
 
 /**

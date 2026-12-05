@@ -86,9 +86,12 @@ export class ExternalEditor {
 
   private async openNow(docId: string): Promise<void> {
     await this.restoring.catch(() => {});
+    let s = this.sessions.get(docId);
+    // Edits saved in the client and not imported yet (still settling, or refused while the AI was writing)
+    // come in first: a new copy replaces the old one, whose folder is removed.
+    if (s) await this.importPending(s);
     const meta = await this.deps.store.get(docId);
     const draftVersion = await this.deps.draftVersion(docId);
-    let s = this.sessions.get(docId);
     // Reuse the copy while it still shows the document: no draft, and nothing changed it since it was
     // written or imported (the AI may have edited the document after a save in the client).
     const reusable =
@@ -100,6 +103,34 @@ export class ExternalEditor {
     if (!reusable) s = await this.start(meta, draftVersion);
     const error = await this.deps.openPath(s!.copyPath);
     if (error) throw new Error(`没能打开「${path.basename(s!.copyPath)}」：${error}。请确认本机装有可以打开 .${path.extname(s!.copyPath).slice(1)} 文件的应用。`);
+  }
+
+  /**
+   * Import the session's copy now if it changed since it was written or imported (in the session's
+   * queue, after any check already running). Throws when it can't be, so the copy isn't replaced.
+   */
+  private importPending(s: Live): Promise<void> {
+    clearTimeout(s.timer);
+    const run = s.queue.catch(() => {}).then(async () => {
+      if (!this.current(s)) return;
+      const st = await stat(s.copyPath).catch(() => null);
+      if (!st || stampOf(st) === s.stamp) return;
+      const sig = await signature(s.copyPath);
+      if (sig === s.sig) return;
+      const name = path.basename(s.copyPath);
+      try {
+        await this.deps.validate(s.copyPath);
+      } catch {
+        throw new Error(`「${name}」在客户端里的修改还没保存完，请稍后再打开`);
+      }
+      try {
+        await this.import(s, sig, stampOf(st));
+      } catch (e) {
+        throw new Error(`「${name}」在客户端里保存的修改还没导入（${(e as Error).message}），为免丢失暂不重新打开`);
+      }
+    });
+    s.queue = run.catch(() => {});
+    return run;
   }
 
   /** Resume watching the copies of recent sessions (saves made while the app was closed are imported). */
