@@ -16,7 +16,7 @@ import { bridge, type DocMeta } from "@/lib/bridge";
 import type { FileRef } from "@/lib/mentions";
 import { modOnly, openLayer } from "@/lib/keys";
 import type { CellRef } from "@/lib/cell-ref";
-import { type ContextSelection, type PinnedSelection, pinSelection, toContextSelection } from "@/lib/selections";
+import { type ContextSelection, type PinnedSelection, pinSelection, toContextSelection, writtenTokens } from "@/lib/selections";
 import { type Activity, groupActivity, type Watched, watchSession } from "@/lib/background-sessions";
 import { markOnboardingDone, shouldShowOnboarding } from "@/lib/onboarding";
 import { Tour } from "@/components/onboarding/Tour";
@@ -110,8 +110,8 @@ export function App() {
     pinnedRef.current = next;
     setPinned(next);
   }, []);
-  /** Every token written this run, latest first wins: a click on one in a sent message goes back to its selection. */
-  const tokens = useRef(new Map<string, ContextSelection>());
+  /** Every token written this run: a click on one in a sent message goes back to its selection. */
+  const tokens = useRef(writtenTokens);
   /** Go to a selection: open its document, its sheet, and select it again (`n` makes repeats distinct). */
   const [reveal, setReveal] = useState<{ at: PreviewSelection; n: number } | null>(null);
   const revealSelection = useCallback((sel: ContextSelection) => {
@@ -339,7 +339,8 @@ export function App() {
       openExternal: (id) =>
         void bridge?.openExternal(id).catch((e: Error) => flash(e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""))),
       docs,
-      revealToken,
+      // Tokens are kept for this run only.
+      revealToken: (token) => revealToken(token) || (flash("找不到这个选区：应用重启后，之前消息里的选区不能再跳转"), false),
       revealRange,
     }),
     [flash, docs, revealToken, revealRange],

@@ -402,15 +402,19 @@ class Writer {
       setOrdered(pPr, "outlineLvl", null, PPR_ORDER);
     }
     const numId = p.list?.numId ?? this.listNum.get(p);
-    if (p.list && numId) {
+    if (p.list?.fromStyle) {
+      // Its style numbers it: nothing of its own.
+      setOrdered(pPr, "numPr", null, PPR_ORDER);
+    } else if (p.list && numId) {
       const numPr = wEl(this.dom, "numPr");
       numPr.appendChild(wEl(this.dom, "ilvl", { val: String(p.list.level) }));
       numPr.appendChild(wEl(this.dom, "numId", { val: numId }));
       setOrdered(pPr, "numPr", numPr, PPR_ORDER);
     } else if (!p.list) {
       const style = wAttr(wChild(pPr, "pStyle"), "val");
-      // A style that numbers its paragraphs is switched off with numId 0.
-      if (style && this.initial.styleLists?.includes(style)) {
+      // A style that numbers its paragraphs is switched off with numId 0, when the paragraph kept its role
+      // (its numbering was taken off). Given that role now (a new heading, h1 made h2), the style numbers it.
+      if (style && this.initial.styleLists?.includes(style) && curRole === p.role) {
         const off = wEl(this.dom, "numPr");
         off.appendChild(wEl(this.dom, "numId", { val: "0" }));
         setOrdered(pPr, "numPr", off, PPR_ORDER);

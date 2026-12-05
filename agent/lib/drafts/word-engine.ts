@@ -601,6 +601,12 @@ function applyOp(state: WordState, op: WordOp): string {
         const next: Para = { ...p, propsChanged: true };
         if (op.role) next.role = op.role;
         if (op.align) next.align = op.align;
+        // Numbering its old style gave it (a numbered heading) goes with that style: the new one decides.
+        if (op.role && op.role !== p.role && p.list?.fromStyle && !op.list && op.level === undefined) delete next.list;
+        const own = (l: NonNullable<Para["list"]>) => {
+          const { fromStyle: _style, ...rest } = l;
+          return rest;
+        };
         if (op.list === "none") delete next.list;
         else if (op.list) {
           const ordered = op.list === "number";
@@ -608,10 +614,10 @@ function applyOp(state: WordState, op: WordOp): string {
           // A paragraph made a list item next to a list of that kind joins it (as Word does): on its
           // own it would be a new list, numbered from 1 again.
           const beside = [state[i - 1], state[i + 1]].find((b): b is Para => b?.type === "p" && !!b.list?.numId && b.list.ordered === ordered);
-          next.list = p.list && p.list.ordered === ordered ? { ...p.list, level } : { ordered, level, ...(beside ? { numId: beside.list!.numId } : {}) };
+          next.list = p.list && p.list.ordered === ordered ? { ...own(p.list), level } : { ordered, level, ...(beside ? { numId: beside.list!.numId } : {}) };
         } else if (op.level !== undefined) {
           if (!p.list) throw new Error(`${id} 不是列表项，不能设置列表级别。`);
-          next.list = { ...p.list, level: op.level };
+          next.list = { ...own(p.list), level: op.level };
         }
         state[i] = next;
       }
@@ -673,7 +679,7 @@ function applyOp(state: WordState, op: WordOp): string {
         const prev = old[k];
         // A paragraph written back as it reads stays untouched (formatting, revisions and all).
         if (prev && (part === cellParaMarkup(prev) || part === inlineMarkup(prev))) return prev;
-        if (prev) return rewritePara(prev, parseInlineMarkup(part), op.dropInline);
+        if (prev) return rewritePara(prev, parseInlineMarkup(part, true, ownMarkup(prev)), op.dropInline);
         const last = old.at(-1);
         const fresh = cellPara(part, `${op.id}.${op.r}.${op.c}.${k}`);
         return last?.pPr ? { ...fresh, pPr: stripParagraphBreaks(last.pPr) } : fresh;

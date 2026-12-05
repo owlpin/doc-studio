@@ -254,29 +254,46 @@ export async function apiSave(raw: unknown, key: string | undefined): Promise<st
   const editing = typeof input.id === "string" ? apiProfile(input.id) : undefined;
   if (!editing && !newKey) throw new Error("请填写 API Key");
   const id = editing?.id ?? `api_${randomBytes(6).toString("hex")}`;
+  // The key and the profile's keyVersion (which the agent caches the key by) change together: when the
+  // profile can't be written, the key it had is put back.
+  const oldKey = newKey && editing ? readKey(id) : undefined;
   if (newKey) saveKey(id, newKey);
+  const undoKey = () => {
+    if (!newKey) return;
+    try {
+      if (oldKey) saveKey(id, oldKey);
+      else removeKey(id);
+    } catch {
+      // the error that brought us here is what the user sees
+    }
+  };
   // Nothing usable chosen yet: the first API added becomes the model.
   const usable = await resolveActive().then(
     () => true,
     () => false,
   );
-  updateSubscriptions((s) => {
-    const apis = (s.apis ??= []);
-    const prev = apis.find((a) => a.id === id);
-    const next: ApiProfile = {
-      id,
-      provider,
-      name,
-      baseURL,
-      ...(model ? { model } : {}),
-      ...(contextWindow ? { contextWindow } : {}),
-      keyHint: newKey ? keyHint(newKey) : (prev?.keyHint ?? ""),
-      keyVersion: (prev?.keyVersion ?? 0) + (newKey ? 1 : 0),
-    };
-    if (prev) apis[apis.indexOf(prev)] = next;
-    else apis.push(next);
-    if (!usable && model) s.active = apiSource(id);
-  });
+  try {
+    updateSubscriptions((s) => {
+      const apis = (s.apis ??= []);
+      const prev = apis.find((a) => a.id === id);
+      const next: ApiProfile = {
+        id,
+        provider,
+        name,
+        baseURL,
+        ...(model ? { model } : {}),
+        ...(contextWindow ? { contextWindow } : {}),
+        keyHint: newKey ? keyHint(newKey) : (prev?.keyHint ?? ""),
+        keyVersion: (prev?.keyVersion ?? 0) + (newKey ? 1 : 0),
+      };
+      if (prev) apis[apis.indexOf(prev)] = next;
+      else apis.push(next);
+      if (!usable && model) s.active = apiSource(id);
+    });
+  } catch (e) {
+    undoKey();
+    throw e;
+  }
   return id;
 }
 

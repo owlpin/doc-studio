@@ -69,9 +69,18 @@ export function shortDocName(name: string, max = 10): string {
  * `[销售.xlsx 汇总!A7:B10]`. If another added selection already has that token, the full name tells them apart
  * (numbered when two documents share it).
  */
+/**
+ * Tokens written this run, and the selection each stands for: a click on one in a sent message goes back
+ * to it. A token is never reused for another selection (two documents' `[Sheet1!A1:B2]`), so it stays
+ * unambiguous for the messages already sent.
+ */
+export const writtenTokens = new Map<string, ContextSelection>();
+
 export function selectionToken(sel: ContextSelection, others: readonly PinnedSelection[], activeDocId: string | null | undefined): string {
-  const short = sel.format === "word" ? `${sel.label.split(" ")[0]}「${clip(sel.title ?? "", 8)}」` : sel.ref;
-  const taken = (t: string) => others.some((p) => p.key !== sel.key && p.token === t);
+  // 「」 in the excerpt would end the reference early: shown as 『』.
+  const excerpt = clip(sel.title ?? "", 8).replace(/「/g, "『").replace(/」/g, "』");
+  const short = sel.format === "word" ? `${sel.label.split(" ")[0]}「${excerpt}」` : sel.ref;
+  const taken = (t: string) => others.some((p) => p.key !== sel.key && p.token === t) || (writtenTokens.get(t)?.key ?? sel.key) !== sel.key;
   const token = sel.docId === activeDocId ? `[${short}]` : `[${shortDocName(sel.docName)} ${short}]`;
   if (!taken(token)) return token;
   const full = `[${sel.docName} ${short}]`;
@@ -157,7 +166,8 @@ export function sentSelections(pinned: readonly PinnedSelection[], text: string,
 }
 
 /** Selection references in a sent message, for showing them as chips: `[…!A1:B2]`, `[b3–b5「…」]`. */
-export const TOKEN_PATTERN = /\[(?:[^[\]\n]+ )?(?:(?:'[^'\n]+'|[^[\]\n' ]+)![A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?|b\d+(?:–b\d+)?「[^」\n]*」)\]/gu;
+// Block ids: b12 for paragraphs of the file, n1a2b_0 for ones typed and not saved yet.
+export const TOKEN_PATTERN = /\[(?:[^[\]\n]+ )?(?:(?:'[^'\n]+'|[^[\]\n' ]+)![A-Z]{1,3}\d+(?::[A-Z]{1,3}\d+)?|[bn]\w*(?:–[bn]\w*)?「[^」\n]*」)\]/gu;
 
 /** Split `text` around occurrences of `tokens` (for highlighting them in the chat input). */
 export function tokenSegments(text: string, tokens: readonly string[]): { text: string; token: boolean }[] {

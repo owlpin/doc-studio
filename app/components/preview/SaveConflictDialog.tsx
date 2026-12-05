@@ -13,8 +13,11 @@ export function SaveConflictDialog({
   onOverwrite,
   onSaveAs,
   onClose,
+  converted,
 }: {
   name: string;
+  /** The copy is of another type than the original (e.g. a CSV now .xlsx): saving makes a new file next to it, named this. */
+  converted?: string | null;
   open: boolean;
   busy: boolean;
   onPull: () => void;
@@ -28,7 +31,9 @@ export function SaveConflictDialog({
         <DialogHeader>
           <DialogTitle>原文件已在别处被修改</DialogTitle>
           <DialogDescription>
-            「{name}」在你上次保存后，被 Excel / Word / WPS 等程序改过。直接保存会覆盖那些修改。
+            {converted
+              ? `「${converted}」在你上次保存后，被 Excel / Word / WPS 等程序改过。副本已是另一种格式，保存会在它旁边另存一个文件，并从此改存到那个文件，原文件的这些修改不会进到副本里。`
+              : `「${name}」在你上次保存后，被 Excel / Word / WPS 等程序改过。直接保存会覆盖那些修改。`}
           </DialogDescription>
         </DialogHeader>
         <ul className="grid gap-1.5 text-xs text-muted-foreground">
@@ -36,7 +41,15 @@ export function SaveConflictDialog({
             <span className="font-medium text-foreground">更新副本</span>：用原文件的内容替换这里的副本，副本里还没保存的修改留在变更记录里。
           </li>
           <li>
-            <span className="font-medium text-foreground">仍然覆盖</span>：把副本写入原文件，原文件被覆盖前的内容先存进变更记录。
+            {converted ? (
+              <>
+                <span className="font-medium text-foreground">仍然保存</span>：在原文件旁边另存，原文件保持不动。
+              </>
+            ) : (
+              <>
+                <span className="font-medium text-foreground">仍然覆盖</span>：把副本写入原文件，原文件被覆盖前的内容先存进变更记录。
+              </>
+            )}
           </li>
           <li>
             <span className="font-medium text-foreground">另存为</span>：两边都不动，把副本存成另一个文件。
@@ -50,7 +63,7 @@ export function SaveConflictDialog({
             更新副本
           </Button>
           <Button variant="destructive" size="sm" disabled={busy} onClick={onOverwrite}>
-            仍然覆盖
+            {converted ? "仍然保存" : "仍然覆盖"}
           </Button>
         </DialogFooter>
       </DialogContent>

@@ -317,3 +317,128 @@ describe("text boxes, newer data validations and sparklines survive a save", () 
     expect(await sheetXml(docId)).toContain("<xm:f>列表!$A$1:$A$3</xm:f>");
   });
 });
+
+// ---- third batch
+
+describe("Word: cells, .doc tabs, tables of contents, numbered headings", () => {
+  it("a cell whose own text has ⟦…⟧ or ↵ can be rewritten", async () => {
+    const tc = (t: string) => `<w:tc><w:p>${R(t)}</w:p></w:tc>`;
+    const state = await blocks(`<w:tbl><w:tblGrid><w:gridCol/><w:gridCol/></w:tblGrid><w:tr>${tc("尊敬的⟦姓名⟧")}${tc("A↵B")}</w:tr></w:tbl>`);
+    applyWordOps(state, [
+      { kind: "cell", id: "b0", r: 0, c: 0, text: "尊敬的⟦姓名⟧先生" },
+      { kind: "cell", id: "b0", r: 0, c: 1, text: "A↵B 改了" },
+    ]);
+    const cells = (state[0] as any).rows[0].cells.map((c: any) => c.paras.map((p: Para) => paraText(p)).join("¶"));
+    expect(cells).toEqual(["尊敬的⟦姓名⟧先生", "A↵B 改了"]);
+  });
+
+  it("tabs textutil writes in a .doc survive", async () => {
+    const { htmlToBlocks } = await import("../agent/lib/formats/word/html");
+    const out = await htmlToBlocks(`<html><body><p class="p1">姓名:<span class="Apple-tab-span" style="white-space:pre">\t</span>张三</p></body></html>`);
+    expect((out[0] as Para).runs.map((r: any) => r.t).join("")).toBe("姓名:\t张三");
+  });
+
+  it("each paragraph of a table of contents shows its own line", async () => {
+    const fld = (t: string) => `<w:r><w:fldChar w:fldCharType="${t}"/></w:r>`;
+    const body =
+      P(fld("begin") + `<w:r><w:instrText>TOC \\o "1-3"</w:instrText></w:r>` + fld("separate") + R("第一章 概述 1")) +
+      P(R("第二章 方法 3")) +
+      P(R("第三章 结论 5") + fld("end")) +
+      P(R("正文"));
+    const b = await blocks(body);
+    expect(b.slice(0, 2).map((x) => paraText(x as Para))).toEqual(["第一章 概述 1", "第二章 方法 3"]);
+    expect(b.slice(0, 3).every((x) => (x as Para).locked)).toBe(true);
+  });
+});
+
+describe("Word: headings numbered by their style", () => {
+  async function numberedHeadings() {
+    const { writeDocx } = await import("../agent/lib/formats/word/write");
+    const W = `xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"`;
+    const zip = await JSZip.loadAsync(
+      await emptyDocx({ bodyXml: `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>${R("概述")}</w:p><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>${R("方法")}</w:p>` }),
+    );
+    const st = await zip.file("word/styles.xml")!.async("string");
+    zip.file("word/styles.xml", st.replace(/(<w:style [^>]*w:styleId="Heading1"[^>]*>[\s\S]*?<w:pPr>)/, `$1<w:numPr><w:numId w:val="1"/></w:numPr>`));
+    zip.file(
+      "word/numbering.xml",
+      `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering ${W}><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:pStyle w:val="Heading1"/><w:lvlText w:val="%1"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`,
+    );
+    const rels = "word/_rels/document.xml.rels";
+    zip.file(rels, (await zip.file(rels)!.async("string")).replace("</Relationships>", `<Relationship Id="rIdN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>`));
+    const buf = await zip.generateAsync({ type: "nodebuffer" });
+    return { buf, initial: await parseDocx(await openDocx(buf)), writeDocx };
+  }
+  const bodyOf = async (buf: Buffer) => (await (await JSZip.loadAsync(buf)).file("word/document.xml")!.async("string")).match(/<w:body>[\s\S]*<\/w:body>/)![0];
+
+  it("a new heading is numbered by the style; a heading made body text loses the number", async () => {
+    const { buf, initial, writeDocx } = await numberedHeadings();
+    const state = structuredClone(initial.blocks);
+    applyWordOps(state, [
+      { kind: "style", ids: ["b1"], role: "p" },
+      { kind: "insert", after: "b1", markdown: "# 新增章节", prefix: "n_" },
+    ]);
+    const body = await bodyOf(await writeDocx({ base: buf, initial, final: state }));
+    expect(body).not.toContain('<w:numId w:val="0"/>');
+    // 方法: body text with no numbering of its own.
+    expect(body).toMatch(/<w:p><w:r><w:t xml:space="preserve">方法<\/w:t>/);
+    expect(body).toMatch(/<w:pStyle w:val="Heading1"\/><\/w:pPr><w:r><w:t xml:space="preserve">新增章节/);
+  });
+
+  it("taking the number off a heading still switches the style's numbering off", async () => {
+    const { buf, initial, writeDocx } = await numberedHeadings();
+    const state = structuredClone(initial.blocks);
+    applyWordOps(state, [{ kind: "style", ids: ["b0"], list: "none" }]);
+    expect(await bodyOf(await writeDocx({ base: buf, initial, final: state }))).toContain('<w:numId w:val="0"/>');
+  });
+});
+
+const { applyOps, initialState, cloneState } = await import("../agent/lib/drafts/engine");
+describe("Excel: sorting and transforms stop at a blank row; CSV keeps its format", () => {
+  const grid = (rows: any[][]) =>
+    cloneState(initialState({ sheets: [{ name: "S", hidden: false, rows, rowCount: rows.length, colCount: 2, merges: [], formulaCount: 0, referencedSheets: [], formulas: [] }], definedNames: [] } as any));
+
+  it("a sort leaves the block below a blank row alone", () => {
+    const st = grid([["姓名", "金额"], ["张三", 30], ["李四", 10], [null, null], ["制表人：赵六", null], ["姓名", "金额"], ["甲", 5]]);
+    applyOps(st, [{ kind: "sortRows", sheet: "S", col: 1, desc: false } as any]);
+    expect(st.sheets[0]!.rows.map((r) => r[0])).toEqual(["姓名", "李四", "张三", null, "制表人：赵六", "姓名", "甲"]);
+  });
+
+  it("trimming keeps blank separator rows", () => {
+    const st = grid([["姓名", "金额"], ["张三 ", 30], [null, null], ["二组", null]]);
+    applyOps(st, [{ kind: "transform", sheet: "S", headerRow: 0, ops: [{ op: "trim" }] } as any]);
+    expect(st.sheets[0]!.rows.map((r) => r[0])).toEqual(["姓名", "张三", null, "二组"]);
+  });
+
+  it("csvFormatOf reads the separator, line break and BOM", async () => {
+    const { csvFormatOf, gridToCsv } = await import("../agent/lib/formats/excel/write");
+    const enc = (s: string) => new TextEncoder().encode(s);
+    expect(csvFormatOf(enc("name;amount\nA;\"1;5\"\n"))).toEqual({ sep: ";", eol: "\n", bom: false, trailing: true });
+    expect(csvFormatOf(enc("﻿a\tb\r\n1\t2"))).toEqual({ sep: "\t", eol: "\r\n", bom: true, trailing: false });
+    expect(gridToCsv([["a", "1;5"]], { sep: ";", eol: "\n", bom: false, trailing: true })).toBe('a;"1;5"\n');
+  });
+});
+
+describe("Excel: row / column groups and column formats follow inserted rows and columns", () => {
+  it("moves them", async () => {
+    const docId = await importPatched((wb) => {
+      const ws = wb.addWorksheet("S");
+      ws.addRows([["分类", "金额", "日期"], ["小计", 3, null], ["a", 1, null], ["b", 2, null]]);
+      for (const r of [3, 4]) ws.getRow(r).outlineLevel = 1;
+      ws.getColumn(3).numFmt = "yyyy-mm-dd";
+      ws.getColumn(2).outlineLevel = 1;
+    });
+    await edit(docId, [
+      { kind: "insertRows", sheet: "S", at: 1, count: 1 },
+      { kind: "insertCols", sheet: "S", at: 0, count: 1 },
+    ]);
+    await drafts().save(docId);
+    const s = new DocumentStore();
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.readFile(s.filePath(await s.get(docId)));
+    const ws = wb.getWorksheet("S")!;
+    expect([3, 4, 5].map((r) => ws.getRow(r).outlineLevel ?? 0)).toEqual([0, 1, 1]);
+    expect(ws.getColumn(3).outlineLevel).toBe(1);
+    expect(ws.getColumn(4).numFmt).toBe("yyyy-mm-dd");
+  });
+});

@@ -104,7 +104,8 @@ type Ctx = {
   numbering: Record<string, boolean[]>;
   n: { image: number; note: number; field: number; object: number };
   /** A complex field (fldChar begin … end) being collected. */
-  field?: { depth: number; xml: string[]; instr: string; result: string; separated: boolean };
+  /** `shown`: how much of `result` the paragraphs it has spanned so far show (a table of contents' lines). */
+  field?: { depth: number; xml: string[]; instr: string; result: string; separated: boolean; shown?: number };
 };
 
 function textOf(el: Element): string {
@@ -186,6 +187,13 @@ export function parsePara(ctx: Ctx, el: Element, id: string, o?: number): Para {
   const lockedAtStart = !!ctx.field;
   const state = { revisions: false };
   walk(ctx, el, undefined, para.runs, state);
+  // A field going on past this paragraph (a table of contents): the paragraph shows its own line of the
+  // result. Display only: such paragraphs are locked, written back as they were.
+  if (ctx.field) {
+    const part = ctx.field.result.slice(ctx.field.shown ?? 0);
+    ctx.field.shown = ctx.field.result.length;
+    if (part) para.runs.push({ t: part, m: {} });
+  }
   mergeTextRuns(para.runs);
   // An empty paragraph: text typed into it takes the formatting of its mark.
   const markRPr = pPr ? wChild(pPr, "rPr") : undefined;
@@ -199,9 +207,13 @@ function listOf(ctx: Ctx, pPr: Element | undefined, styleId: string | undefined)
   const numPr = pPr ? wChild(pPr, "numPr") : undefined;
   let numId = numPr ? wAttr(wChild(numPr, "numId"), "val") : undefined;
   let level = Number((numPr && wAttr(wChild(numPr, "ilvl"), "val")) ?? 0);
-  if (numId === undefined && styleId && ctx.styleNum[styleId]) ({ numId, level } = ctx.styleNum[styleId]);
+  let fromStyle = false;
+  if (numId === undefined && styleId && ctx.styleNum[styleId]) {
+    ({ numId, level } = ctx.styleNum[styleId]);
+    fromStyle = true;
+  }
   if (numId === undefined || numId === "0") return undefined;
-  return { ordered: ctx.numbering[numId]?.[level] ?? false, level, numId };
+  return { ordered: ctx.numbering[numId]?.[level] ?? false, level, numId, ...(fromStyle ? { fromStyle } : {}) };
 }
 
 const MARKERS = new Set(["bookmarkStart", "bookmarkEnd", "commentRangeStart", "commentRangeEnd", "proofErr", "permStart", "permEnd", "moveFromRangeStart", "moveFromRangeEnd", "moveToRangeStart", "moveToRangeEnd"]);
@@ -268,7 +280,7 @@ function consumeField(ctx: Ctx, el: Element, out: Run[], link: string | undefine
     ctx.field = undefined;
     const word = f.instr.trim().split(/\s+/)[0]?.toUpperCase() ?? "";
     const xml = f.xml.join("");
-    out.push(inline(ctx, "field", `⟦域${++ctx.n.field}${word ? `:${word}` : ""}⟧`, xml, link, f.result));
+    out.push(inline(ctx, "field", `⟦域${++ctx.n.field}${word ? `:${word}` : ""}⟧`, xml, link, f.result.slice(f.shown ?? 0)));
   }
 }
 

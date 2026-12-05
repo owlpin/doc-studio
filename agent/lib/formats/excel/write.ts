@@ -212,11 +212,48 @@ export function uniqueSheetName(name: string, taken: Iterable<string>): string {
 }
 
 /** Grid -> CSV text (UTF-8 with BOM so Excel opens Chinese correctly). */
-export function gridToCsv(rows: Cell[][]): string {
+/** How a CSV file is written: separator, line break, BOM, a line break after the last row. */
+export type CsvFormat = { sep: string; eol: string; bom: boolean; trailing: boolean };
+const DEFAULT_CSV: CsvFormat = { sep: ",", eol: "\r\n", bom: true, trailing: false };
+
+/**
+ * The format of an existing CSV file, so a save writes it the same way: the separator its first line
+ * uses most (outside quotes), its line break, whether it ends with one. A BOM is kept when there was one
+ * or the file wasn't UTF-8 (a GBK export, written back as UTF-8: Excel needs the BOM to read it as such).
+ */
+export function csvFormatOf(buf: Uint8Array): CsvFormat {
+  let text: string;
+  let utf8 = true;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf);
+  } catch {
+    text = new TextDecoder("gb18030").decode(buf);
+    utf8 = false;
+  }
+  if (!text) return DEFAULT_CSV;
+  const bom = text.startsWith("﻿") || !utf8;
+  const body = text.replace(/^﻿/, "");
+  const counts = new Map<string, number>([[",", 0], [";", 0], ["\t", 0], ["|", 0]]);
+  let quoted = false;
+  let eol = "";
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (ch === '"') quoted = !quoted;
+    else if (!quoted && (ch === "\n" || ch === "\r")) {
+      eol = ch === "\r" && body[i + 1] === "\n" ? "\r\n" : ch;
+      break;
+    } else if (!quoted && counts.has(ch)) counts.set(ch, counts.get(ch)! + 1);
+  }
+  let sep = ",";
+  for (const [ch, n] of counts) if (n > counts.get(sep)!) sep = ch;
+  return { sep, eol: eol || DEFAULT_CSV.eol, bom, trailing: /[\r\n]$/.test(body) };
+}
+
+export function gridToCsv(rows: Cell[][], fmt: CsvFormat = DEFAULT_CSV): string {
   const esc = (v: Cell) => {
     if (v === null) return "";
     const s = String(v);
-    return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
+    return s.includes(fmt.sep) || /["\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
   };
-  return "﻿" + rows.map((r) => r.map(esc).join(",")).join("\r\n");
+  return (fmt.bom ? "﻿" : "") + rows.map((r) => r.map(esc).join(fmt.sep)).join(fmt.eol) + (fmt.trailing && rows.length ? fmt.eol : "");
 }

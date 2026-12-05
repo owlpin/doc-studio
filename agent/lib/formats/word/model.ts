@@ -57,7 +57,11 @@ export type MarkerRun = { marker: string; link?: string };
 
 export type Run = TextRun | InlineRun | MarkerRun;
 
-export type ListInfo = { ordered: boolean; level: number; numId?: string };
+/**
+ * A paragraph's list numbering. `fromStyle`: given by its paragraph style (a heading style numbered
+ * 第1章 / 1.1), not by the paragraph itself: it follows the style when the paragraph's role changes.
+ */
+export type ListInfo = { ordered: boolean; level: number; numId?: string; fromStyle?: boolean };
 
 export type Para = {
   type: "p";

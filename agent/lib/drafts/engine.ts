@@ -650,7 +650,7 @@ function sortRowsOp(s: SheetState, col: number, desc: boolean): string {
   // Data block: from below the header to the last non-empty row (trailing blank rows stay put),
   // and above a 合计 / 备注 footer, which stays at the bottom.
   const { dataEnd, footer } = tableFooter(s, h, s.colCount);
-  let end = footer.length ? dataEnd : s.rows.length;
+  let end = regionEnd(s, h, footer.length ? dataEnd : s.rows.length);
   while (end > h + 1 && s.rows[end - 1]!.every(isBlank) && !s.formulas[end - 1]) end--;
   const idx = Array.from({ length: end - (h + 1) }, (_, i) => h + 1 + i);
   if (idx.length < 2) return "没有可排序的行";
@@ -691,6 +691,15 @@ function sortRowsOp(s: SheetState, col: number, desc: boolean): string {
   return `按「${isBlank(name ?? null) ? colLetter(col) + " 列" : String(name)}」${desc ? "降序" : "升序"}排序 ${idx.length} 行`;
 }
 
+/**
+ * Where the table under header row `h` ends (exclusive, at most `end`): at its first wholly blank row, as
+ * Excel's current region does. A second block or a note below a blank row isn't part of it.
+ */
+function regionEnd(s: SheetState, h: number, end: number): number {
+  for (let r = h + 1; r < end; r++) if (s.rows[r]!.every(isBlank) && !s.formulas[r]) return r;
+  return end;
+}
+
 function remapKeys<T>(f: Record<number, T>, at: number, delta: number): Record<number, T> | undefined {
   const out: Record<number, T> = {};
   let any = false;
@@ -709,8 +718,9 @@ function remapKeys<T>(f: Record<number, T>, at: number, delta: number): Record<n
 function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof applyTransforms>[1]): string {
   const t0 = tableFromGrid(s, h);
   const width = t0.columns.length;
-  // 合计 / 备注 rows under the table are not data: they stay below it (see footer handling below).
-  const dataEnd = t0.summaryRows.length ? t0.dataEnd : s.rows.length;
+  // 合计 / 备注 rows under the table are not data: they stay below it (see footer handling below), as
+  // does what follows a blank row (a second block, notes).
+  const dataEnd = regionEnd(s, h, t0.summaryRows.length ? t0.dataEnd : s.rows.length);
   const tableRows: Cell[][] = [];
   for (let r = h + 1; r < dataEnd; r++) {
     const row = s.rows[r]!.slice(0, width);

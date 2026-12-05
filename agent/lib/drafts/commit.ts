@@ -3,7 +3,7 @@ import { parseArrayFormula } from "../formats/excel/array-formula";
 import { isExcelError } from "../formats/excel/expr";
 import { withFuturePrefixes } from "../formats/excel/formula-compat";
 import type { Cell } from "../formats/excel/read";
-import { gridToCsv, safeSheetName, toDate } from "../formats/excel/write";
+import { csvFormatOf, gridToCsv, safeSheetName, toDate } from "../formats/excel/write";
 import { cfRule, dvRule, sqrefRects, type RawCfRule } from "../formats/excel/rules";
 import { remapFormula, type AxisMove, type DraftState, type SheetState } from "./engine";
 
@@ -54,8 +54,10 @@ export async function writeDraft(opts: {
         return v === null && f ? `=${parseArrayFormula(f)?.f ?? f}` : v;
       }),
     );
-    const { writeFile } = await import("node:fs/promises");
-    await writeFile(outPath, gridToCsv(rows), "utf8");
+    const { readFile, writeFile } = await import("node:fs/promises");
+    // A CSV keeps its separator, line breaks and BOM.
+    const fmt = opts.baseExt === "csv" ? csvFormatOf(await readFile(opts.basePath).catch(() => new Uint8Array())) : undefined;
+    await writeFile(outPath, gridToCsv(rows, fmt), "utf8");
     return [];
   }
   const ExcelJS = await loadExcelJS();
@@ -617,10 +619,13 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
   type Snap = { value: ExcelCell["value"]; style: Style; comment: unknown };
   type CellComment = { _comment?: unknown };
   const snap = new Map<number, Map<number, Snap>>();
-  const rowProps = new Map<number, { height?: number; hidden: boolean }>();
+  // Height, hidden and outline level (row groups) follow their rows; a row's own style too.
+  type RowProps = { height?: number; hidden: boolean; outlineLevel?: number; style?: Style };
+  const rowProps = new Map<number, RowProps>();
   let maxCol = 0;
   ws.eachRow({ includeEmpty: true }, (row, rn) => {
-    rowProps.set(rn, { height: row.height, hidden: row.hidden });
+    const style = (row as unknown as { style?: Style }).style;
+    rowProps.set(rn, { height: row.height, hidden: row.hidden, outlineLevel: row.outlineLevel || undefined, style: style && Object.keys(style).length ? style : undefined });
     const cells = new Map<number, Snap>();
     row.eachCell({ includeEmpty: true }, (cell, cn) => {
       maxCol = Math.max(maxCol, cn);
@@ -629,10 +634,13 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
     snap.set(rn, cells);
   });
   const colCount = Math.max(maxCol, bs.colCount, internal._columns?.length ?? 0);
-  const colProps: { width?: number; hidden: boolean }[] = [];
+  // Likewise for columns: width, hidden, outline level (column groups) and the whole column's style (number format…).
+  type ColProps = { width?: number; hidden: boolean; outlineLevel?: number; style?: Style };
+  const colProps: ColProps[] = [];
   for (let c = 1; c <= colCount; c++) {
     const col = ws.getColumn(c);
-    colProps[c] = { width: col.width, hidden: col.hidden };
+    const style = (col as unknown as { style?: Style }).style;
+    colProps[c] = { width: col.width, hidden: col.hidden, outlineLevel: col.outlineLevel || undefined, style: style && Object.keys(style).length ? style : undefined };
   }
 
   // Clear everything, then write the new layout.
@@ -646,13 +654,17 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
     }
     row.height = undefined as unknown as number;
     row.hidden = false;
+    row.outlineLevel = 0;
+    (row as unknown as { style: Style }).style = {};
   }
 
   const rows = axisMap(fs.rowOrigin, bs.rows.length);
   const cols = axisMap(fs.colOrigin, bs.colCount);
-  const setRow = (r: number, p: { height?: number; hidden: boolean } | undefined) => {
+  const setRow = (r: number, p: RowProps | undefined) => {
     if (p?.height) ws.getRow(r + 1).height = p.height;
     if (p?.hidden) ws.getRow(r + 1).hidden = true;
+    if (p?.outlineLevel) ws.getRow(r + 1).outlineLevel = p.outlineLevel;
+    if (p?.style) (ws.getRow(r + 1) as unknown as { style: Style }).style = p.style;
   };
   const place = (cell: ExcelCell, src: Snap) => {
     cell.style = src.style;
@@ -694,7 +706,8 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
     if (tr === undefined) continue;
     if (tr >= fs.rows.length) {
       setRow(tr, rowProps.get(rn));
-      if (rowProps.get(rn)?.height || rowProps.get(rn)?.hidden) endRow = Math.max(endRow, tr + 1);
+      const p = rowProps.get(rn);
+      if (p?.height || p?.hidden || p?.outlineLevel) endRow = Math.max(endRow, tr + 1);
     }
     for (const [cn, src] of cells) {
       const tc = cols.to(cn - 1);
@@ -716,10 +729,11 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
   for (const row of rowList) if (row && row._cells.length > endCol) row._cells.length = endCol;
 
   // Column widths and hidden columns: existing columns keep theirs, new ones copy the column to their left.
-  const nextCols: ({ width?: number; hidden: boolean } | undefined)[] = [];
+  // An inserted column copies the width and style of the one to its left (as Excel does), not its group.
+  const nextCols: (ColProps | undefined)[] = [];
   for (let c = 0; c < fs.colCount; c++) {
     const cs = cols.source(c);
-    nextCols[c] = cs !== undefined ? colProps[cs + 1] : c > 0 ? { width: nextCols[c - 1]?.width, hidden: false } : undefined;
+    nextCols[c] = cs !== undefined ? colProps[cs + 1] : c > 0 ? { width: nextCols[c - 1]?.width, hidden: false, style: nextCols[c - 1]?.style } : undefined;
   }
   for (let o = bs.colCount; o < colCount; o++) {
     const tc = cols.to(o);
@@ -729,6 +743,8 @@ function rebuildSheet(ws: Worksheet, bs: SheetState, fs: SheetState, writeValue:
     const col = ws.getColumn(c + 1);
     col.width = nextCols[c]?.width as number;
     col.hidden = nextCols[c]?.hidden ?? false;
+    col.outlineLevel = nextCols[c]?.outlineLevel ?? 0;
+    (col as unknown as { style: Style }).style = nextCols[c]?.style ?? {};
   }
 
   // Merges follow their cells, growing with rows/columns inserted inside and shrinking with deleted ones.

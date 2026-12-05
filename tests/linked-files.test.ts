@@ -85,6 +85,40 @@ describe("documents bound to their original file", () => {
     lf.close();
   });
 
+  it("a copy kept in another type asks first when the original changed elsewhere", async () => {
+    const file = await original();
+    const doc = await store.importFile(file, { link: true });
+    const lf = linkedFiles();
+    const next = path.join(path.dirname(file), "..", `conv${n}.xlsx`);
+    await writeFile(next, "workbook");
+    await store.overwrite(doc.id, next, { kind: "edit", summary: "x" }, { ext: "xlsx" });
+    await writeFile(file, "a,b\n9,9\n"); // edited elsewhere
+    await expect(lf.save(doc.id)).rejects.toBeInstanceOf(LinkConflictError);
+    expect(await readFile(file, "utf8")).toBe("a,b\n9,9\n");
+    // 仍然保存: next to it, the original untouched.
+    const saved = await lf.save(doc.id, { force: true });
+    expect(saved.link!.path.endsWith(".xlsx")).toBe(true);
+    expect(await readFile(file, "utf8")).toBe("a,b\n9,9\n");
+  });
+
+  it("a CSV save cut short (still readable) is recovered at start", async () => {
+    const before = "a,b\n" + "1,2\n".repeat(50);
+    const file = await original(before);
+    const doc = await store.importFile(file, { link: true });
+    const after = "a,b\n" + "3,4\n".repeat(50);
+    await writeFile(store.filePath(await store.get(doc.id)), after);
+    // What save() leaves while writing: the original kept aside, half of the new content written.
+    await mkdir(path.join(store.root, "saving"), { recursive: true });
+    await writeFile(path.join(store.root, "saving", `${doc.id}.csv`), before);
+    await writeFile(file, after.slice(0, 60));
+    const errors: string[] = [];
+    const lf = new LinkedFiles({ ...(linkedFiles() as any).deps, onError: (m: string) => errors.push(m) });
+    await lf.start();
+    expect(await readFile(file, "utf8")).toBe(before);
+    expect(errors[0]).toContain("原文件已恢复");
+    lf.close();
+  });
+
   it("更新副本 on a copy kept in another type takes the original's type back", async () => {
     const file = await original();
     const doc = await store.importFile(file, { link: true });

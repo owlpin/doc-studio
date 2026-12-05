@@ -121,8 +121,10 @@ export class LinkedFiles {
     const copy = store.filePath(meta);
     const data = await readFile(copy);
     // The copy changed type: the original can't hold it. A new file next to it, which the document is
-    // bound to from now on; the original is left as it is (nothing to protect, no conflict).
+    // bound to from now on; the original is left as it is. When it changed elsewhere since, say so first
+    // (those changes would never reach the document, which is bound to the new file from then on).
     if (extOf(link.path) !== meta.ext) {
+      if (!force && (await fileSignature(link.path)) !== link.sig) throw new LinkConflictError(meta.name);
       const target = await freePath(path.dirname(link.path), path.basename(link.path, path.extname(link.path)), meta.ext);
       try {
         await writeFile(target, data, { flag: "wx" });
@@ -191,7 +193,13 @@ export class LinkedFiles {
           const now = await fileSignature(link.path);
           // Written in full (only link.json wasn't updated), or not written at all: nothing lost.
           if (now === (await fileSignature(store.filePath(meta))) || now === (await fileSignature(kept))) return;
-          const broken = await this.deps.validate(link.path).then(() => false, () => true);
+          // Unreadable, or cut short: what's there is the start of what was being written (a CSV cut
+          // short still reads).
+          const cutShort = await Promise.all([readFile(link.path), readFile(store.filePath(meta))]).then(
+            ([onDisk, copy]) => onDisk.length < copy.length && copy.subarray(0, onDisk.length).equals(onDisk),
+            () => false,
+          );
+          const broken = cutShort || (await this.deps.validate(link.path).then(() => false, () => true));
           if (broken) {
             await writeFile(link.path, await readFile(kept));
             // Looked at again by the next check (size -1 never matches).

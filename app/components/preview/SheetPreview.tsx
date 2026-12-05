@@ -157,6 +157,8 @@ type Props = {
   diff: SheetDiff | null;
   /** Cells can be edited (false: read-only, e.g. while the AI is working). */
   editable?: boolean;
+  /** Counts manual edits that failed to apply: the rows shown (with their optimistic values) are reloaded. */
+  failedEdits?: number;
   /** Set to a function that hands over what the cell editor or formula bar holds (before a save). */
   commitRef?: MutableRefObject<(() => Promise<void>) | null>;
   /** Why the sheet is read-only now (shown in the status line). */
@@ -296,6 +298,7 @@ export default function SheetPreview({
   validations,
   diff,
   editable = false,
+  failedEdits = 0,
   commitRef,
   readOnlyReason,
   csv,
@@ -1008,6 +1011,11 @@ export default function SheetPreview({
   const gridBox = useRef<HTMLDivElement>(null);
   // Enter / Tab in the cell editor wait for the editor's own pending work (see typeAhead.ts).
   useEffect(() => (editable ? guardEditorKeys(() => gridBox.current) : undefined), [editable]);
+  // An edit that didn't apply: forget the value patch() showed for it.
+  const firstFailed = useRef(failedEdits);
+  useEffect(() => {
+    if (failedEdits !== firstFailed.current) store.invalidate();
+  }, [failedEdits, store.invalidate]);
   // Before a save or export: the value being typed in the cell editor or the formula bar goes in first.
   useEffect(() => {
     if (!commitRef) return;

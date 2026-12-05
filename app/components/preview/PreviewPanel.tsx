@@ -145,6 +145,8 @@ function PreviewPanelImpl({
   const applyQueue = useRef<Promise<unknown>>(Promise.resolve());
   /** Hands over the text typed in the Word preview's open editor now (set by DocxPreview). */
   const wordCommit = useRef<(() => void) | null>(null);
+  /** Manual sheet edits that failed (the grid drops the values it showed for them). */
+  const [failedEdits, setFailedEdits] = useState(0);
   /** Hands over what the sheet's cell editor or formula bar holds (see SheetPreview). */
   const sheetCommit = useRef<(() => Promise<void>) | null>(null);
 
@@ -297,7 +299,11 @@ function PreviewPanelImpl({
           return true;
         } catch (e) {
           flash((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
-          if (shownId.current === id) await loadRef.current();
+          if (shownId.current === id) {
+            await loadRef.current();
+            // The grid shows the edit already (optimistically), and the revision didn't change: reload its rows.
+            setFailedEdits((n) => n + 1);
+          }
           return false;
         }
       });
@@ -653,6 +659,7 @@ function PreviewPanelImpl({
           )}
           <SaveConflictDialog
             name={doc.name}
+            converted={convertedOriginal(doc)}
             open={conflict === doc.id}
             busy={busy}
             onPull={() => pullOriginal(true)}
@@ -766,6 +773,7 @@ function PreviewPanelImpl({
                   <SheetPreview
                     key={`${excel.docId}:${excel.sheet}`}
                     commitRef={sheetCommit}
+                    failedEdits={failedEdits}
                     docId={excel.docId}
                     sheet={excel.sheet}
                     rev={excel.rev}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { insertToken, pinSelection, retoken, sentSelections, shortDocName, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep, TOKEN_PATTERN, toContextSelection } from "../app/lib/selections";
+import { writtenTokens, insertToken, pinSelection, retoken, sentSelections, shortDocName, tokenAt, tokenDelete, tokenRangeAt, tokenSegments, tokenStep, TOKEN_PATTERN, toContextSelection } from "../app/lib/selections";
 
 const doc = { id: "d_a", name: "销售.xlsx" };
 
@@ -129,5 +129,27 @@ describe("selections added to the conversation", () => {
     expect(carried.text).toBe("看 [销售.xlsx S!A1:B2] 这块");
     expect(carried.caret).toBe(carried.text.length);
     expect(retoken(carried.text, 0, carried.pinned, "d_b")).toBeNull();
+  });
+});
+
+describe("tokens stay unambiguous", () => {
+  it("another document's selection never reuses a token already written", () => {
+    const a = toContextSelection({ docId: "d_x1", sheet: "Sheet1", sel: { r0: 0, c0: 0, r1: 1, c1: 1 } }, { id: "d_x1", name: "a.xlsx" });
+    const b = toContextSelection({ docId: "d_x2", sheet: "Sheet1", sel: { r0: 0, c0: 0, r1: 1, c1: 1 } }, { id: "d_x2", name: "b.xlsx" });
+    const ta = pinSelection([], a, "d_x1").token;
+    writtenTokens.set(ta, a);
+    const tb = pinSelection([], b, "d_x2").token;
+    expect(ta).toBe("[Sheet1!A1:B2]");
+    expect(tb).toBe("[b.xlsx Sheet1!A1:B2]");
+    // The same selection again gets the same token.
+    expect(pinSelection([], a, "d_x1").token).toBe(ta);
+  });
+
+  it("an excerpt with 「」 and a paragraph not saved yet still read as chips", () => {
+    const w = toContextSelection({ docId: "d_w", word: { from: "b3", to: "b3", text: "他说「好」然后" } }, { id: "d_w", name: "合同.docx" });
+    const t = pinSelection([], w, "d_w").token;
+    expect(t).toBe("[b3「他说『好』然后」]");
+    expect(t.match(TOKEN_PATTERN)?.[0]).toBe(t);
+    expect("[n1a2b_0「新段落」]".match(TOKEN_PATTERN)?.[0]).toBe("[n1a2b_0「新段落」]");
   });
 });

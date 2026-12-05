@@ -245,6 +245,17 @@ export function useRowStore(p: RowStoreParams) {
     setTick((t) => t + 1);
   }, []);
 
+  /**
+   * Drop every row held (edits shown by patch() included): the first window is seeded again from the
+   * preview, the others fetched as they're needed. For an edit that didn't apply, whose preview
+   * revision is the same as before.
+   */
+  const invalidate = useCallback(() => {
+    chunks.current.clear();
+    seeded.current = null;
+    setTick((t) => t + 1);
+  }, []);
+
   /** Every loaded cell with a style: [row, col, style]. */
   const styledCells = useCallback(function* (): Generator<[number, number, CellStyle]> {
     for (const ch of chunks.current.values())
@@ -254,6 +265,6 @@ export function useRowStore(p: RowStoreParams) {
       }
   }, []);
 
-  return { cell, ensure, hold, patch, tick, styledCells };
+  return { cell, ensure, hold, patch, invalidate, tick, styledCells };
 }
 

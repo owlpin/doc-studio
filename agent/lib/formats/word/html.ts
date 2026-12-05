@@ -61,11 +61,14 @@ export async function htmlToBlocks(html: string): Promise<Block[]> {
     return s;
   };
 
+  /** Whitespace kept as written: textutil puts tabs in <span class="Apple-tab-span" style="white-space:pre">. */
+  const preserves = (el: Element) => /\bApple-tab-span\b/.test(el.getAttribute("class") ?? "") || /white-space\s*:\s*pre/i.test(el.getAttribute("style") ?? "");
+
   /** Text runs of inline content, formatting inherited from `marks`. */
-  const inline = (node: Node, marks: Marks, runs: TextRun[]) => {
+  const inline = (node: Node, marks: Marks, runs: TextRun[], pre = false) => {
     for (const c of kids(node)) {
       if (c.nodeType === 3) {
-        const t = (c.nodeValue ?? "").replace(/[ \t\r\n]+/g, " ");
+        const t = pre ? (c.nodeValue ?? "").replace(/\r\n?/g, "\n") : (c.nodeValue ?? "").replace(/[ \t\r\n]+/g, " ");
         if (t) pushRun(runs, t, marks);
         continue;
       }
@@ -79,7 +82,7 @@ export async function htmlToBlocks(html: string): Promise<Block[]> {
         if (tag === "i" || tag === "em") m.italic = true;
         if (tag === "u") m.underline = true;
         if (tag === "s" || tag === "strike" || tag === "del") m.strike = true;
-        inline(c, m, runs);
+        inline(c, m, runs, pre || preserves(c as Element));
       }
     }
   };

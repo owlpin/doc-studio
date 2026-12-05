@@ -309,7 +309,8 @@ describe("draft service + writer", () => {
     const { meta } = await service.commit(docId);
     expect(meta.ext).toBe("csv");
     const text = await readFile(new DocumentStore().filePath(meta), "utf8");
-    expect(text.replace(/^﻿/, "")).toBe("名称,数量\r\nA,5\r\nB,2");
+    // Written as the file was: \n line breaks, one after the last row, no BOM.
+    expect(text).toBe("名称,数量\nA,5\nB,2\n");
   });
 
   it("serves large sheets in windows and clears ranges without listing cells", async () => {
