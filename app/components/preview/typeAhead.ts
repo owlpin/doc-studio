@@ -153,3 +153,21 @@ function insertTyped(el: HTMLTextAreaElement | HTMLInputElement, text: string, b
   el.setSelectionRange(start + text.length, start + text.length);
   el.dispatchEvent(new Event("input", { bubbles: true }));
 }
+
+/**
+ * End the cell editor's edit as an Enter would, saving what it holds (before a save or export, which
+ * must include it). Resolves once the editor has closed, or right away when none is open.
+ */
+export function commitOpenEditor(): Promise<void> {
+  const el = document.activeElement;
+  if (!isEditor(el)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const started = Date.now();
+    // As close() above: after the editor's pending timeouts.
+    setTimeout(() => {
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      const wait = () => (el.isConnected && document.activeElement === el && Date.now() - started < 1000 ? requestAnimationFrame(wait) : resolve());
+      requestAnimationFrame(wait);
+    }, 0);
+  });
+}

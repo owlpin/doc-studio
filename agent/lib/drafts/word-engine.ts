@@ -126,10 +126,12 @@ const SPLIT = "\u2029";
 
 /**
  * Replace a paragraph's text, keeping the formatting of every character that survives
- * (aligned by diff) and giving new characters the formatting of the text before them.
+ * (aligned by diff). New characters take the formatting of the text they replace, or else of the
+ * text before them. `replaced`: indices (into the paragraph's characters and objects) of text a
+ * find/replace matched, which is replaced as a whole rather than aligned.
  * Images, footnotes and other objects are matched by their placeholders.
  */
-export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
+export function rewritePara(p: Para, units: Unit[], dropInline = false, replaced?: ReadonlySet<number>): Para {
   const items = explode(p);
   const content: Exclude<Item, { k: "m" }>[] = [];
   const markersAt = new Map<number, MarkerRun[]>();
@@ -148,7 +150,8 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
   if (remaining.length && !dropInline)
     throw new Error(`改写 ${p.id} 时漏掉了 ${remaining.join("、")}（图片、脚注等对象）。请在文字中原样保留这些占位符；确实要删除时传 dropInline: true。`);
 
-  const a = content.map((c) => (c.k === "c" ? `c${c.s}` : `i${c.run.inline}`));
+  // Characters a find/replace matched never align with the new text: the match is replaced as a whole.
+  const a = content.map((c, i) => (replaced?.has(i) ? `x${i}` : c.k === "c" ? `c${c.s}` : `i${c.run.inline}`));
   const b = units.map((u) => (u.inline ? `i${u.s}` : `c${u.s}`));
   const steps = diffSeq(a, b);
   // A paragraph without text: what's typed takes the formatting of its mark.
@@ -159,6 +162,29 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
     const s = steps[k]!;
     const c = s.op === "eq" ? content[s.a] : undefined;
     nextTpl[k] = c?.k === "c" && c.s !== SPLIT ? c.run : nextTpl[k + 1];
+  }
+
+  // As typing over a selection in Word: text inserted where text was deleted (one change, between two
+  // surviving characters) takes the formatting of the first character deleted there.
+  const overTpl: (TextRun | undefined)[] = new Array(steps.length).fill(undefined);
+  const wholeLink: boolean[] = new Array(steps.length).fill(false);
+  for (let k = 0; k < steps.length; ) {
+    if (steps[k]!.op === "eq") {
+      k++;
+      continue;
+    }
+    let end = k;
+    while (end < steps.length && steps[end]!.op !== "eq") end++;
+    const deleted = steps
+      .slice(k, end)
+      .flatMap((s) => (s.op === "del" && content[s.a]!.k === "c" && (content[s.a] as { s: string }).s !== SPLIT ? [content[s.a]!.run as TextRun] : []));
+    const first = deleted[0];
+    const all = !!first?.link && deleted.every((r) => r.link === first.link);
+    for (let j = k; j < end; j++) {
+      overTpl[j] = first;
+      wholeLink[j] = all;
+    }
+    k = end;
   }
 
   const out: Item[] = [];
@@ -195,9 +221,10 @@ export function rewritePara(p: Para, units: Unit[], dropInline = false): Para {
       return;
     }
     const next = nextTpl[k + 1];
-    let tpl = prev ?? next ?? firstText ?? EMPTY_RUN;
-    // New text continues a hyperlink only when it lands inside one.
-    if (tpl.link && next?.link !== tpl.link) {
+    const over = overTpl[k];
+    let tpl = over ?? prev ?? next ?? firstText ?? EMPTY_RUN;
+    // New text continues a hyperlink only when it lands inside one, or replaces a link's text.
+    if (tpl.link && !(over && wholeLink[k]) && next?.link !== tpl.link && !(over && prev?.link === tpl.link)) {
       const { link: _link, href: _href, ...rest } = tpl;
       tpl = rest;
     }
@@ -328,8 +355,17 @@ function mapParas(b: Block, fn: (p: Para) => Para): Block {
   return b;
 }
 
-export function makeRegex(find: string, regex = false, caseSensitive = false): RegExp {
-  const re = compileSafeRegex(regex ? find : find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), caseSensitive ? "g" : "gi");
+/**
+ * The search for a find/replace or format. `wholeWord` (literal finds only): an end that is a Latin
+ * letter or digit must not continue a longer word, so "AI" doesn't hit "email" nor "Word" "password".
+ */
+export function makeRegex(find: string, regex = false, caseSensitive = false, wholeWord = false): RegExp {
+  let source = regex ? find : find.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (wholeWord && !regex) {
+    if (/^[A-Za-z0-9]/.test(find)) source = `(?<![A-Za-z0-9])${source}`;
+    if (/[A-Za-z0-9]$/.test(find)) source = `${source}(?![A-Za-z0-9])`;
+  }
+  const re = compileSafeRegex(source, caseSensitive ? "g" : "gi");
   // A pattern that matches nothing (x*, \d?…) would insert the replacement between every character.
   if (new RegExp(re.source, re.flags.replace("g", "")).test("")) throw new Error(`正则表达式「${find}」能匹配空字符串，请改成至少匹配一个字符的写法`);
   return re;
@@ -338,21 +374,52 @@ export function makeRegex(find: string, regex = false, caseSensitive = false): R
 /**
  * Replace in paragraph text, leaving ⟦…⟧ object placeholders alone (a hit inside one would break
  * the object). A literal replacement is inserted as is ($& / $$ only mean something with regex).
+ * Also the matches' [start, end) offsets in `text`.
  */
-function replaceOutsidePlaceholders(text: string, re: RegExp, replacement: string, regex: boolean): { text: string; hits: number } {
+function replaceOutsidePlaceholders(
+  text: string,
+  re: RegExp,
+  replacement: string,
+  regex: boolean,
+): { text: string; hits: number; ranges: [number, number][] } {
   let hits = 0;
+  const ranges: [number, number][] = [];
   if (regex) assertRegexInput(text);
+  let offset = 0;
   const out = text
     .split(/(⟦[^⟧]*⟧)/)
     .map((part) => {
+      const at = offset;
+      offset += part.length;
       if (part.startsWith("⟦") && part.endsWith("⟧")) return part;
-      const n = part.match(re)?.length ?? 0;
-      if (!n) return part;
-      hits += n;
+      const matches = [...part.matchAll(re)].filter((m) => m[0] !== "");
+      if (!matches.length) return part;
+      hits += matches.length;
+      for (const m of matches) ranges.push([at + m.index!, at + m.index! + m[0].length]);
       return regex ? part.replace(re, replacement) : part.replace(re, () => replacement);
     })
     .join("");
-  return { text: out, hits };
+  return { text: out, hits, ranges };
+}
+
+/** Indices into a paragraph's characters and objects (as rewritePara sees them) covered by text offsets. */
+function contentIndices(p: Para, ranges: [number, number][]): Set<number> {
+  const out = new Set<number>();
+  let off = 0;
+  let i = 0;
+  for (const r of p.runs) {
+    if (isText(r)) {
+      for (const ch of Array.from(r.t)) {
+        if (ranges.some(([s, e]) => off < e && off + ch.length > s)) out.add(i);
+        off += ch.length;
+        i++;
+      }
+    } else if (isInline(r)) {
+      off += r.inline.length;
+      i++;
+    }
+  }
+  return out;
 }
 
 const isLocked = (b: Block | undefined) => b?.type === "p" && !!b.locked;
@@ -481,18 +548,19 @@ function applyOp(state: WordState, op: WordOp): string {
       return `改写 ${op.id}`;
     }
     case "replace": {
-      const re = makeRegex(op.find, op.regex, op.caseSensitive);
+      const re = makeRegex(op.find, op.regex, op.caseSensitive, op.wholeWord);
       let count = 0;
       for (const id of op.ids) {
         const i = indexOfBlock(state, id);
         state[i] = mapParas(state[i]!, (p) => {
           const text = paraText(p);
-          const { text: next, hits } = replaceOutsidePlaceholders(text, re, op.replace, Boolean(op.regex));
+          const { text: next, hits, ranges } = replaceOutsidePlaceholders(text, re, op.replace, Boolean(op.regex));
           if (!hits || next === text) return p;
           count += hits;
           // The paragraph's own text: a ⟦…⟧ or ↵ typed in the document is text, not an object or a break.
           const placeholders = new Set(p.runs.filter(isInline).map((r) => r.inline));
-          return rewritePara(p, parseInlineMarkup(next, false, { placeholders, literalBreak: text.includes("↵") }));
+          const units = parseInlineMarkup(next, false, { placeholders, literalBreak: text.includes("↵") });
+          return rewritePara(p, units, false, contentIndices(p, ranges));
         });
       }
       if (!count) throw new Error(`在 ${op.ids.join("、")} 中没有找到「${op.find}」。`);
@@ -556,7 +624,7 @@ function applyOp(state: WordState, op: WordOp): string {
       return `${op.ids.join("、")}：${what.join("，") || "无变化"}`;
     }
     case "format": {
-      const re = op.find ? makeRegex(op.find) : undefined;
+      const re = op.find ? makeRegex(op.find, false, op.caseSensitive, op.wholeWord) : undefined;
       let hits = 0;
       for (const id of op.ids) {
         const i = indexOfBlock(state, id);

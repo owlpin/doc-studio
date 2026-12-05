@@ -27,7 +27,8 @@ const editSchema = z.discriminatedUnion("action", [
     replace: z.string(),
     ids: z.array(z.string()).optional().describe("只在这些块中替换；省略=全文（含表格）"),
     regex: z.boolean().optional(),
-    caseSensitive: z.boolean().optional(),
+    caseSensitive: z.boolean().optional().describe("默认区分大小写；设为 false 不区分"),
+    wholeWord: z.boolean().optional().describe("英文和数字默认按整词匹配（AI 不会匹配到 email 里的 ai）；要替换单词的一部分时设为 false"),
   }),
   z.object({
     action: z.literal("insert"),
@@ -76,13 +77,23 @@ function toOps(blocks: Block[], edits: Edit[]): WordOp[] {
       case "rewrite":
         return { kind: "rewrite", id: e.id, text: e.text, ...(e.dropInline ? { dropInline: true } : {}) };
       case "replace": {
+        const caseSensitive = e.caseSensitive !== false;
+        const wholeWord = !e.regex && e.wholeWord !== false;
         let ids = e.ids;
         if (!ids) {
-          const re = makeRegex(e.find, e.regex, e.caseSensitive);
+          const re = makeRegex(e.find, e.regex, caseSensitive, wholeWord);
           ids = blocks.filter((b) => !deleted.has(b.id) && blockMatches(b, re)).map((b) => b.id);
           if (!ids.length) throw new Error(`全文没有找到「${e.find}」。`);
         }
-        return { kind: "replace", ids, find: e.find, replace: e.replace, ...(e.regex ? { regex: true } : {}), ...(e.caseSensitive ? { caseSensitive: true } : {}) };
+        return {
+          kind: "replace",
+          ids,
+          find: e.find,
+          replace: e.replace,
+          ...(e.regex ? { regex: true } : {}),
+          ...(caseSensitive ? { caseSensitive: true } : {}),
+          ...(wholeWord ? { wholeWord: true } : {}),
+        };
       }
       case "insert":
         return { kind: "insert", markdown: e.markdown, prefix: `n${randomBytes(2).toString("hex")}_`, ...(e.after ? { after: e.after } : {}), ...(e.before ? { before: e.before } : {}) };

@@ -127,7 +127,12 @@ export function formatBlock(b: Block, numbers?: Map<string, string>, maxChars = 
   }
   if (b.type === "opaque") return `[${b.id} · ${blockTag(b)}] ${clip(b.text.replace(/\n/g, LINE_BREAK), 300)}`;
   const marker = b.list ? `${"  ".repeat(b.list.level)}${numbers?.get(b.id) ?? "-"} ` : "";
-  return `[${b.id} · ${blockTag(b)}] ${marker}${clip(inlineMarkup(b), maxChars)}`;
+  const text = inlineMarkup(b);
+  const shown =
+    text.length > maxChars
+      ? `${text.slice(0, maxChars)}…（共 ${text.length} 字符，已截断。整段改写前先用 word_read 的 from/to 只读 ${b.id}，看到全文再改，否则后面的内容会丢）`
+      : text;
+  return `[${b.id} · ${blockTag(b)}] ${marker}${shown}`;
 }
 
 function clip(s: string, max: number) {
@@ -226,10 +231,45 @@ export function parseInlineMarkup(
    */
   opts: { placeholders?: ReadonlySet<string>; literalBreak?: boolean } = {},
 ): Unit[] {
+  const chars = Array.from(text);
+  const first = parseUnits(chars, marks, opts, new Set());
+  if (!first.open) return first.units;
+  // Markers left open ("单价*数量", "*注：…") are literal asterisks, not the start of italics to the end.
+  return parseUnits(chars, marks, opts, unpairedStars(chars)).units;
+}
+
+/** Start indices of asterisk runs no later run of the same length closes (escapes and "5 * 3" aside). */
+function unpairedStars(chars: string[]): Set<number> {
+  const open: { at: number; n: number }[] = [];
+  for (let i = 0; i < chars.length; i++) {
+    if (chars[i] === "\\") {
+      i++;
+      continue;
+    }
+    if (chars[i] !== "*") continue;
+    let n = 1;
+    while (chars[i + n] === "*") n++;
+    const lone = n === 1 && /\s/.test(chars[i - 1] ?? " ") && /\s/.test(chars[i + 1] ?? " ");
+    if (!lone) {
+      let k = open.length - 1;
+      while (k >= 0 && open[k]!.n !== n) k--;
+      if (k >= 0) open.splice(k, 1);
+      else open.push({ at: i, n });
+    }
+    i += n - 1;
+  }
+  return new Set(open.map((o) => o.at));
+}
+
+function parseUnits(
+  chars: string[],
+  marks: boolean,
+  opts: { placeholders?: ReadonlySet<string>; literalBreak?: boolean },
+  literalStars: ReadonlySet<number>,
+): { units: Unit[]; open: boolean } {
   const out: Unit[] = [];
   let bold = false;
   let italic = false;
-  const chars = Array.from(text);
   for (let i = 0; i < chars.length; i++) {
     const ch = chars[i]!;
     if (ch === "⟦") {
@@ -253,6 +293,11 @@ export function parseInlineMarkup(
         out.push(unit("*"));
         continue;
       }
+      if (literalStars.has(i)) {
+        for (let k = 0; k < n; k++) out.push(unit("*"));
+        i += n - 1;
+        continue;
+      }
       for (let k = n; k > 0; ) {
         const take = Math.min(3, k);
         if (take !== 2) italic = !italic;
@@ -264,7 +309,7 @@ export function parseInlineMarkup(
     }
     out.push(unit(ch === LINE_BREAK && !opts.literalBreak ? "\n" : ch === "\r" ? "" : ch));
   }
-  return out.filter((u) => u.s !== "");
+  return { units: out.filter((u) => u.s !== ""), open: bold || italic };
 }
 
 // ---- manual edits (the preview's editor) ----

@@ -38,6 +38,8 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
     replace: z.string(),
     regex: z.boolean().optional(),
     caseSensitive: z.boolean().optional(),
+    /** A literal find starting / ending with a Latin letter or digit doesn't match inside a longer word. */
+    wholeWord: z.boolean().optional(),
   }),
   z.object({ kind: z.literal("insert"), ...anchor, markdown: z.string(), prefix: z.string() }),
   z.object({ kind: z.literal("delete"), ids: z.array(z.string()).min(1) }),
@@ -51,7 +53,14 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
     align: z.enum(["left", "center", "right", "justify"]).optional(),
   }),
   /** Character formatting of whole paragraphs (tables: every cell), or only of `find` matches. */
-  z.object({ kind: z.literal("format"), ids: z.array(z.string()).min(1), find: z.string().optional(), marks: marksSchema }),
+  z.object({
+    kind: z.literal("format"),
+    ids: z.array(z.string()).min(1),
+    find: z.string().optional(),
+    caseSensitive: z.boolean().optional(),
+    wholeWord: z.boolean().optional(),
+    marks: marksSchema,
+  }),
   z.object({
     kind: z.literal("cell"),
     id: z.string(),

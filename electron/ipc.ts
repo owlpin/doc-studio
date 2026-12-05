@@ -299,6 +299,8 @@ export function registerIpc(opts: {
     } else if (wantCsv) {
       await writeFile(res.filePath, await drafts.call("sheetCsv", docId, sheet), "utf8");
     } else {
+      // Manual edits wait ~1.5 s before they reach the file (drafts-worker): the copy must have them.
+      if (meta.format !== "report") await drafts.call("flush", docId);
       await copyFile(src, res.filePath);
       // A file made in the app (not bound to one on the computer) becomes bound to where it was saved,
       // as if imported from there: 保存 writes there from now on. A bound document's 另存为 is a copy only;

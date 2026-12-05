@@ -28,9 +28,11 @@ export default defineTool({
       })
       .optional(),
     marks: marksSchema.optional(),
-    find: z.string().optional().describe("只给段落中匹配这段文字的部分设置 marks"),
+    find: z.string().optional().describe("只给段落中匹配这段文字的部分设置 marks（区分大小写，英文和数字按整词匹配）"),
+    caseSensitive: z.boolean().optional().describe("find 默认区分大小写；设为 false 不区分"),
+    wholeWord: z.boolean().optional().describe("find 默认按整词匹配英文；要匹配单词的一部分时设为 false"),
   }),
-  async execute({ docId, ids, role, paragraph, marks, find }, ctx) {
+  async execute({ docId, ids, role, paragraph, marks, find, caseSensitive, wholeWord }, ctx) {
     const { meta, doc } = await loadWordDoc(docId);
     if (!ids?.length && !role) throw new Error("请用 ids 或 role 指定要设置格式的段落。");
     // By role: list items (body paragraphs with a list on them) aren't "the body paragraphs"; a heading
@@ -49,7 +51,12 @@ export default defineTool({
         ...(paragraph.align ? { align: paragraph.align } : {}),
       });
     }
-    if (marks && Object.keys(marks).length) ops.push({ kind: "format", ids: targets, ...(find ? { find } : {}), marks });
+    if (marks && Object.keys(marks).length) ops.push({
+        kind: "format",
+        ids: targets,
+        ...(find ? { find, ...(caseSensitive !== false ? { caseSensitive: true } : {}), ...(wholeWord !== false ? { wholeWord: true } : {}) } : {}),
+        marks,
+      });
     if (!ops.length) throw new Error("没有指定要设置的格式（paragraph 或 marks）。");
     const { entry, logs, diff, renames } = await wordDrafts().addEntry(docId, { author: "agent", label: formatLabel(ops), ops });
     const changes = summarizeWordDiff(diff);

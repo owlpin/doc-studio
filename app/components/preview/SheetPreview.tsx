@@ -15,7 +15,7 @@ import {
   type Theme,
 } from "@glideapps/glide-data-grid";
 import { AlignCenter, AlignLeft, AlignRight, Baseline, Bold, Italic, PaintBucket, Plus, RemoveFormatting, Search, TableCellsMerge, TableCellsSplit, Grid2x2, WrapText } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type MutableRefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { type Cell, type CellStyle, type ConditionalFormat, type DataValidation, type DraftOp, type SheetDiff, type SheetFilter } from "@/lib/bridge";
 import { useIsDark } from "@/lib/useIsDark";
@@ -27,7 +27,7 @@ import { BORDER_KINDS, borderOps, type BorderKind } from "./sheetBorders";
 import { SheetFindBar } from "./SheetFindBar";
 import { SheetFilterPopover } from "./SheetFilterPopover";
 import { copiedBlock, pasteFormats, rememberCopy } from "./sheetClipboard";
-import { guardEditorKeys, startTypeAhead } from "./typeAhead";
+import { commitOpenEditor, guardEditorKeys, startTypeAhead } from "./typeAhead";
 
 /** A draft op on this sheet (the parent fills in `sheet`). */
 export type SheetOp = DraftOp extends infer O ? (O extends { sheet: string } ? Omit<O, "sheet"> : never) : never;
@@ -156,6 +156,8 @@ type Props = {
   diff: SheetDiff | null;
   /** Cells can be edited (false: read-only, e.g. while the AI is working). */
   editable?: boolean;
+  /** Set to a function that hands over what the cell editor or formula bar holds (before a save). */
+  commitRef?: MutableRefObject<(() => Promise<void>) | null>;
   /** Why the sheet is read-only now (shown in the status line). */
   readOnlyReason?: string;
   /** The file is a CSV (formatting it turns it into an .xlsx: said in the status line). */
@@ -293,6 +295,7 @@ export default function SheetPreview({
   validations,
   diff,
   editable = false,
+  commitRef,
   readOnlyReason,
   csv,
   onEdit,
@@ -908,8 +911,8 @@ export default function SheetPreview({
   }, [activeInfo, validations, cell, tick]);
 
   const commitFormulaBar = useCallback(
-    (text: string) => {
-      const at = activeInfo?.cell;
+    (text: string, target?: { r: number; c: number }) => {
+      const at = target ?? activeInfo?.cell;
       if (!at || !editable) return;
       const parsed = parseInput(text);
       const cur = cell(at.r, at.c);
@@ -1004,6 +1007,19 @@ export default function SheetPreview({
   const gridBox = useRef<HTMLDivElement>(null);
   // Enter / Tab in the cell editor wait for the editor's own pending work (see typeAhead.ts).
   useEffect(() => (editable ? guardEditorKeys(() => gridBox.current) : undefined), [editable]);
+  // Before a save or export: the value being typed in the cell editor or the formula bar goes in first.
+  useEffect(() => {
+    if (!commitRef) return;
+    const commit = async () => {
+      const el = document.activeElement;
+      if (el instanceof HTMLInputElement && el.hasAttribute("data-formula-bar")) el.blur(); // its blur commits
+      else await commitOpenEditor();
+    };
+    commitRef.current = commit;
+    return () => {
+      if (commitRef.current === commit) commitRef.current = null;
+    };
+  }, [commitRef]);
   const [scroll, setScroll] = useState({ left: 0, top: 0 });
   useEffect(() => {
     const el = gridBox.current?.querySelector<HTMLElement>(".dvn-scroller");
@@ -1052,6 +1068,7 @@ export default function SheetPreview({
         address={activeInfo?.address ?? ""}
         raw={activeInfo?.raw ?? ""}
         result={activeInfo?.result}
+        target={activeInfo?.cell}
         editable={Boolean(editable && activeInfo?.cell)}
         onCommit={commitFormulaBar}
       />
@@ -1286,6 +1303,7 @@ function FormulaBar({
   address,
   raw,
   result,
+  target,
   editable,
   onCommit,
   onFind,
@@ -1294,11 +1312,15 @@ function FormulaBar({
   address: string;
   raw: string;
   result?: string;
+  /** The cell it edits. */
+  target?: { r: number; c: number };
   editable: boolean;
-  onCommit: (text: string) => void;
+  onCommit: (text: string, target?: { r: number; c: number }) => void;
 }) {
   const [text, setText] = useState(raw);
   const [focused, setFocused] = useState(false);
+  /** The cell and content when focus came: leaving the field commits a change to that cell (as Excel does). */
+  const editing = useRef<{ target?: { r: number; c: number }; raw: string } | null>(null);
   // Follow the active cell unless the user is typing here.
   useEffect(() => {
     if (!focused) setText(raw);
@@ -1317,19 +1339,28 @@ function FormulaBar({
         value={text}
         placeholder={editable ? "输入值或以 = 开头的公式，回车确认" : ""}
         spellCheck={false}
-        onFocus={() => setFocused(true)}
+        onFocus={() => {
+          setFocused(true);
+          editing.current = { target, raw };
+        }}
         onBlur={() => {
+          const was = editing.current;
+          editing.current = null;
           setFocused(false);
           setText(raw);
+          if (was && editable && text !== was.raw) onCommit(text, was.target);
         }}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (!editable) return;
           if (e.key === "Enter" && !e.nativeEvent.isComposing) {
             e.preventDefault();
-            onCommit(text);
+            const was = editing.current;
+            editing.current = null;
+            onCommit(text, was?.target);
             (e.target as HTMLInputElement).blur();
           } else if (e.key === "Escape") {
+            editing.current = null;
             setText(raw);
             (e.target as HTMLInputElement).blur();
           }

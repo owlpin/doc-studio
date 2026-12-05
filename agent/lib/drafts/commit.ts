@@ -150,7 +150,7 @@ export async function writeDraft(opts: {
   if (wroteFormula || (wroteCell && final.sheets.some((s) => s.formulaCount > 0))) wb.calcProperties = { ...wb.calcProperties, fullCalcOnLoad: true };
   await wb.xlsx.writeFile(outPath);
   // ExcelJS writes a filter's range only: its value criteria are added to the file.
-  const filters = final.sheets.flatMap((fs) => (fs.filter && Object.keys(fs.filter.criteria).length ? [{ name: safeSheetName(fs.name), filter: fs.filter }] : []));
+  const filters = final.sheets.flatMap((fs) => (fs.filter && (Object.keys(fs.filter.criteria).length || fs.filter.kept) ? [{ name: safeSheetName(fs.name), filter: fs.filter }] : []));
   if (filters.length) {
     const { readFile, writeFile } = await import("node:fs/promises");
     const { writeFilterCriteria } = await import("../formats/excel/filter-xml");

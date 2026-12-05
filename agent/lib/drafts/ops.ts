@@ -83,8 +83,17 @@ export type ValidationRule = z.infer<typeof validationRuleSchema>;
 /**
  * An AutoFilter: the range (header row r0 and the rows below it to r1, columns c0..c1) and, by column,
  * the texts a row may show there ("" stands for blank). Rows failing a criterion are hidden.
+ * `kept`: by column, criteria of other kinds read from the file (custom, date groups, top 10, colors)
+ * as their <filterColumn> inner XML: written back as they were, never evaluated here.
  */
-export type SheetFilter = { r0: number; r1: number; c0: number; c1: number; criteria: Record<number, string[]> };
+export type SheetFilter = {
+  r0: number;
+  r1: number;
+  c0: number;
+  c1: number;
+  criteria: Record<number, string[]>;
+  kept?: Record<number, string>;
+};
 export type DataValidation = { r0: number; r1: number; c0: number; c1: number; rule: ValidationRule };
 export type ConditionalFormat = ConditionalRule & { r0: number; r1: number; c0: number; c1: number };
 

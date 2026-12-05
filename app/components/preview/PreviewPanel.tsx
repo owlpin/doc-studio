@@ -145,6 +145,8 @@ function PreviewPanelImpl({
   const applyQueue = useRef<Promise<unknown>>(Promise.resolve());
   /** Hands over the text typed in the Word preview's open editor now (set by DocxPreview). */
   const wordCommit = useRef<(() => void) | null>(null);
+  /** Hands over what the sheet's cell editor or formula bar holds (see SheetPreview). */
+  const sheetCommit = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => setSheet(undefined), [doc?.id]);
   // Runs after the reset above: going to a selection on another sheet (or in a document just opened).
@@ -254,8 +256,10 @@ function PreviewPanelImpl({
   const mutate = useCallback(
     async (fn: () => Promise<unknown>, done?: string) => {
       const id = docId;
-      // Text typed in the Word editor and not handed over yet goes first (beginOp closes the editor only later).
+      // Text typed in the Word editor or a cell and not handed over yet goes first (beginOp makes the
+      // document read-only, after which an edit committed would be dropped).
       wordCommit.current?.();
+      await sheetCommit.current?.();
       if (id) beginOp(id, "edit");
       try {
         // Manual edits still on their way go first (undo must take back the latest of them, not race it).
@@ -351,8 +355,17 @@ function PreviewPanelImpl({
   /** The Word content shown: the loaded preview with the manual edits still on their way. */
   const wordBlocks = useMemo(() => (word ? withPending(word.blocks, pendingWord, word.renames) : null), [word, pendingWord]);
 
-  const undo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.undo(doc.id)), [doc, mutate]);
-  const redo = useCallback(() => doc && bridge && void mutate(() => bridge!.drafts.redo(doc.id)), [doc, mutate]);
+  // Not while an AI conversation may be writing: undo would take back a step it builds on.
+  const undo = useCallback(() => {
+    if (!doc || !bridge) return;
+    if (aiBusy) return flash(AI_BUSY);
+    void mutate(() => bridge!.drafts.undo(doc.id));
+  }, [doc, mutate, aiBusy, flash]);
+  const redo = useCallback(() => {
+    if (!doc || !bridge) return;
+    if (aiBusy) return flash(AI_BUSY);
+    void mutate(() => bridge!.drafts.redo(doc.id));
+  }, [doc, mutate, aiBusy, flash]);
 
   // Edit menu / ⌘Z: text fields get native undo; the sheet (or nothing focused) gets draft undo.
   useEffect(
@@ -380,9 +393,11 @@ function PreviewPanelImpl({
     if (!doc) return;
     const { id } = doc;
     const sheet = excel?.sheet;
-    // The file must have what was just typed in the Word editor.
+    // The file must have what was just typed in the Word editor or a cell.
     wordCommit.current?.();
-    void applyQueue.current.catch(() => {}).then(() => onSave(id, sheet));
+    void (sheetCommit.current?.() ?? Promise.resolve())
+      .then(() => applyQueue.current.catch(() => {}))
+      .then(() => onSave(id, sheet));
   }
 
   /** The document whose 保存 found its original changed elsewhere (the conflict dialog is open). */
@@ -521,10 +536,10 @@ function PreviewPanelImpl({
         <div data-tour="preview-toolbar" className="ml-auto flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
           {drafted && (
             <>
-              <IconButton label={`撤销（${MOD}Z）`} disabled={!drafted.draft.canUndo || busy} onClick={undo}>
+              <IconButton label={aiBusy ? AI_BUSY : `撤销（${MOD}Z）`} disabled={!drafted.draft.canUndo || busy || aiBusy} onClick={undo}>
                 <Undo2 />
               </IconButton>
-              <IconButton label={`重做（${isMac ? "⇧⌘Z" : "Ctrl+Y"}）`} disabled={!drafted.draft.canRedo || busy} onClick={redo}>
+              <IconButton label={aiBusy ? AI_BUSY : `重做（${isMac ? "⇧⌘Z" : "Ctrl+Y"}）`} disabled={!drafted.draft.canRedo || busy || aiBusy} onClick={redo}>
                 <Redo2 />
               </IconButton>
             </>
@@ -750,6 +765,7 @@ function PreviewPanelImpl({
                 <Suspense fallback={null}>
                   <SheetPreview
                     key={`${excel.docId}:${excel.sheet}`}
+                    commitRef={sheetCommit}
                     docId={excel.docId}
                     sheet={excel.sheet}
                     rev={excel.rev}

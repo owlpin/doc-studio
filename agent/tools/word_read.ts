@@ -39,7 +39,8 @@ export default defineTool({
     for (let i = start; i <= end; i++) {
       const b = blocks[i]!;
       if (b.type === "opaque" && b.hidden) continue;
-      const line = formatBlock(b, numbers);
+      // A paragraph read on its own is shown whole: the model can rewrite it without losing its end.
+      const line = formatBlock(b, numbers, start === end ? Infinity : MAX_CHARS);
       if (used + line.length > MAX_CHARS && lines.length) {
         next = b.id;
         break;

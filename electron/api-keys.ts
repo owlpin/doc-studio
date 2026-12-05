@@ -16,9 +16,21 @@ import { brokerResponse } from "./key-broker";
 
 const keysFile = () => path.join(appStateDir(), "api-keys.json");
 
-function readAll(): Record<string, string> {
+/**
+ * The stored keys. `strict` (before writing them back): only a missing or unparsable file counts as
+ * none; a file that can't be read right now (locked by antivirus or indexing on Windows…) throws,
+ * so saving one key never wipes the others.
+ */
+function readAll(strict = false): Record<string, string> {
+  let text: string;
   try {
-    const raw = JSON.parse(readFileSync(keysFile(), "utf8")) as unknown;
+    text = readFileSync(keysFile(), "utf8");
+  } catch (e) {
+    if (!strict || (e as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`读取已保存的 API Key 失败（${(e as NodeJS.ErrnoException).code ?? (e as Error).message}），请稍后重试。`);
+  }
+  try {
+    const raw = JSON.parse(text) as unknown;
     return raw && typeof raw === "object" ? (raw as Record<string, string>) : {};
   } catch {
     return {};
@@ -40,11 +52,11 @@ function writeAll(value: Record<string, string>) {
 
 export function saveKey(id: string, key: string) {
   if (!safeStorage.isEncryptionAvailable()) throw new Error("系统钥匙串不可用，无法安全保存 API Key。");
-  writeAll({ ...readAll(), [id]: safeStorage.encryptString(key).toString("base64") });
+  writeAll({ ...readAll(true), [id]: safeStorage.encryptString(key).toString("base64") });
 }
 
 export function removeKey(id: string) {
-  const all = readAll();
+  const all = readAll(true);
   if (!(id in all)) return;
   delete all[id];
   writeAll(all);

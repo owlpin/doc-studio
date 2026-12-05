@@ -183,7 +183,8 @@ export function parseFreeze(headXml: string): { rows: number; cols: number } | u
 
 /**
  * The sheet's AutoFilter (the part after </sheetData>): its range, and per column the values a row
- * may have (<filters>; "" for blank). Criteria of other kinds (custom, top 10, colors) are left out.
+ * may have (<filters>; "" for blank). Criteria of other kinds (custom, date groups, top 10, colors)
+ * go to `kept` as they are.
  */
 export function parseFilter(tailXml: string): SheetFilter | undefined {
   const tag = /<autoFilter\b[^>]*?(\/>|>([\s\S]*?)<\/autoFilter>)/.exec(tailXml);
@@ -191,15 +192,21 @@ export function parseFilter(tailXml: string): SheetFilter | undefined {
   const rect = ref ? sqrefRects(ref.includes(":") ? ref : `${ref}:${ref}`)?.[0] : undefined;
   if (!tag || !rect) return undefined;
   const criteria: Record<number, string[]> = {};
+  const kept: Record<number, string> = {};
   for (const fc of (tag[2] ?? "").matchAll(/<filterColumn\b[^>]*>([\s\S]*?)<\/filterColumn>/g)) {
     const col = Number(attr(fc[0], "colId"));
+    if (!Number.isInteger(col)) continue;
     const filters = /<filters\b[^>]*?(\/>|>([\s\S]*?)<\/filters>)/.exec(fc[1]!);
-    if (!Number.isInteger(col) || !filters) continue;
+    // Plain value lists only; anything else (date groups, custom, top 10, colors) is kept as it is.
+    if (!filters || /<dateGroupItem\b/.test(filters[2] ?? "") || fc[1]!.replace(filters[0], "").trim()) {
+      kept[rect.c0 + col] = fc[1]!;
+      continue;
+    }
     const values = [...(filters[2] ?? "").matchAll(/<filter\b[^>]*\/>/g)].map((f) => attr(f[0], "val") ?? "");
     if (attr(filters[0], "blank") === "1" || attr(filters[0], "blank") === "true") values.push("");
     criteria[rect.c0 + col] = values;
   }
-  return { ...rect, criteria };
+  return Object.keys(kept).length ? { ...rect, criteria, kept } : { ...rect, criteria };
 }
 
 /** Our kinds of conditional formats in a sheet's XML (the part after </sheetData>). */

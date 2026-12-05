@@ -4,7 +4,7 @@ import { NS, openXlsx } from "./package";
 /**
  * Write AutoFilter value criteria into a saved workbook: ExcelJS writes only the filter's range.
  * `filters` by sheet name; each sheet's <autoFilter> gets one <filterColumn> per criterion (blank
- * values as blank="1"), replacing any it had.
+ * values as blank="1") and per criterion kept from the source file, replacing any it had.
  */
 export async function writeFilterCriteria(buf: Buffer, filters: { name: string; filter: SheetFilter }[]): Promise<Buffer> {
   const pkg = await openXlsx(buf);
@@ -17,9 +17,18 @@ export async function writeFilterCriteria(buf: Buffer, filters: { name: string; 
     const af = doc.getElementsByTagNameNS(NS.main, "autoFilter")[0];
     if (!af) continue;
     while (af.firstChild) af.removeChild(af.firstChild);
-    for (const [col, values] of Object.entries(filter.criteria).sort((a, b) => Number(a[0]) - Number(b[0]))) {
+    const cols = new Set([...Object.keys(filter.criteria), ...Object.keys(filter.kept ?? {})].map(Number));
+    for (const col of [...cols].sort((a, b) => a - b)) {
       const fc = doc.createElementNS(NS.main, "filterColumn");
-      fc.setAttribute("colId", String(Number(col) - filter.c0));
+      fc.setAttribute("colId", String(col - filter.c0));
+      const values = filter.criteria[col];
+      if (!values) {
+        // A criterion kept from the source file, as it was.
+        const frag = pkg.parse(`<filterColumn xmlns="${NS.main}">${filter.kept![col]}</filterColumn>`).documentElement;
+        for (let n = frag.firstChild; n; n = n.nextSibling) fc.appendChild(doc.importNode(n, true));
+        af.appendChild(fc);
+        continue;
+      }
       const fs = doc.createElementNS(NS.main, "filters");
       if (values.includes("")) fs.setAttribute("blank", "1");
       for (const v of values) {

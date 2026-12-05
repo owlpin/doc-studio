@@ -438,6 +438,10 @@ export function applyOp(state: DraftState, op: DraftOp): string {
       f = { ...f, r1: Math.max(f.r1, last), c1: Math.max(f.c1, op.col), c0: Math.min(f.c0, op.col), criteria: { ...f.criteria } };
       if (op.values) f.criteria[op.col] = [...new Set(op.values)];
       else delete f.criteria[op.col];
+      if (f.kept?.[op.col] !== undefined) {
+        const { [op.col]: _replaced, ...rest } = f.kept;
+        f.kept = Object.keys(rest).length ? rest : undefined;
+      }
       s.filter = f;
       s.filterEdited = true;
       const hidden = applyFilter(s, f);
@@ -926,16 +930,23 @@ function applyTransformOp(s: SheetState, h: number, ops: Parameters<typeof apply
 const REF_RE =
   /(?:('(?:[^']|'')+'|[A-Za-z_À-￿][\w.À-￿]*)!)?(\$?)([A-Z]{1,3})(\$?)(\d+)(?::(\$?)([A-Z]{1,3})(\$?)(\d+))?/iy;
 
-/** Hide the rows of the filter's range that fail a criterion, show the others; the number hidden. */
+/**
+ * Hide the rows of the filter's range that fail a criterion, show the others; the number hidden.
+ * With criteria kept from the file (which aren't evaluated here), a row passing ours keeps its state:
+ * it may be hidden by one of those.
+ */
 function applyFilter(s: SheetState, f: SheetFilter): number {
   const hidden = [...(s.rowHidden ?? [])];
   const cols = Object.entries(f.criteria).map(([c, vs]) => [Number(c), new Set(vs)] as const);
+  const unknown = f.kept !== undefined && Object.keys(f.kept).length > 0;
   let n = 0;
   for (let r = f.r0 + 1; r <= f.r1 && r < s.rows.length; r++) {
     const row = s.rows[r]!;
     const show = cols.every(([c, ok]) => ok.has(cellText(row[c] ?? null)));
-    if (show) delete hidden[r];
-    else {
+    if (show) {
+      if (!unknown) delete hidden[r];
+      else if (hidden[r]) n++;
+    } else {
       hidden[r] = true;
       n++;
     }
@@ -953,14 +964,18 @@ function shiftFilter(f: SheetFilter | undefined, axis: "row" | "col", at: number
     if (delta < 0 && at <= f.r0 && f.r0 < at - delta) return undefined; // the header row is gone
     return { ...f, r0: span[0], r1: span[1] };
   }
-  const criteria: Record<number, string[]> = {};
-  for (const [k, v] of Object.entries(f.criteria)) {
-    const c = Number(k);
-    if (c < at) criteria[c] = v;
-    else if (delta > 0) criteria[c + delta] = v;
-    else if (c >= at - delta) criteria[c + delta] = v;
-  }
-  return { ...f, c0: span[0], c1: span[1], criteria };
+  const shift = <T>(by: Record<number, T>): Record<number, T> => {
+    const out: Record<number, T> = {};
+    for (const [k, v] of Object.entries(by)) {
+      const c = Number(k);
+      if (c < at) out[c] = v;
+      else if (delta > 0) out[c + delta] = v;
+      else if (c >= at - delta) out[c + delta] = v;
+    }
+    return out;
+  };
+  const kept = f.kept && shift(f.kept);
+  return { ...f, c0: span[0], c1: span[1], criteria: shift(f.criteria), kept: kept && Object.keys(kept).length ? kept : undefined };
 }
 
 /** Sparse true-flags without trailing holes; undefined when none is set. */
