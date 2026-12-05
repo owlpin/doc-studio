@@ -328,4 +328,32 @@ describe("Word rewrite of a list item", () => {
       "1. 不是列表",
     ]);
   });
+
+  it("keeps a leading decimal, which is not a list number", async () => {
+    const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+    const { paraText } = await import("../agent/lib/formats/word/model");
+    const state: any[] = [{ type: "p", id: "b0", role: "p", runs: [{ t: "增长三倍半", m: {} }], list: { ordered: true, level: 0, numId: "7" } }];
+    applyWordOps(state, [{ kind: "rewrite", id: "b0", text: "1.5 倍的增长" }]);
+    expect(paraText(state[0])).toBe("1.5 倍的增长");
+  });
+});
+
+describe("Word rewrite of a paragraph with ⟦…⟧ or ↵ of its own", () => {
+  it("keeps them as text; an object's placeholder stays an object", async () => {
+    const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+    const { paraText } = await import("../agent/lib/formats/word/model");
+    const state: any[] = [
+      { type: "p", id: "b0", role: "p", runs: [{ t: "见⟦注⟧说明", m: {} }] },
+      { type: "p", id: "b1", role: "p", runs: [{ t: "甲↵乙", m: {} }] },
+    ];
+    applyWordOps(state, [
+      { kind: "rewrite", id: "b0", text: "请见⟦注⟧的说明" },
+      { kind: "rewrite", id: "b1", text: "甲↵乙丙" },
+    ]);
+    expect(paraText(state[0])).toBe("请见⟦注⟧的说明");
+    expect(paraText(state[1])).toBe("甲↵乙丙");
+    // A placeholder the paragraph doesn't have is still refused.
+    const plain: any[] = [{ type: "p", id: "b2", role: "p", runs: [{ t: "正文", m: {} }] }];
+    expect(() => applyWordOps(plain, [{ kind: "rewrite", id: "b2", text: "正文⟦图9⟧" }])).toThrow(/占位符/);
+  });
 });

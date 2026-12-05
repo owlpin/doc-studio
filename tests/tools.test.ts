@@ -173,6 +173,18 @@ describe("tools", () => {
     expect(sheet3).toMatch(/<drawing r:id="rId\d+"\/>/);
   });
 
+  it("excel_chart saveToWorkbook on an .xlsm makes it an .xlsx and says the macros are gone", async () => {
+    const { copyFile } = await import("node:fs/promises");
+    const src = path.join(dir, "宏表.xlsm");
+    await copyFile(path.join(dir, "销售明细.xlsx"), src);
+    const s = new DocumentStore();
+    const id = (await s.importFile(src)).id;
+    const { out, model } = await run(chart, { docId: id, type: "bar", title: "销量", x: "区域", y: [{ column: "销量", fn: "sum" }], saveToWorkbook: true });
+    expect(out.name).toMatch(/\.xlsx$/);
+    expect((await s.get(out.docId)).ext).toBe("xlsx");
+    expect(model.value).toContain("宏（VBA）不会保留");
+  });
+
   it("excel_chart saveToWorkbook asks to save a draft first", async () => {
     await run(transform, { docId, ops: [{ op: "trim" }] });
     await expect(

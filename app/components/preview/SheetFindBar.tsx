@@ -120,6 +120,7 @@ export function SheetFindBar({
         <input
           ref={input}
           autoFocus
+          data-own-undo
           className={field}
           placeholder="查找"
           value={query}
@@ -146,6 +147,7 @@ export function SheetFindBar({
       {showReplace && editable && (
         <div className="flex items-center gap-1.5 pl-5">
           <input
+            data-own-undo
             className={field}
             placeholder="替换为"
             value={by}

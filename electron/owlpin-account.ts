@@ -16,6 +16,8 @@ export class OwlpinError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The gateway's error code (`invalid_grant`, `insufficient_quota`…), "" when it gave none. */
+    readonly code = "",
   ) {
     super(message);
   }
@@ -25,9 +27,14 @@ export class OwlpinError extends Error {
  * The gateway answers in English: OpenAI-style `{ error: { message, code } }` from /v1, RFC 6749
  * `{ error, error_description }` from /oauth. The common cases get a Chinese message.
  */
+function errorCode(data: Json): string {
+  const err = data.error;
+  return typeof err === "string" ? err : typeof (err as Json | undefined)?.code === "string" ? ((err as Json).code as string) : "";
+}
+
 export function errorMessage(status: number, data: Json): string {
   const err = data.error;
-  const code = typeof err === "string" ? err : typeof (err as Json | undefined)?.code === "string" ? ((err as Json).code as string) : "";
+  const code = errorCode(data);
   const message =
     typeof data.error_description === "string" ? data.error_description : typeof (err as Json | undefined)?.message === "string" ? ((err as Json).message as string) : "";
   if (status === 429) return "操作太频繁，请稍后再试";
@@ -44,7 +51,7 @@ async function request(path: string, init: RequestInit): Promise<Json> {
     throw new Error(`无法连接 Owlpin Gateway 服务器：${(e as Error).message}`);
   }
   const data = (await res.json().catch(() => ({}))) as Json;
-  if (!res.ok) throw new OwlpinError(res.status, errorMessage(res.status, data));
+  if (!res.ok) throw new OwlpinError(res.status, errorMessage(res.status, data), errorCode(data));
   return data;
 }
 
@@ -333,7 +340,8 @@ async function runRefresh({ force = false, now = Date.now() }: { force?: boolean
   try {
     tokens = toTokens(await tokenRequest({ grant_type: "refresh_token", refresh_token: auth.refresh }));
   } catch (e) {
-    if (e instanceof OwlpinError && (e.status === 400 || e.status === 401)) {
+    // Only a refused grant ends the sign-in: another 400 (a proxy, a malformed request) keeps it to retry later.
+    if (e instanceof OwlpinError && (e.status === 401 || (e.status === 400 && e.code === "invalid_grant"))) {
       unsaved = null;
       try {
         forget(base);

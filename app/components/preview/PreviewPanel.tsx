@@ -366,8 +366,8 @@ function PreviewPanelImpl({
         const wordEditor = el?.closest(`[${EDITOR_ATTR}]`);
         if (wordEditor) return void wordEditor.dispatchEvent(new CustomEvent(EDIT_COMMAND_EVENT, { detail: cmd }));
         const textual = el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-        // The formula bar sits with the grid but is a text field: it undoes its own typing.
-        if (textual && (!inGrid || el.hasAttribute("data-formula-bar"))) return void document.execCommand(cmd);
+        // Text fields that sit with the grid (formula bar, find/replace, filter search, sheet rename) undo their own typing.
+        if (textual && (!inGrid || el.hasAttribute("data-own-undo"))) return void document.execCommand(cmd);
         if (!drafted) return;
         if (cmd === "undo" && drafted.draft.canUndo) undo();
         else if (cmd === "redo" && drafted.draft.canRedo) redo();
@@ -884,6 +884,7 @@ function SheetTabs({
           <input
             key={s.name}
             autoFocus
+            data-own-undo
             defaultValue={s.name}
             maxLength={31}
             className="w-28 shrink-0 rounded border bg-background px-2 py-0.5 text-xs outline-none"

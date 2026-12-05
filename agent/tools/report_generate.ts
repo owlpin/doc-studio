@@ -143,9 +143,11 @@ export default defineTool({
           base.id,
           async (out) => {
             chartWarnings = await writeAppendingSheets(s.filePath(base), out, [{ name: sheetName, grid }]);
+            // ExcelJS doesn't keep VBA: an .xlsm becomes an .xlsx rather than a "macro" file without macros.
+            if (base.ext === "xlsm") chartWarnings.push("宏（VBA）不会保留，工作簿已转为 .xlsx");
           },
           { kind: "edit", author: "agent", summary: `追加报告工作表：${title}` },
-          { what: "把报告追加进工作簿" },
+          { ext: base.ext === "xlsm" ? "xlsx" : base.ext, what: "把报告追加进工作簿" },
         )
         .catch(async (error: unknown) => {
           // Don't leave the report behind: a retry would create a second one.

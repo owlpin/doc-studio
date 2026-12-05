@@ -294,6 +294,13 @@ describe("token refresh (main process)", () => {
     expect(readSubscriptions().active).toBeUndefined();
   });
 
+  it("keeps the sign-in on a 400 that isn't invalid_grant", async () => {
+    writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin({ expires: Date.now() - 1 }) });
+    mockFetch(() => json({ error: "invalid_request" }, 400));
+    expect(await account.refreshIfNeeded()).toBe("none");
+    expect(readSubscriptions().owlpin).toBeDefined();
+  });
+
   it("keeps the sign-in when offline", async () => {
     writeSubscriptions({ model: {}, auth: {}, owlpin: owlpin({ expires: Date.now() - 1 }) });
     mockFetch(() => {

@@ -1311,6 +1311,7 @@ function FormulaBar({
       <span className="shrink-0 font-serif italic text-muted-foreground">fx</span>
       <input
         data-formula-bar
+        data-own-undo
         readOnly={!editable}
         className="h-6 min-w-0 flex-1 bg-transparent font-mono outline-none placeholder:text-muted-foreground/60"
         value={text}

@@ -38,17 +38,20 @@ export default defineTool({
     };
     // .xls and CSV can't hold a chart: the workbook becomes an .xlsx.
     const patching = doc.meta.ext === "xlsx" || doc.meta.ext === "xlsm";
+    // ExcelJS doesn't keep VBA: an .xlsm becomes an .xlsx (as saving a draft does) rather than a "macro" file without macros.
+    const macros = doc.meta.ext === "xlsm";
     const warnings: string[] = [];
     const meta = await drafts().replaceWith(
       docId,
       async (out) => {
         warnings.length = 0;
+        if (macros) warnings.push("宏（VBA）不会保留，工作簿已转为 .xlsx");
         if (patching) warnings.push(...(await writeAppendingSheets(doc.path, out, [{ name: chartSheet, grid: sheetGrid }])));
         else await writeNewWorkbook(out, [...doc.wb.sheets.map((g) => ({ name: g.name, grid: g, typed: true })), { name: chartSheet, grid: sheetGrid }]);
         await writeFile(out, await addNativeCharts(await readFile(out), [laid.chart]));
       },
       { kind: "edit", author: "agent", summary: `插入图表：${chart.title}` },
-      { ext: patching ? doc.meta.ext : "xlsx", what: "把图表放进工作簿" },
+      { ext: patching && !macros ? doc.meta.ext : "xlsx", what: "把图表放进工作簿" },
     );
     return { docId, sheet: grid.name, chart, name: meta.name, chartSheet, converted: !patching, warnings };
   },

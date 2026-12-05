@@ -438,7 +438,7 @@ function matchNeighbors(state: WordState, start: number, count: number) {
 // ---- ops ----
 
 /** The marker word_read shows before a list item (`1.`, `-`); Word numbers the item itself. */
-const NUMBER_MARKER = /^\s*\d{1,3}[.、．)）]\s*/;
+const NUMBER_MARKER = /^\s*\d{1,3}[.、．)）](?!\d)\s*/;
 const BULLET_MARKER = /^\s*(?:[-•·]|\*(?=\s))\s+/;
 
 /**
@@ -451,6 +451,18 @@ function withoutListMarker(p: Para, text: string): string {
   return marker.test(paraText(p)) ? text : text.replace(marker, "");
 }
 
+/**
+ * `⟦…⟧` and `↵` typed in the paragraph itself are text, not objects or breaks. Only then are placeholders
+ * limited to the paragraph's objects: otherwise an unknown one stays an error, so the model hears about it.
+ */
+function ownMarkup(p: Para): { placeholders?: ReadonlySet<string>; literalBreak?: boolean } {
+  const own = p.runs.filter(isText).map((r) => r.t).join("");
+  return {
+    placeholders: /⟦[^⟧]*⟧/.test(own) ? new Set(p.runs.filter(isInline).map((r) => r.inline)) : undefined,
+    literalBreak: own.includes("↵"),
+  };
+}
+
 export function applyWordOps(state: WordState, ops: WordOp[]): string[] {
   return ops.map((op) => applyOp(state, op));
 }
@@ -459,7 +471,7 @@ function applyOp(state: WordState, op: WordOp): string {
   switch (op.kind) {
     case "rewrite": {
       const { i, p } = findPara(state, op.id, "改写");
-      state[i] = rewritePara(p, parseInlineMarkup(withoutListMarker(p, op.text)), op.dropInline);
+      state[i] = rewritePara(p, parseInlineMarkup(withoutListMarker(p, op.text), true, ownMarkup(p)), op.dropInline);
       return `改写 ${op.id}`;
     }
     case "replace": {

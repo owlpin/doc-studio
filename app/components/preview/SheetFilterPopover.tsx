@@ -85,6 +85,7 @@ export function SheetFilterPopover({
       </div>
       <input
         autoFocus
+        data-own-undo
         className="h-7 rounded border bg-background px-2 text-xs outline-none focus:border-ring"
         placeholder="搜索"
         value={search}
