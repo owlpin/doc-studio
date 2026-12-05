@@ -16,7 +16,7 @@
 xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
 ```
 
-Windows（64 位 Windows 10 及以上）：下载 `Doc Studio-Setup-<版本>-x64.exe`。安装包没有签名，SmartScreen 提示时点"更多信息" → "仍要运行"，装好后按 `Ctrl+,` 打开设置，添加官方 API Key（推荐）或登录 Owlpin Gateway 测试账号即可使用。
+Windows（64 位 Windows 10 及以上）：从 [Microsoft Store](https://apps.microsoft.com/detail/9PFCQL0D4VTV?hl=zh-cn&gl=CN) 获取，由商店签名和自动更新（MSIX 包由 GitHub Actions 的 `Store package` 工作流构建，见 `.github/workflows/store.yml`）。装好后按 `Ctrl+,` 打开设置，添加官方 API Key（推荐）或登录 Owlpin Gateway 测试账号即可使用。以前装的 NSIS 版（`Doc Studio-Setup-<版本>-x64.exe`）仍会从 download.owlpin.cn 自动更新。
 
 ## 架构
 
