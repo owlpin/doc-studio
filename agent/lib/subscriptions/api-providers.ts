@@ -54,7 +54,7 @@ export const API_PROVIDER_INFO: readonly ApiProviderInfo[] = [
     id: "zhipu",
     label: "智谱 GLM",
     baseURL: "https://open.bigmodel.cn/api/paas/v4",
-    homepage: "https://open.bigmodel.cn/usercenter/apikeys",
+    homepage: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
     models: [
       { id: "glm-5.2", context: 200_000 },
       { id: "glm-5.1", context: 200_000 },
