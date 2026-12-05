@@ -758,6 +758,17 @@ describe("draft service + writer", () => {
     expect(ws.getCell("A1").font?.bold).toBe(true);
   });
 
+  it("excel_pivot falls back to values when long number keys agree to 15 digits", async () => {
+    const wb = new ExcelJS.Workbook();
+    wb.addWorksheet("S").addRows([["身份证", "值"], ["110101199001011234", 10], ["110101199001011299", 20]]);
+    const f = path.join(dir, "身份证.xlsx");
+    await wb.xlsx.writeFile(f);
+    const docId = (await new DocumentStore().importFile(f)).id;
+    const out = await run(pivotTool, { docId, sheet: "S", rows: ["身份证"], value: { fn: "sum", column: "值" } });
+    expect(out.formulas).toBe(false);
+    await drafts().discard(docId);
+  });
+
   it("excel_pivot falls back to values when keys differ only by case", async () => {
     const wb = new ExcelJS.Workbook();
     wb.addWorksheet("S").addRows([["名", "值"], ["abc", 1], ["ABC", 2], [">5", 3]]);

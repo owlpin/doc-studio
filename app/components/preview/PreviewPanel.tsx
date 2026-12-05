@@ -787,7 +787,9 @@ function PreviewPanelImpl({
                 onSelect={setSheet}
                 onOp={(op, label, next) => {
                   // Only once the operation went through: a refused rename or copy leaves the view where it is.
-                  void applyOps([op], label).then((ok) => ok && next !== undefined && setSheet(next));
+                  // …and only if the same document is still shown (switching files meanwhile resets the sheet).
+                  const id = doc.id;
+                  void applyOps([op], label).then((ok) => ok && next !== undefined && shownId.current === id && setSheet(next));
                 }}
               />
             </>

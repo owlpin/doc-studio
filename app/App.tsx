@@ -400,12 +400,14 @@ export function App() {
     e.preventDefault();
     setDragging(false);
     if (!bridge) return;
-    const { imported, errors } = await bridge.importFiles([
-      ...e.dataTransfer.files,
-    ]);
-    if (imported.length) setActiveId(imported[imported.length - 1]!.id);
-    const notes = [conversionNotes(imported), ...errors].filter(Boolean);
-    if (notes.length) flash(notes.join("；"));
+    try {
+      const { imported, errors } = await bridge.importFiles([...e.dataTransfer.files]);
+      if (imported.length) setActiveId(imported[imported.length - 1]!.id);
+      const notes = [conversionNotes(imported), ...errors].filter(Boolean);
+      if (notes.length) flash(notes.join("；"));
+    } catch (error) {
+      flash((error as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ""));
+    }
   }
 
   const removeDoc = useCallback(async (doc: DocMeta) => {
@@ -424,17 +426,27 @@ export function App() {
       children.length > 0 &&
       window.confirm(`同时移除「${doc.name}」下面的 ${children.length} 个衍生文件？\n\n选「取消」则保留它们，各自移到文件列表顶层。`);
     const removed = [doc, ...(withChildren ? children : [])];
-    for (const d of removed) await bridge.removeDoc(d.id);
-    if (!withChildren) for (const c of children) await bridge.detachDoc(c.id);
+    // Only what was really removed counts: one can fail (on Windows, a file open in another program).
+    const gone = new Set<string>();
+    let failed: string | undefined;
+    try {
+      for (const d of removed) {
+        await bridge.removeDoc(d.id);
+        gone.add(d.id);
+      }
+      if (!withChildren) for (const c of children) await bridge.detachDoc(c.id);
+    } catch (e) {
+      failed = (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, "");
+    }
+    if (failed) flash(`移除失败：${failed}`);
     // The group has no document left: forget its conversations (they stay on the server).
-    const gone = new Set(removed.map((d) => d.id));
-    if (children.length > 0 || !docs.some((d) => !gone.has(d.id) && d.rootId === doc.rootId)) {
+    if ((children.length > 0 && !failed) || !docs.some((d) => !gone.has(d.id) && d.rootId === doc.rootId)) {
       droppedGroups.current.add(doc.rootId);
       dropGroup(doc.rootId);
       for (const w of Object.values(watched)) if (w.groupKey === doc.rootId) stopWatching(w.sessionId);
     }
     setActiveId((cur) => (cur && gone.has(cur) ? null : cur));
-  }, [docs, watched, stopWatching]);
+  }, [docs, watched, stopWatching, flash]);
   const onRemove = useCallback((d: DocMeta) => void removeDoc(d), [removeDoc]);
 
   /** Show the tool result that made `docId` in the conversation on screen (it may still be loading). */

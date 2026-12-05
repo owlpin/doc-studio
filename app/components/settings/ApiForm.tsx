@@ -1,5 +1,5 @@
 import { ExternalLink, Loader2, RefreshCw } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { bridge, type ApiProfileView, type ApiProviderView, type ModelOption, type SettingsView } from "@/lib/bridge";
@@ -37,9 +37,12 @@ export function ApiForm({
   const [models, setModels] = useState<ModelOption[] | null>(null);
   const [busy, setBusy] = useState<"models" | "save" | null>(null);
   const [result, setResult] = useState<Result | null>(null);
+  /** Bumped when the provider changes: a model list still on its way belongs to the old one. */
+  const listSeq = useRef(0);
   const suggestions = models ?? provider.models.map((m) => ({ id: m.id, name: m.id, context: m.context }));
 
   function pickProvider(id: string) {
+    listSeq.current++;
     setProviderId(id);
     setModels(null);
     setModel("");
@@ -48,15 +51,17 @@ export function ApiForm({
 
   async function loadModels() {
     if (!bridge) return;
+    const seq = ++listSeq.current;
     setBusy("models");
     setResult(null);
     try {
       const list = await bridge.apiModels({ provider: providerId, baseURL, key: key.trim() || undefined, id: profile?.id });
+      if (seq !== listSeq.current) return;
       setModels(list);
       if (!model && list[0]) setModel(list[0].id);
       setResult({ ok: true, message: `获取到 ${list.length} 个模型` });
     } catch (e) {
-      setResult({ ok: false, message: cleanIpcError(e) });
+      if (seq === listSeq.current) setResult({ ok: false, message: cleanIpcError(e) });
     } finally {
       setBusy(null);
     }

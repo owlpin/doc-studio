@@ -338,6 +338,22 @@ describe("Word rewrite of a list item", () => {
   });
 });
 
+describe("Word insert of a numbered list", () => {
+  it("continues the list right next to it, not one far away", async () => {
+    const { applyWordOps } = await import("../agent/lib/drafts/word-engine");
+    const p = (id: string, o: number, list?: object) => ({ type: "p", id, o, role: "p", runs: [{ t: id, m: {} }], ...(list ? { list } : {}) });
+    const state: any[] = [p("b0", 0, { ordered: true, level: 0, numId: "1" }), p("b1", 1), p("b2", 2)];
+    applyWordOps(state, [{ kind: "insert", after: "b2", markdown: "正文\n\n1. x\n2. y", prefix: "n" }]);
+    const items = state.filter((b) => b.list);
+    expect(items).toHaveLength(3);
+    expect(items[1].list.numId).toBeUndefined();
+    expect(items[2].list.numId).toBeUndefined();
+    // Right after the list: it goes on.
+    applyWordOps(state, [{ kind: "insert", after: "b0", markdown: "1. z", prefix: "m" }]);
+    expect(state[1].list.numId).toBe("1");
+  });
+});
+
 describe("Word rewrite of a paragraph with ⟦…⟧ or ↵ of its own", () => {
   it("keeps them as text; an object's placeholder stays an object", async () => {
     const { applyWordOps } = await import("../agent/lib/drafts/word-engine");

@@ -125,20 +125,24 @@ export default defineTool({
     // Filters trim text and read "1,200" as a number; criteria match the cell as written.
     const loose = (c: number) => t.rows.some((r) => typeof r[c] === "string" && ((r[c] as string) !== (r[c] as string).trim() || toNumber(r[c]) !== null));
     if (filterCrit.some((f) => loose(f.col))) why.push("筛选列含首尾空格或文本型数字");
-    // Excel criteria ignore case and treat 1 and "1" alike: keys that only differ that way would
-    // be summed together by the formulas while the groups keep them apart.
+    // Excel criteria ignore case, treat 1 and "1" alike, read numeric text as a number ("00123" is 123) and
+    // compare numbers to 15 significant digits (two ID card numbers differing in the last digits are one):
+    // keys that only differ that way would be summed together by the formulas while the groups keep them apart.
+    const NUMERIC_TEXT = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?\s*$/i;
+    const asExcelSees = (k: Cell) =>
+      typeof k === "number" || (typeof k === "string" && NUMERIC_TEXT.test(k)) ? String(Number(Number(k).toPrecision(15))) : String(k).toLowerCase();
     const collides = (keys: Cell[]) => {
       const seen = new Set<string>();
       for (const k of keys) {
         if (k === BLANK) continue;
-        const n = String(k).toLowerCase();
+        const n = asExcelSees(k);
         if (seen.has(n)) return true;
         seen.add(n);
       }
       return false;
     };
     const fieldKeys = rcs.map((_, i) => [...new Set(rowList.map(([, rk]) => rk[i] ?? null))]);
-    if (fieldKeys.some(collides) || (cc !== undefined && collides(colList.map(([, v]) => v)))) why.push("分组值只有大小写或数字/文本之差");
+    if (fieldKeys.some(collides) || (cc !== undefined && collides(colList.map(([, v]) => v)))) why.push("分组值只有大小写、数字/文本或超过 15 位的数字之差");
     // The groups are counted on the read view; the formulas see the cells of the file. Where the two
     // differ, formulas would recalculate to other numbers than the values written with them.
     const usedCols = new Set([...rcs, ...(cc === undefined ? [] : [cc]), ...(vc === undefined ? [] : [vc]), ...filterCrit.map((f) => f.col)].map(colLetter));

@@ -154,6 +154,23 @@ async function flushUnsaved(): Promise<void> {
   }
 }
 
+/**
+ * At quit: one last try to write tokens a refresh got but couldn't save (otherwise the next start replays the
+ * spent refresh token and the gateway revokes the session). Synchronous, for `will-quit`.
+ */
+export function saveUnsavedNow(): void {
+  const u = unsaved;
+  if (!u) return;
+  try {
+    updateSubscriptions((s) => {
+      if (s.owlpin?.refresh === u.base) s.owlpin = { ...s.owlpin, ...pickTokens(u.auth) };
+    });
+    if (unsaved === u) unsaved = null;
+  } catch (e) {
+    console.error("[doc-studio] saving the renewed Owlpin sign-in at quit:", e);
+  }
+}
+
 const pickTokens = (a: OwlpinAuth): Tokens => ({ access: a.access, refresh: a.refresh, expires: a.expires });
 
 /** How long the browser sign-in waits for the user before giving up. */

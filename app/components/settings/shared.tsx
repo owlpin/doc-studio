@@ -84,13 +84,24 @@ export function useBrowserSignIn(id: string, onDone: () => void) {
   async function start() {
     if (!bridge) return;
     setSignIn({ state: "waiting" });
-    await bridge.signIn(id);
+    try {
+      await bridge.signIn(id);
+    } catch (e) {
+      if (mounted.current) setSignIn({ state: "error", error: cleanIpcError(e) });
+      return;
+    }
     // Closed while starting: no one would clear a poll created now. (The sign-in itself goes on
     // in the browser and is saved by the main process.)
     if (!mounted.current) return;
     clearInterval(poll.current);
     poll.current = setInterval(async () => {
-      const s = await bridge!.signInStatus(id);
+      let s: SignInState;
+      try {
+        s = await bridge!.signInStatus(id);
+      } catch (e) {
+        s = { state: "error", error: cleanIpcError(e) };
+      }
+      if (!mounted.current) return;
       setSignIn(s);
       if (s.state === "done" || s.state === "error" || s.state === "idle") {
         clearInterval(poll.current);

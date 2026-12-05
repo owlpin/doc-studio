@@ -24,6 +24,7 @@ export function PendingInteractions({ agent }: { agent: Agent }) {
 function InteractionCard({ agent, item }: { agent: Agent; item: ReturnType<typeof openInteractions>[number] }) {
   const [text, setText] = useState("");
   const [sent, setSent] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
   const disabled = agent.status === "resuming" || sent;
   const { request } = item;
   const options = request.options ?? [];
@@ -33,7 +34,11 @@ function InteractionCard({ agent, item }: { agent: Agent; item: ReturnType<typeo
   const described = options.some((o) => o.description);
   const answer = (r: { optionId: string } | { text: string }) => {
     setSent(true);
-    agent.respond([{ interactionId: item.interactionId, ...r }]).catch(() => setSent(false));
+    setFailed(null);
+    agent.respond([{ interactionId: item.interactionId, ...r }]).catch((e: unknown) => {
+      setSent(false);
+      setFailed(`没有发送成功，请重试${e instanceof Error && e.message ? `（${e.message}）` : ""}`);
+    });
   };
   const Icon = question ? MessageCircleQuestion : ShieldAlert;
   return (
@@ -51,6 +56,7 @@ function InteractionCard({ agent, item }: { agent: Agent; item: ReturnType<typeo
         </div>
       </div>
       <div className="flex flex-col gap-2 pl-6">
+        {failed && <p className="text-xs text-destructive">{failed}</p>}
         {options.length > 0 &&
           (described ? (
             // Choices with an explanation: one row each, so the explanation can be read.

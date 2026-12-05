@@ -79,7 +79,8 @@ export function compileExpr(src: string): CompiledExpr {
         const v = get(n.name);
         if (v === null || v === undefined || v === "") return 0; // Excel: blank cell = 0
         if (isExcelError(v)) return v;
-        return toNumber(v) ?? "#VALUE!";
+        // Dates (ISO text) and times are numbers in Excel: "[到期日]-[开始日]" gives the days between.
+        return toNumber(v) ?? (typeof v === "string" ? (dateSerial(v) ?? timeSerial(v)) : undefined) ?? "#VALUE!";
       }
       case "neg": {
         const a = evalNode(n.a, get);
@@ -149,6 +150,30 @@ function tokenize(src: string): Token[] {
   }
   return out;
 }
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
+
+/** Excel serial number of an ISO date string ("2025-01-03" → 45660), or undefined. */
+export function dateSerial(s: string): number | undefined {
+  const m = DATE_RE.exec(s);
+  if (!m) return undefined;
+  const ms = Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0));
+  if (Number.isNaN(ms)) return undefined;
+  return ms / 86_400_000 + 25_569;
+}
+
+const TIME_RE = /^(\d{1,4}):([0-5]\d)(?::([0-5]\d(?:\.\d+)?))?$/;
+
+/**
+ * Excel serial number (a fraction of a day) of a time the reader shows as "08:30" / "8:30:15" / "25:30" (an
+ * elapsed [h]:mm format), or undefined. Excel itself reads such text as a time in arithmetic.
+ */
+export function timeSerial(s: string): number | undefined {
+  const m = TIME_RE.exec(s.trim());
+  if (!m) return undefined;
+  return (+m[1]! * 3600 + +m[2]! * 60 + +(m[3] ?? 0)) / 86_400;
+}
+
 
 /** Lenient numeric coercion: "1,234.5", "¥12", "45%", " 3 " -> numbers; else null. */
 export function toNumber(v: unknown): number | null {

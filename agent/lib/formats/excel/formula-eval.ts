@@ -6,7 +6,9 @@
  * whatever value it had. Excel still recalculates everything on open (fullCalcOnLoad).
  */
 import { colIndex } from "./a1";
-import { isExcelError, type ExcelError } from "./expr";
+import { dateSerial, isExcelError, timeSerial, type ExcelError } from "./expr";
+
+export { dateSerial };
 import type { Cell } from "./read";
 
 export type Scalar = number | string | boolean | null | ExcelError;
@@ -224,17 +226,6 @@ export function parseFormula(src: string): Node {
 
 // ---------- coercion ----------
 
-const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
-
-/** Excel serial number of an ISO date string ("2025-01-03" → 45660), or undefined. */
-export function dateSerial(s: string): number | undefined {
-  const m = DATE_RE.exec(s);
-  if (!m) return undefined;
-  const ms = Date.UTC(+m[1]!, +m[2]! - 1, +m[3]!, +(m[4] ?? 0), +(m[5] ?? 0), +(m[6] ?? 0));
-  if (Number.isNaN(ms)) return undefined;
-  return ms / 86_400_000 + 25_569;
-}
-
 function serialParts(n: number) {
   const d = new Date(Math.round((n - 25_569) * 86_400_000));
   return { y: d.getUTCFullYear(), m: d.getUTCMonth() + 1, d: d.getUTCDate() };
@@ -247,7 +238,7 @@ function textToNumber(s: string): number | undefined {
   const pct = t.endsWith("%");
   const body = (pct ? t.slice(0, -1) : t).replace(/,(?=\d{3}(?:\D|$))/g, "");
   if (/^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/.test(body)) return Number(body) / (pct ? 100 : 1);
-  return dateSerial(t);
+  return dateSerial(t) ?? timeSerial(t);
 }
 
 function toNumber(v: Scalar): number | ExcelError {
@@ -316,7 +307,7 @@ function sheetOf(ctx: Ctx, ref: Ref): string {
  */
 function read(ctx: Ctx, sheet: string, r: number, c: number): Scalar {
   const v = ctx.wb.value(sheet, r, c);
-  return typeof v === "string" ? (dateSerial(v) ?? v) : v;
+  return typeof v === "string" ? (dateSerial(v) ?? timeSerial(v) ?? v) : v;
 }
 
 type Grid = { rows: number; cols: number; get: (i: number, j: number) => Scalar };

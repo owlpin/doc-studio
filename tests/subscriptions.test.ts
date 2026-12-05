@@ -21,6 +21,20 @@ function sse(chunks: unknown[]) {
 }
 
 describe("subscription store", () => {
+  it("updates under a lock that is released, and takes over a stale one", async () => {
+    const { mkdirSync, existsSync, utimesSync } = await import("node:fs");
+    const file = path.join(dir, "locked.json");
+    updateSubscriptions((s) => void (s.model.workbuddy = "a"), file);
+    expect(existsSync(`${file}.lock`)).toBe(false);
+    // Left by a process that died holding it.
+    mkdirSync(`${file}.lock`);
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(`${file}.lock`, old, old);
+    updateSubscriptions((s) => void (s.model.workbuddy = "b"), file);
+    expect(readSubscriptions(file).model.workbuddy).toBe("b");
+    expect(existsSync(`${file}.lock`)).toBe(false);
+  });
+
   it("starts empty, writes 0600, and requires a sign-in", async () => {
     expect(readSubscriptions()).toEqual({ model: {}, auth: {} });
     await expect(resolveActive()).rejects.toThrow(/添加官方 API Key/);

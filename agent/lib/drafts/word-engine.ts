@@ -399,11 +399,13 @@ function matchNeighbors(state: WordState, start: number, count: number) {
     const p = state[k];
     if (p?.type !== "p") continue;
     let model: Para | undefined;
+    let at = -1;
     for (let d = 1; d < state.length && !model; d++) {
       for (const j of [start - d, start + count - 1 + d]) {
         const q = state[j];
         if (q?.type === "p" && q.o !== undefined && !q.locked && similar(p, q) && (q.pPr || q.runs.some(isText))) {
           model = q;
+          at = j;
           break;
         }
       }
@@ -426,7 +428,11 @@ function matchNeighbors(state: WordState, start: number, count: number) {
       if (keepItalic && !r.m.italic) delete set.italic;
       return { t: r.t, rPr, m: { ...base, ...r.m, ...(keepBold ? { bold: true } : {}), ...(keepItalic ? { italic: true } : {}) }, ...(Object.keys(set).length ? { set } : {}) };
     });
-    const list = p.list && model.list && model.list.ordered === p.list.ordered && model.list.numId ? { ...p.list, numId: model.list.numId } : p.list;
+    // A list continues the neighbour's numbering only when nothing but list items lies between them: one inserted
+    // after a heading or body text far from an old list starts again at 1.
+    const between = state.slice(Math.min(k, at) + 1, Math.max(k, at));
+    const joins = between.every((b) => b.type === "p" && b.list?.ordered === p.list?.ordered);
+    const list = p.list && model.list && model.list.ordered === p.list.ordered && model.list.numId && joins ? { ...p.list, numId: model.list.numId } : p.list;
     const pPr = model.pPr ? stripParagraphBreaks(model.pPr) : undefined;
     // An empty paragraph (inserted by hand): text typed into it takes the neighbour's formatting.
     const mark: TextRun | undefined =

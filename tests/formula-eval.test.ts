@@ -26,6 +26,15 @@ const data = book({
 const ev = (f: string, row = 0) => evaluateFormula(f, data, "明细", row, { left: 1e6 });
 
 describe("evaluateFormula", () => {
+  it("reads times shown as 08:30 as fractions of a day, and computed columns subtract dates", async () => {
+    const times = book({ S: [["上班", "下班"], ["08:30", "17:45"], ["09:00", "18:00"]] });
+    const t = (f: string) => evaluateFormula(f, times, "S", 1, { left: 1e6 }) as number;
+    expect(t("(B2-A2)*24")).toBeCloseTo(9.25);
+    expect(t("SUM(A2:A3)*24")).toBeCloseTo(17.5);
+    const { compileExpr } = await import("../agent/lib/formats/excel/expr");
+    expect(compileExpr("[结束]-[开始]").evaluate((n) => (n === "结束" ? "2025-03-10" : "2025-03-01"))).toBe(9);
+  });
+
   it("does arithmetic with Excel precedence and coercion", () => {
     expect(ev("1+2*3")).toBe(7);
     expect(ev("-2^2")).toBe(4);

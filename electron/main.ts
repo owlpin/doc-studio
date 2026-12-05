@@ -249,7 +249,11 @@ app.whenReady().then(async () => {
   });
   // Smoke runs check only when pointed at a test source (DOC_STUDIO_UPDATE_URL + DOC_STUDIO_SMOKE_MENU=checkUpdates).
   initUpdater({ enabled: updatesEnabled() && (!smoke || Boolean(updateUrlOverride())) && !devEnv("DOC_STUDIO_EXPORT_PDF") });
-  await watchDocs(store, ipc.onDocSaved);
+  // Without this the rest of startup (protocol, eve, window) would silently not happen: say why, and go on.
+  await watchDocs(store, ipc.onDocSaved).catch((error: unknown) => {
+    console.error("[doc-studio] watching the workspace:", error);
+    dialog.showErrorBox("无法打开工作区", `${store.docsDir}\n\n${(error as Error).message}\n\n请检查这个文件夹的访问权限（例如 Windows 的「受控文件夹访问」）后重启 Doc Studio。`);
+  });
   if (!devUrl) {
     registerAppProtocol();
     // Start eve alongside the window instead of before it: the renderer loads its static files
@@ -278,15 +282,26 @@ app.whenReady().then(async () => {
   if (!smoke) {
     const renew = () =>
       void import("./owlpin-account")
-        .then((m) => m.refreshIfNeeded())
+        .then((m) => ((owlpinAccount = m), m.refreshIfNeeded()))
         .catch((error) => console.error("[doc-studio] renewing the Owlpin sign-in:", error));
     renew();
     setInterval(renew, 5 * 60 * 1000).unref();
-    powerMonitor.on("resume", renew);
+    // Right after waking the network is often still down: try again shortly instead of 5 minutes later.
+    powerMonitor.on("resume", () => {
+      renew();
+      setTimeout(renew, 15_000).unref();
+      setTimeout(renew, 60_000).unref();
+    });
   }
 });
+
+/** Loaded once the first refresh ran: at quit it writes tokens a refresh couldn't save. */
+let owlpinAccount: typeof import("./owlpin-account") | undefined;
 
 app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
-app.on("will-quit", () => void eve?.stop());
+app.on("will-quit", () => {
+  owlpinAccount?.saveUnsavedNow();
+  void eve?.stop();
+});

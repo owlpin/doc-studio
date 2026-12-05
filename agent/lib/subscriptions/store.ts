@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { subscriptionsFile } from "../paths";
 
@@ -182,15 +182,59 @@ export function writeSubscriptions(value: SubscriptionsFile, file = subscription
   lastGood = { file, value: structuredClone(value) };
 }
 
+/** A lock older than this was left by a process that died holding it. */
+const STALE_LOCK_MS = 10_000;
+const LOCK_WAIT_MS = 5_000;
+
 /**
- * Read-modify-write. Both processes write rarely (sign-in, model choice, token renewal). Throws (and writes
- * nothing) when the file can't be read; writes nothing when `fn` changed nothing.
+ * Run `fn` holding `<file>.lock` (a directory: mkdir is atomic on every platform). The two processes each
+ * read-modify-write the file: without the lock one can write back what it read before the other's write,
+ * putting back an Owlpin refresh token that was already spent (and the next refresh revokes the session).
+ */
+function withLock<T>(file: string, fn: () => T): T {
+  mkdirSync(path.dirname(file), { recursive: true });
+  const lock = `${file}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      mkdirSync(lock);
+      break;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+    try {
+      if (Date.now() - statSync(lock).mtimeMs > STALE_LOCK_MS) {
+        rmdirSync(lock);
+        continue;
+      }
+    } catch {
+      continue; // released meanwhile
+    }
+    if (Date.now() > deadline) throw new Error("订阅登录文件正被占用，请稍后再试");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15); // held only for a read and a write
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      rmdirSync(lock);
+    } catch {
+      // taken away as stale
+    }
+  }
+}
+
+/**
+ * Read-modify-write, under a lock both processes take. Both write rarely (sign-in, model choice, token
+ * renewal). Throws (and writes nothing) when the file can't be read; writes nothing when `fn` changed nothing.
  */
 export function updateSubscriptions(fn: (s: SubscriptionsFile) => void, file = subscriptionsFile()) {
-  cache = undefined; // read what is on disk now, not a cached copy
-  const s = structuredClone(loadSubscriptions(file));
-  const before = JSON.stringify(s);
-  fn(s);
-  if (JSON.stringify(s) === before) return;
-  writeSubscriptions(s, file);
+  withLock(file, () => {
+    cache = undefined; // read what is on disk now, not a cached copy
+    const s = structuredClone(loadSubscriptions(file));
+    const before = JSON.stringify(s);
+    fn(s);
+    if (JSON.stringify(s) === before) return;
+    writeSubscriptions(s, file);
+  });
 }
