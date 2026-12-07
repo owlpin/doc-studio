@@ -12,13 +12,14 @@ import {
   List,
   ListOrdered,
   Strikethrough,
+  Table,
   Underline,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import { MOD } from "@/lib/keys";
 import { cn } from "@/lib/utils";
 import type { Para } from "../../../agent/lib/formats/word/model";
-import { HIGHLIGHT } from "./DocxPreview";
+import { HIGHLIGHT, TABLE_MENU, type TableAction } from "./DocxPreview";
 import type { CaretMarks } from "./wordSchema";
 
 const COLORS = ["000000", "595959", "C00000", "E36C09", "BF8F00", "00B050", "0070C0", "7030A0"];
@@ -65,6 +66,9 @@ export function WordToolbar({
   onStyle,
   onLink,
   onParagraph,
+  inTable,
+  onTable,
+  onInsertTable,
 }: {
   /** Formatting at the caret (and where the link it's in goes). */
   marks: CaretMarks;
@@ -77,8 +81,15 @@ export function WordToolbar({
   /** Link the selection to an address; null: take the link off. */
   onLink: (url: string | null) => void;
   onParagraph: (change: ParagraphChange, label: string) => void;
+  /** A table cell is being edited: the table button changes its rows and columns. */
+  inTable?: boolean;
+  onTable?: (action: TableAction) => void;
+  /** Otherwise it inserts a table after the caret's paragraph. */
+  onInsertTable?: (rows: number, cols: number) => void;
 }) {
-  const [open, setOpen] = useState<"color" | "highlight" | "size" | "font" | "role" | "link" | null>(null);
+  const [open, setOpen] = useState<"color" | "highlight" | "size" | "font" | "role" | "link" | "table" | null>(null);
+  /** The size picked in the insert-table grid (hovered). */
+  const [size, setSize] = useState<[number, number]>([0, 0]);
   const [url, setUrl] = useState("");
   useEffect(() => {
     if (!open) return;
@@ -108,7 +119,7 @@ export function WordToolbar({
 
   return (
     // Keep the editor's focus and selection: nothing here takes the focus.
-    <div className="flex h-8 shrink-0 items-center gap-0.5 border-b px-2 text-muted-foreground" onMouseDown={(e) => e.preventDefault()}>
+    <div className="flex min-h-8 shrink-0 flex-wrap items-center gap-0.5 border-b px-2 py-1 text-muted-foreground" onMouseDown={(e) => e.preventDefault()}>
       <div className="relative">
         <button type="button" title="段落样式" disabled={!para} className={cn(btn(false), "w-16 justify-between text-xs")} onPointerDown={(e) => e.stopPropagation()} onClick={() => toggle("role")}>
           <span className="truncate">{role}</span>
@@ -294,6 +305,65 @@ export function WordToolbar({
           <Icon />
         </button>
       ))}
+      {(onTable || onInsertTable) && (
+        <>
+          <span className="mx-1 h-4 w-px bg-border" />
+          <div className="relative">
+            <button
+              type="button"
+              title={inTable ? "表格：插入、删除行和列" : "插入表格"}
+              disabled={inTable ? !onTable : !onInsertTable || !para}
+              className={cn(btn(open === "table"), "gap-0.5")}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => (setSize([0, 0]), toggle("table"))}
+            >
+              <Table />
+              <ChevronDown className="!size-3" />
+            </button>
+            {open === "table" &&
+              (inTable
+                ? pop(
+                    <div className="w-32">
+                      {TABLE_MENU.map((item, k) =>
+                        item === "-" ? (
+                          <div key={k} className="-mx-1.5 my-1 h-px bg-border" />
+                        ) : (
+                          <button
+                            key={item[0]}
+                            type="button"
+                            className={cn("flex w-full rounded px-2 py-1 text-left text-sm hover:bg-accent", item[0].startsWith("delete") && "text-destructive")}
+                            onClick={() => (setOpen(null), onTable?.(item[0]))}
+                          >
+                            {item[1]}
+                          </button>
+                        ),
+                      )}
+                    </div>,
+                  )
+                : pop(
+                    <div className="flex w-max flex-col gap-1.5">
+                      <div className="grid grid-cols-[repeat(8,1rem)] gap-0.5" onMouseLeave={() => setSize([0, 0])}>
+                        {Array.from({ length: 64 }, (_, i) => {
+                          const r = Math.floor(i / 8) + 1;
+                          const c = (i % 8) + 1;
+                          return (
+                            <button
+                              key={i}
+                              type="button"
+                              aria-label={`${r} 行 ${c} 列`}
+                              className={cn("size-4 rounded-[2px] border", r <= size[0] && c <= size[1] ? "border-primary bg-primary/20" : "bg-background")}
+                              onMouseEnter={() => setSize([r, c])}
+                              onClick={() => (setOpen(null), onInsertTable?.(r, c))}
+                            />
+                          );
+                        })}
+                      </div>
+                      <span className="text-center text-xs text-muted-foreground">{size[0] ? `${size[0]} 行 × ${size[1]} 列` : "插入表格"}</span>
+                    </div>,
+                  ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }

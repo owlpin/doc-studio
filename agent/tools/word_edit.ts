@@ -3,7 +3,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { describeWordChanges, makeRegex, summarizeWordDiff } from "../lib/drafts/word-engine";
 import type { WordOp } from "../lib/drafts/word-ops";
-import { type Block, paraText } from "../lib/formats/word/model";
+import { type Block, gridCount, paraText } from "../lib/formats/word/model";
 import { indexOfBlock } from "../lib/formats/word/text";
 import { docIdSchema } from "../lib/schemas";
 import { loadWordDoc, renumberNote, wordDrafts, wordOutcome } from "../lib/word-context";
@@ -55,6 +55,13 @@ const editSchema = z.discriminatedUnion("action", [
     rows: z.array(z.array(z.string())).min(1).describe("每行各列的文字"),
   }),
   z.object({ action: z.literal("deleteRows"), id: z.string(), rows: z.array(z.number().int().min(1)).min(1).describe("行号，从 1 开始") }),
+  z.object({
+    action: z.literal("addCols"),
+    id: z.string().describe("表格块 id"),
+    at: z.number().int().min(1).optional().describe("新列插入后成为第几列；省略=追加到最右"),
+    count: z.number().int().min(1).max(20).optional().describe("插入几列，默认 1；新列为空，内容再用 setCell 填"),
+  }),
+  z.object({ action: z.literal("deleteCols"), id: z.string(), cols: z.array(z.number().int().min(1)).min(1).describe("列号，从 1 开始") }),
 ]);
 
 type Edit = z.infer<typeof editSchema>;
@@ -111,6 +118,13 @@ function toOps(blocks: Block[], edits: Edit[]): WordOp[] {
       }
       case "deleteRows":
         return { kind: "deleteRows", id: e.id, rows: e.rows.map((r) => r - 1) };
+      case "addCols": {
+        const t = blocks[indexOfBlock(blocks, e.id)]!;
+        const at = e.at !== undefined ? e.at - 1 : t.type === "table" ? gridCount(t) : 0;
+        return { kind: "addCols", id: e.id, at, count: e.count ?? 1, prefix: `c${randomBytes(2).toString("hex")}_` };
+      }
+      case "deleteCols":
+        return { kind: "deleteCols", id: e.id, cols: e.cols.map((c) => c - 1) };
     }
   });
 }
@@ -123,7 +137,7 @@ function labelFor(edits: Edit[]): string {
     count("insert") && "插入内容",
     count("delete") && "删除内容",
     count("move") && "调整顺序",
-    (count("setCell") || count("addRows") || count("deleteRows")) && "修改表格",
+    (count("setCell") || count("addRows") || count("deleteRows") || count("addCols") || count("deleteCols")) && "修改表格",
   ].filter(Boolean);
   return parts.join("、");
 }
@@ -133,7 +147,7 @@ export default defineTool({
   description:
     "修改 Word 文档的内容，直接修改并记入变更记录（用户可对比、撤销）。edits 按顺序执行，可以一次提交多项：" +
     "rewrite 改写整段（润色、翻译、改写都用它，未改动文字的格式会保留）；replace 查找替换；insert 用 Markdown 插入新段落/标题/列表/表格；" +
-    "delete 删除块；move 移动块；setCell/addRows/deleteRows 修改表格。块 id 来自 word_inspect/word_read；块按位置编号，插入、删除、移动后其后的块 id 会变，以返回结果里给出的新 id 为准。" +
+    "delete 删除块；move 移动块；setCell/addRows/deleteRows/addCols/deleteCols 修改表格。块 id 来自 word_inspect/word_read；块按位置编号，插入、删除、移动后其后的块 id 会变，以返回结果里给出的新 id 为准。" +
     "长文档分批提交（每次一个章节或几十段），并用 label 写清这批做了什么。字体、颜色、标题级别、对齐等格式用 word_format。",
   inputSchema: z.object({
     docId: docIdSchema,

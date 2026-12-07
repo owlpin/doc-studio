@@ -28,6 +28,9 @@ export type WordCellHandle = {
   commit(): void;
 };
 
+/** Where Tab / Shift+Tab / ↑ / ↓ take the caret from a cell. */
+export type CellMove = "next" | "prev" | "up" | "down";
+
 /** How long typing pauses before the text is handed over (the file is written later, see drafts-worker). */
 const COMMIT_AFTER_MS = 600;
 
@@ -43,6 +46,7 @@ export default function WordCellEditor({
   at,
   onCommit,
   onClose,
+  onMove,
   onReady,
   onMarks,
   typedAhead,
@@ -55,6 +59,8 @@ export default function WordCellEditor({
   onCommit: (units: EditUnit[][]) => void;
   /** Escape. */
   onClose: () => void;
+  /** Go to another cell (false: there's none that way). */
+  onMove?: (dir: CellMove) => boolean;
   onReady?: (handle: WordCellHandle | null) => void;
   /** Formatting at the caret / selection, for the toolbar. */
   onMarks?: (marks: CaretMarks) => void;
@@ -66,8 +72,8 @@ export default function WordCellEditor({
   /** Set when what's typed must not be handed over any more. */
   const done = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const props = useRef({ onCommit, onClose, onMarks });
-  props.current = { onCommit, onClose, onMarks };
+  const props = useRef({ onCommit, onClose, onMove, onMarks });
+  props.current = { onCommit, onClose, onMove, onMarks };
 
   const runs = inlineRuns(paras);
   const editor = useEditor({
@@ -87,7 +93,23 @@ export default function WordCellEditor({
       WordInline.configure({ runs: () => runs, images: () => images }),
       Extension.create({
         name: "wordCellKeys",
-        addKeyboardShortcuts: () => ({ Escape: () => (props.current.onClose(), true) }),
+        addKeyboardShortcuts: () => ({
+          Escape: () => (props.current.onClose(), true),
+          // Tab never leaves the table (nor types a tab): it goes from cell to cell, as in Word.
+          Tab: () => (props.current.onMove?.("next"), true),
+          "Shift-Tab": () => (props.current.onMove?.("prev"), true),
+          // ↑ on the cell's first line / ↓ on its last: the cell above / below.
+          ArrowUp: ({ editor }) => {
+            const { selection } = editor.state;
+            if (!selection.empty || selection.$from.index(0) !== 0 || !editor.view.endOfTextblock("up")) return false;
+            return props.current.onMove?.("up") ?? false;
+          },
+          ArrowDown: ({ editor }) => {
+            const { selection, doc } = editor.state;
+            if (!selection.empty || selection.$from.index(0) !== doc.childCount - 1 || !editor.view.endOfTextblock("down")) return false;
+            return props.current.onMove?.("down") ?? false;
+          },
+        }),
       }),
     ],
     content: toDoc(paras),

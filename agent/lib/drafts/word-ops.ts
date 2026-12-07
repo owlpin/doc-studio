@@ -71,6 +71,10 @@ export const wordOpSchema = z.discriminatedUnion("kind", [
   }),
   z.object({ kind: z.literal("addRows"), id: z.string(), at: z.number().int().min(0), rows: z.array(z.array(z.string())).min(1), prefix: z.string() }),
   z.object({ kind: z.literal("deleteRows"), id: z.string(), rows: z.array(z.number().int().min(0)).min(1) }),
+  /** `count` empty columns before grid column `at` (= the column count: after the last). */
+  z.object({ kind: z.literal("addCols"), id: z.string(), at: z.number().int().min(0), count: z.number().int().min(1).max(50), prefix: z.string() }),
+  /** Grid columns (0-based); a merged cell loses the columns it spans that go. */
+  z.object({ kind: z.literal("deleteCols"), id: z.string(), cols: z.array(z.number().int().min(0)).min(1) }),
   /**
    * A manual edit from the preview (not offered to the agent): the new content of a paragraph, or of
    * a table cell, as one list of units per resulting paragraph. Extra paragraphs (the user pressed

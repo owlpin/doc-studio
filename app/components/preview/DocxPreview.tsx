@@ -3,10 +3,10 @@ import { type CSSProperties, lazy, type MouseEvent as ReactMouseEvent, type Muta
 import { MOD } from "@/lib/keys";
 import type { WordBlock, WordOp } from "@/lib/bridge";
 import { cn } from "@/lib/utils";
-import type { InlineRun, Marks, Para, Run, TableBlock } from "../../../agent/lib/formats/word/model";
+import { gridStarts, type InlineRun, type Marks, type Para, type Run, type TableBlock } from "../../../agent/lib/formats/word/model";
 import { listNumbers } from "../../../agent/lib/formats/word/text";
 import type { CaretMarks } from "./wordSchema";
-import type { WordCellHandle } from "./WordCellEditor";
+import type { CellMove, WordCellHandle } from "./WordCellEditor";
 import type { CaretPara, RenderCell, WordDocHandle } from "./WordDocEditor";
 import { renameBlockId, type WordRenames } from "../../../agent/lib/drafts/word-ops";
 import { WordToolbar } from "./WordToolbar";
@@ -21,6 +21,19 @@ const inCellEditor = (node: Node | null | undefined) => !!(node instanceof Eleme
 
 /** The table cell being edited (its own editor, inside the document editor's table). */
 type EditingCell = { id: string; r: number; c: number; at?: { x: number; y: number }; n: number; gen: number };
+
+export type TableAction = "rowAbove" | "rowBelow" | "colLeft" | "colRight" | "deleteRow" | "deleteCol" | "deleteTable";
+/** The table menu (right click in a cell, the toolbar's table button). */
+export const TABLE_MENU: ([TableAction, string] | "-")[] = [
+  ["rowAbove", "在上方插入行"],
+  ["rowBelow", "在下方插入行"],
+  ["colLeft", "在左侧插入列"],
+  ["colRight", "在右侧插入列"],
+  "-",
+  ["deleteRow", "删除此行"],
+  ["deleteCol", "删除此列"],
+  ["deleteTable", "删除表格"],
+];
 
 /** A fresh id prefix for blocks a manual edit creates (stored in the op, so the edit replays the same). */
 const newPrefix = () => `n${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}_`;
@@ -195,7 +208,7 @@ export default function DocxPreview({
       commitRef.current = null;
     };
   }, [commitRef]);
-  const [menu, setMenu] = useState<{ x: number; y: number; id: string; r: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; id: string; r: number; c: number } | null>(null);
   useEffect(() => {
     if (live) void loadDocEditor().catch(() => {});
   }, [live]);
@@ -255,6 +268,91 @@ export default function DocxPreview({
     setCell(null);
   };
 
+  /** A row / column change of table `id` at cell (r, c), from the table menu or the toolbar. */
+  const tableAction = (action: TableAction, id: string, r: number, c: number) => {
+    const t = blocks.find((b) => b.id === id);
+    if (t?.type !== "table") return;
+    // Its text goes with a deleted table; otherwise it's handed over before the rows / columns move.
+    closeCell(t.id, action !== "deleteTable");
+    const row = t.rows[r];
+    const start = row ? (gridStarts(row)[c] ?? 0) : 0;
+    const span = row?.cells[c]?.span ?? 1;
+    switch (action) {
+      case "deleteTable":
+        return edit({ kind: "delete", ids: [t.id] }, "删除表格");
+      case "deleteRow":
+        return edit({ kind: "deleteRows", id: t.id, rows: [r] }, "删除表格行");
+      case "rowAbove":
+      case "rowBelow":
+        return edit(
+          { kind: "addRows", id: t.id, at: action === "rowAbove" ? r : r + 1, rows: [Array<string>(row?.cells.length ?? 1).fill("")], prefix: newPrefix() },
+          "插入表格行",
+        );
+      case "colLeft":
+      case "colRight":
+        return edit({ kind: "addCols", id: t.id, at: action === "colLeft" ? start : start + span, count: 1, prefix: newPrefix() }, "插入表格列");
+      case "deleteCol":
+        return edit({ kind: "deleteCols", id: t.id, cols: Array.from({ length: span }, (_, k) => start + k) }, "删除表格列");
+    }
+  };
+
+  /** A table just inserted from the toolbar: its first cell is opened once it's shown. */
+  const insertedTable = useRef<string | null>(null);
+  const insertTable = (rows: number, cols: number) => {
+    const prefix = newPrefix();
+    // After the paragraph the caret is in (handing over what was typed first, so it has its id).
+    const after = docHandle.current?.selectedParagraphs().at(-1) ?? caret?.id ?? blocks.at(-1)?.id;
+    const markdown = Array.from({ length: rows }, () => `|${" |".repeat(cols)}`).join("\n");
+    insertedTable.current = `${prefix}0`;
+    onEdit?.({ kind: "insert", markdown, prefix, ...(after ? { after } : {}) }, "插入表格", gen);
+  };
+  useEffect(() => {
+    const id = insertedTable.current;
+    const t = id ? blocks.find((b) => b.id === id) : undefined;
+    if (t?.type !== "table") return;
+    insertedTable.current = null;
+    openCell({ id: t.id, r: 0, c: 0 });
+  }, [blocks, openCell]);
+
+  /**
+   * Tab / Shift+Tab: the next / previous cell (Tab in the last cell adds a row, as in Word);
+   * ↑ / ↓ at the first / last line: the cell above / below. False: there's none.
+   */
+  const moveCell = (dir: CellMove): boolean => {
+    if (!cell) return false;
+    const t = blocks.find((b) => b.id === cell.id);
+    if (t?.type !== "table") return false;
+    const open = (r: number, c: number) => (openCell({ id: t.id, r, c }), true);
+    const usable = (r: number, c: number) => {
+      const x = t.rows[r]?.cells[c];
+      return !!x && !x.locked && x.vMerge !== "continue";
+    };
+    if (dir === "next" || dir === "prev") {
+      const order = t.rows.flatMap((row, r) => row.cells.map((_, c) => [r, c] as const)).filter(([r, c]) => usable(r, c));
+      const k = order.findIndex(([r, c]) => r === cell.r && c === cell.c);
+      const to = order[dir === "next" ? k + 1 : k - 1];
+      if (to) return open(to[0], to[1]);
+      if (dir === "prev") return false;
+      cellHandle.current?.commit();
+      const last = t.rows.at(-1);
+      onEdit?.({ kind: "addRows", id: t.id, at: t.rows.length, rows: [Array<string>(last?.cells.length ?? 1).fill("")], prefix: newPrefix() }, "插入表格行", gen);
+      return open(t.rows.length, 0);
+    }
+    const row = t.rows[cell.r];
+    const g = row ? gridStarts(row)[cell.c] : undefined;
+    if (g === undefined) return false;
+    for (let r = cell.r + (dir === "down" ? 1 : -1); r >= 0 && r < t.rows.length; r += dir === "down" ? 1 : -1) {
+      const other = t.rows[r]!;
+      const starts = gridStarts(other);
+      const c = starts.findIndex((s, k) => g >= s && g < s + (other.cells[k]!.span ?? 1));
+      if (c < 0) return false;
+      // Going up through a vertically merged cell: on to where it starts.
+      if (other.cells[c]!.vMerge === "continue") continue;
+      return usable(r, c) ? open(r, c) : false;
+    }
+    return false;
+  };
+
   /** Where the mouse was pressed: a release far from it is a drag (a selection, for the chat), not a click. */
   const pressed = useRef<{ x: number; y: number } | null>(null);
   /** A click in a table cell opens its editor. */
@@ -290,6 +388,7 @@ export default function DocxPreview({
           at={cell.at}
           onCommit={(units) => edit({ kind: "edit", id: cell.id, cell: { r, c }, paras: units, prefix: newPrefix(), links: true }, "编辑表格文字")}
           onClose={() => setCell(null)}
+          onMove={moveCell}
           onReady={onCellReady}
           onMarks={onMarks}
           typedAhead={takeTyped}
@@ -393,7 +492,7 @@ export default function DocxPreview({
           const id = blockIdOf(target);
           if (!td || !id || blocks.find((b) => b.id === id)?.type !== "table") return;
           e.preventDefault();
-          setMenu({ x: e.clientX, y: e.clientY, id, r: Number(td.getAttribute("data-r")) });
+          setMenu({ x: e.clientX, y: e.clientY, id, r: Number(td.getAttribute("data-r")), c: Number(td.getAttribute("data-c")) });
         }}
       >
         {live ? (
@@ -422,36 +521,26 @@ export default function DocxPreview({
       {menu && (
         <div
           className="fixed z-50 min-w-36 rounded-md border bg-popover p-1 text-sm text-popover-foreground shadow-md"
-          style={{ left: Math.min(menu.x, window.innerWidth - 160), top: Math.min(menu.y, window.innerHeight - 150) }}
+          style={{ left: Math.min(menu.x, window.innerWidth - 160), top: Math.min(menu.y, window.innerHeight - 290) }}
           onPointerDown={(e) => e.stopPropagation()}
         >
-          {(
-            [
-              ["above", "在上方插入行"],
-              ["below", "在下方插入行"],
-              ["delete", "删除此行"],
-              ["table", "删除表格"],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={cn("flex w-full rounded-sm px-2 py-1.5 text-left hover:bg-accent", (key === "delete" || key === "table") && "text-destructive")}
-              onClick={() => {
-                const t = blocks.find((b) => b.id === menu.id);
-                setMenu(null);
-                if (t?.type !== "table") return;
-                // Its text goes with a deleted table; otherwise it's handed over before the rows move.
-                closeCell(t.id, key !== "table");
-                if (key === "table") return edit({ kind: "delete", ids: [t.id] }, "删除表格");
-                if (key === "delete") return edit({ kind: "deleteRows", id: t.id, rows: [menu.r] }, "删除表格行");
-                const cols = t.rows[menu.r]?.cells.length ?? 1;
-                edit({ kind: "addRows", id: t.id, at: key === "above" ? menu.r : menu.r + 1, rows: [Array<string>(cols).fill("")], prefix: newPrefix() }, "插入表格行");
-              }}
-            >
-              {label}
-            </button>
-          ))}
+          {TABLE_MENU.map((item, k) =>
+            item === "-" ? (
+              <div key={k} className="-mx-1 my-1 h-px bg-border" />
+            ) : (
+              <button
+                key={item[0]}
+                type="button"
+                className={cn("flex w-full rounded-sm px-2 py-1.5 text-left hover:bg-accent", item[0].startsWith("delete") && "text-destructive")}
+                onClick={() => {
+                  setMenu(null);
+                  tableAction(item[0], menu.id, menu.r, menu.c);
+                }}
+              >
+                {item[1]}
+              </button>
+            ),
+          )}
         </div>
       )}
     </div>
@@ -472,6 +561,9 @@ export default function DocxPreview({
             const ids = docHandle.current?.selectedParagraphs() ?? [];
             if (ids.length) onEdit?.({ kind: "style", ids, ...op }, label, gen);
           }}
+          inTable={!!cell}
+          onTable={(action) => cell && tableAction(action, cell.id, cell.r, cell.c)}
+          onInsertTable={insertTable}
         />
       ) : (
         <div className="flex h-8 shrink-0 items-center border-b px-3 text-xs text-muted-foreground">{readOnlyReason}</div>
@@ -593,17 +685,36 @@ export function InlineView({ run, images }: { run: InlineRun; images: Record<str
 }
 
 function TableView({ table, images, cellContent }: { table: TableBlock; images: Record<string, string>; cellContent?: CellContent }) {
+  const starts = table.rows.map(gridStarts);
+  /** Rows a vertically merged cell covers: itself and the "continue" cells below it. */
+  const rowSpan = (ri: number, ci: number) => {
+    const g = starts[ri]![ci]!;
+    let n = 1;
+    while (table.rows[ri + n]?.cells[starts[ri + n]!.indexOf(g)]?.vMerge === "continue") n++;
+    return n;
+  };
   return (
     <div className="my-3 overflow-x-auto">
       <table className="w-full border-collapse text-sm leading-6">
         <tbody>
           {table.rows.map((r, ri) => (
             <tr key={ri}>
-              {r.cells.map((c, ci) => (
-                <td key={ci} data-r={ri} data-c={ci} className="border border-border px-2 py-1 align-top">
-                  {cellContent?.(ri, ci) ?? c.paras.map((p) => <ParaView key={p.id} para={p} images={images} />)}
-                </td>
-              ))}
+              {r.gridBefore ? <td colSpan={r.gridBefore} /> : null}
+              {r.cells.map((c, ci) =>
+                // Covered by the merged cell above.
+                c.vMerge === "continue" && ri > 0 ? null : (
+                  <td
+                    key={ci}
+                    data-r={ri}
+                    data-c={ci}
+                    colSpan={c.span}
+                    rowSpan={c.vMerge === "restart" ? rowSpan(ri, ci) : undefined}
+                    className="border border-border px-2 py-1 align-top"
+                  >
+                    {cellContent?.(ri, ci) ?? c.paras.map((p) => <ParaView key={p.id} para={p} images={images} />)}
+                  </td>
+                ),
+              )}
             </tr>
           ))}
         </tbody>

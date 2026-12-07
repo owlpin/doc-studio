@@ -17,6 +17,8 @@ import {
   type TableCell,
   type TableRow,
   type TextRun,
+  gridCount,
+  gridStarts,
 } from "../formats/word/model";
 import {
   cellParaMarkup,
@@ -331,7 +333,7 @@ function keepMarks(paras: Para[], olds: Para[], skip = -1): Para[] {
 function findPara(state: WordState, id: string, what: string): { i: number; p: Para } {
   const i = indexOfBlock(state, id);
   const p = state[i]!;
-  if (p.type !== "p") throw new Error(`${id} 是${p.type === "table" ? "表格" : p.label}，不能${what}${p.type === "table" ? "（表格用 cell / addRows / deleteRows）" : ""}。`);
+  if (p.type !== "p") throw new Error(`${id} 是${p.type === "table" ? "表格" : p.label}，不能${what}${p.type === "table" ? "（表格用 cell / addRows / deleteRows / addCols / deleteCols）" : ""}。`);
   if (p.locked) throw new Error(`${id} ${p.locked}。`);
   return { i, p };
 }
@@ -704,21 +706,8 @@ function applyOp(state: WordState, op: WordOp): string {
         ...(tplRow?.o !== undefined ? { tpl: tplRow.o } : {}),
         ...(keepSpans && tplRow?.gridBefore ? { gridBefore: tplRow.gridBefore } : {}),
         cells: Array.from({ length: cols }, (_, c): TableCell => {
-          const tplPara = tplRow?.cells[c]?.paras[0];
-          const tplRun = tplPara?.runs.find(isText);
-          const para = cellPara(texts[c] ?? "", `${op.id}.${op.prefix}${k}.${c}.0`);
           const span = keepSpans ? tplRow?.cells[c]?.span : undefined;
-          return {
-            ...(span ? { span } : {}),
-            paras: [
-              {
-                ...para,
-                ...(tplPara?.pPr ? { pPr: stripParagraphBreaks(tplPara.pPr) } : {}),
-                ...(tplPara?.align ? { align: tplPara.align } : {}),
-                runs: para.runs.map((r) => (isText(r) && tplRun?.rPr ? { ...r, rPr: stripRevisionMarks(tplRun.rPr), m: { ...tplRun.m, ...r.m } } : r)),
-              },
-            ],
-          };
+          return { ...(span ? { span } : {}), paras: [cellLike(tplRow?.cells[c], texts[c] ?? "", `${op.id}.${op.prefix}${k}.${c}.0`)] };
         }),
       }));
       const next = [...t.rows];
@@ -736,6 +725,58 @@ function applyOp(state: WordState, op: WordOp): string {
       for (const r of [...drop].sort((a, b) => a - b)) handOverMerges(rows, r, drop, op.id);
       state[i] = { ...t, rows: rows.filter((_, k) => !drop.has(k)) };
       return `删除 ${op.id} 的 ${drop.size} 行`;
+    }
+    case "addCols": {
+      const { i, t } = findTable(state, op.id);
+      const n = gridCount(t);
+      if (op.at > n) throw new Error(`${op.id} 只有 ${n} 列，不能在第 ${op.at + 1} 列插入。`);
+      const rows = t.rows.map((row, r): TableRow => {
+        const before = row.gridBefore ?? 0;
+        if (op.at < before) return { ...row, gridBefore: before + op.count };
+        const starts = gridStarts(row);
+        const k = starts.findIndex((s, j) => op.at < s + (row.cells[j]!.span ?? 1));
+        // Inside a merged cell: it spans the new columns too.
+        if (k >= 0 && starts[k]! < op.at) return { ...row, cells: row.cells.map((c, j) => (j === k ? { ...c, span: (c.span ?? 1) + op.count } : c)) };
+        // Past the row's last cell (a row shorter than the grid): nothing there to put cells next to.
+        const at = k >= 0 ? k : starts.length && op.at === starts.at(-1)! + (row.cells.at(-1)!.span ?? 1) ? row.cells.length : -1;
+        if (at < 0) return row;
+        // New cells take the formatting of the cell on their left (else on their right).
+        const tpl = row.cells[at - 1] ?? row.cells[at];
+        const fresh = Array.from({ length: op.count }, (_, x): TableCell => ({ paras: [cellLike(tpl, "", `${op.id}.${op.prefix}${r}.${x}.0`)] }));
+        return { ...row, cells: [...row.cells.slice(0, at), ...fresh, ...row.cells.slice(at)] };
+      });
+      const grid = t.o !== undefined ? [...(t.grid ?? Array.from({ length: n }, (_, k) => k))] : undefined;
+      grid?.splice(op.at, 0, ...Array<null>(op.count).fill(null));
+      state[i] = { ...t, rows, ...(grid ? { grid } : {}) };
+      return `在 ${op.id} 第 ${op.at + 1} 列插入 ${op.count} 列`;
+    }
+    case "deleteCols": {
+      const { i, t } = findTable(state, op.id);
+      const n = gridCount(t);
+      const drop = new Set(op.cols);
+      for (const c of drop) if (c >= n) throw new Error(`${op.id} 没有第 ${c + 1} 列（表格 ${n} 列）。`);
+      if (drop.size >= n) throw new Error("不能删除表格的所有列；要删除整个表格请用 delete。");
+      const gone = (from: number, to: number) => [...drop].filter((c) => c >= from && c < to).length;
+      const rows = t.rows.map((row, r): TableRow => {
+        const before = row.gridBefore ?? 0;
+        const starts = gridStarts(row);
+        const cells = row.cells.flatMap((c, j): TableCell[] => {
+          const span = c.span ?? 1;
+          const lost = gone(starts[j]!, starts[j]! + span);
+          if (!lost) return [c];
+          if (c.locked) throw new Error(`${op.id} 第 ${r + 1} 行第 ${j + 1} 列${c.locked}，不能删除。`);
+          if (lost === span) return [];
+          const { span: _s, ...rest } = c;
+          return [span - lost > 1 ? { ...rest, span: span - lost } : rest];
+        });
+        if (!cells.length) throw new Error(`删除这些列后 ${op.id} 第 ${r + 1} 行就没有单元格了；请改为删除这一行。`);
+        const { gridBefore: _g, ...rest } = row;
+        const gb = before - gone(0, before);
+        return { ...rest, ...(gb > 0 ? { gridBefore: gb } : {}), cells };
+      });
+      const grid = t.o !== undefined ? (t.grid ?? Array.from({ length: n }, (_, k) => k)).filter((_, k) => !drop.has(k)) : undefined;
+      state[i] = { ...t, rows, ...(grid ? { grid } : {}) };
+      return `删除 ${op.id} 的 ${drop.size} 列`;
     }
   }
 }
@@ -840,13 +881,17 @@ function withSection(pPr: string | undefined, from: string): string {
 // ---- vertical merges ----
 
 /** Grid column where each cell of a row starts. */
-function gridStarts(row: TableRow): number[] {
-  let g = row.gridBefore ?? 0;
-  return row.cells.map((c) => {
-    const start = g;
-    g += c.span ?? 1;
-    return start;
-  });
+/** A new cell paragraph with `text`, formatted as the first paragraph of `tpl` (a neighbouring cell). */
+function cellLike(tpl: TableCell | undefined, text: string, id: string): Para {
+  const tplPara = tpl?.paras[0];
+  const tplRun = tplPara?.runs.find(isText);
+  const para = cellPara(text, id);
+  return {
+    ...para,
+    ...(tplPara?.pPr ? { pPr: stripParagraphBreaks(tplPara.pPr) } : {}),
+    ...(tplPara?.align ? { align: tplPara.align } : {}),
+    runs: para.runs.map((r) => (isText(r) && tplRun?.rPr ? { ...r, rPr: stripRevisionMarks(tplRun.rPr), m: { ...tplRun.m, ...r.m } } : r)),
+  };
 }
 
 const cellAtGrid = (row: TableRow | undefined, g: number): number => (row ? gridStarts(row).indexOf(g) : -1);

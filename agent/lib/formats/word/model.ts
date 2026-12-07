@@ -94,7 +94,11 @@ export type TableCell = { o?: number; paras: Para[]; locked?: string; span?: num
 /** `tpl`: for rows the draft added, the original row whose properties they copy. `gridBefore`: grid columns skipped before the first cell. */
 export type TableRow = { o?: number; tpl?: number; gridBefore?: number; cells: TableCell[] };
 
-export type TableBlock = { type: "table"; id: string; o?: number; rows: TableRow[]; locked?: string };
+/**
+ * `grid`: set once the draft inserted or deleted columns of a table from the file: for each grid
+ * column now, the index of the file's column it is (null: a new one). The writer rebuilds tblGrid from it.
+ */
+export type TableBlock = { type: "table"; id: string; o?: number; rows: TableRow[]; locked?: string; grid?: (number | null)[] };
 
 /** A body element the model doesn't edit (content controls, tables of contents…). Movable and deletable. */
 export type OpaqueBlock = { type: "opaque"; id: string; o?: number; label: string; text: string; hidden?: boolean };
@@ -127,6 +131,19 @@ export function blockText(b: Block): string {
   if (b.type === "opaque") return b.text;
   return b.rows.map((r) => r.cells.map((c) => c.paras.map((p) => paraText(p, "text")).join("\n")).join("\t")).join("\n");
 }
+
+/** The grid column each cell of a row starts at (gridBefore and column spans counted). */
+export function gridStarts(row: TableRow): number[] {
+  let g = row.gridBefore ?? 0;
+  return row.cells.map((c) => {
+    const start = g;
+    g += c.span ?? 1;
+    return start;
+  });
+}
+
+/** The table's number of grid columns (its widest row). */
+export const gridCount = (t: TableBlock): number => Math.max(1, ...t.rows.map((r) => (r.gridBefore ?? 0) + r.cells.reduce((n, c) => n + (c.span ?? 1), 0)));
 
 export function cellText(c: TableCell): string {
   return c.paras.map((p) => paraText(p)).join("\n");

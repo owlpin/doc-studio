@@ -105,6 +105,11 @@ function wholeParaMarks(p: Para): Marks | undefined {
   return Object.keys(out).length ? (out as Marks) : undefined;
 }
 
+const TRPR_ORDER = [
+  "cnfStyle", "divId", "gridBefore", "gridAfter", "wBefore", "wAfter", "cantSplit", "trHeight", "tblHeader", "tblCellSpacing", "jc", "hidden",
+  "ins", "del", "trPrChange",
+];
+
 const TCPR_ORDER = [
   "cnfStyle", "tcW", "gridSpan", "hMerge", "vMerge", "tcBorders", "shd", "noWrap", "tcMar", "textDirection", "tcFitText",
   "vAlign", "hideMark", "headers", "cellIns", "cellDel", "cellMerge", "tcPrChange",
@@ -515,7 +520,41 @@ class Writer {
       // New rows copy the properties of the row the engine took as their template.
       else el.appendChild(this.row(row, o ?? origRows[row.tpl ?? -1] ?? origRows.at(-1), o ? prev : undefined, !o));
     }
+    if (orig && t.grid) this.regrid(el, t.grid);
     return el;
+  }
+
+  /**
+   * Columns were inserted or deleted: tblGrid gets the columns of `grid` (a new one as wide as its
+   * neighbour), scaled to the table's former width, and each cell the width of the columns it spans.
+   */
+  private regrid(tbl: Element, grid: (number | null)[]) {
+    const old = wChild(tbl, "tblGrid");
+    const olds = old ? wChildren(old, "gridCol").map((c) => Number(wAttr(c, "w")) || 0) : [];
+    const total = olds.reduce((a, b) => a + b, 0) || 8306;
+    let widths = grid.map((k) => (k !== null ? olds[k] : undefined));
+    widths = widths.map((w, i) => w ?? widths.slice(0, i).reverse().find((x) => x !== undefined) ?? widths.slice(i + 1).find((x) => x !== undefined) ?? total / grid.length);
+    const sum = widths.reduce((a, b) => a! + b!, 0) || 1;
+    const cols = widths.map((w) => Math.max(1, Math.round((w! * total) / sum)));
+    const next = wEl(this.dom, "tblGrid");
+    for (const w of cols) next.appendChild(wEl(this.dom, "gridCol", { w: String(w) }));
+    if (old) tbl.replaceChild(next, old);
+    else tbl.insertBefore(next, wChildren(tbl, "tr")[0] ?? null);
+    for (const tr of wChildren(tbl, "tr")) {
+      const trPr = wChild(tr, "trPr");
+      let g = Number((trPr && wAttr(wChild(trPr, "gridBefore"), "val")) ?? 0);
+      for (const tc of wChildren(tr, "tc")) {
+        const tcPr = wChild(tc, "tcPr");
+        const span = Number((tcPr && wAttr(wChild(tcPr, "gridSpan"), "val")) ?? 1);
+        const tcW = tcPr ? wChild(tcPr, "tcW") : undefined;
+        // Percent or automatic widths follow the grid by themselves.
+        if (tcW && (wAttr(tcW, "type") ?? "dxa") === "dxa") {
+          const w = cols.slice(g, g + span).reduce((a, b) => a + b, 0);
+          if (w) setOrdered(tcPr!, "tcW", wEl(this.dom, "tcW", { w: String(w), type: "dxa" }), TCPR_ORDER);
+        }
+        g += span;
+      }
+    }
   }
 
   private newTblPr(): Element {
@@ -538,6 +577,12 @@ class Writer {
   private row(row: TableRow, orig: Element | undefined, before: TableRow | undefined, fresh: boolean): Element {
     const el = orig ? (orig.cloneNode(false) as Element) : wEl(this.dom, "tr");
     if (orig) for (const c of elements(orig)) if (isW(c, "trPr") || isW(c, "tblPrEx")) el.appendChild(c.cloneNode(true));
+    // Columns inserted or deleted before the row's first cell.
+    if (!fresh && (row.gridBefore ?? 0) !== (before?.gridBefore ?? 0)) {
+      let trPr = wChild(el, "trPr");
+      if (!trPr) el.insertBefore((trPr = wEl(this.dom, "trPr")), elements(el).find((c) => !isW(c, "tblPrEx")) ?? null);
+      setOrdered(trPr, "gridBefore", row.gridBefore ? wEl(this.dom, "gridBefore", { val: String(row.gridBefore) }) : null, TRPR_ORDER);
+    }
     const origCells = orig ? wChildren(orig, "tc") : [];
     // Spans of a template row only fit a new row with the same number of cells.
     const keepSpans = !fresh || origCells.length === row.cells.length;
@@ -559,6 +604,12 @@ class Writer {
       // A fresh row built from a template row must not continue its vertical merge.
       if (!before) for (const v of [...wChildren(copy, "vMerge"), ...wChildren(copy, "hMerge")]) copy.removeChild(v);
       if (!keepSpans) for (const v of wChildren(copy, "gridSpan")) copy.removeChild(v);
+    }
+    // The column span is the model's (columns inserted or deleted inside a merged cell).
+    const span = cell.span ?? 1;
+    if (span !== Number((copy && wAttr(wChild(copy, "gridSpan"), "val")) ?? 1)) {
+      copy ??= wEl(this.dom, "tcPr");
+      setOrdered(copy, "gridSpan", span > 1 ? wEl(this.dom, "gridSpan", { val: String(span) }) : null, TCPR_ORDER);
     }
     // The draft moved a vertical merge (deleting or inserting rows inside it).
     if (cell.vMerge !== before?.vMerge) {
