@@ -1,7 +1,7 @@
 {
   "name": "doc-studio",
   "version": "0.1.10",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "type": "module",
   "imports": {
     "#*": "./agent/*",
