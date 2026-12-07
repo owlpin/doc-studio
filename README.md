@@ -16,7 +16,7 @@
 xattr -dr com.apple.quarantine "/Applications/Doc Studio.app"
 ```
 
-Windows（64 位 Windows 10 及以上）：从 [Microsoft Store](https://apps.microsoft.com/detail/9PFCQL0D4VTV?hl=zh-cn&gl=CN) 获取，由商店签名和自动更新（MSIX 包由 GitHub Actions 的 `Store package` 工作流构建，见 `.github/workflows/store.yml`）。装好后按 `Ctrl+,` 打开设置，添加官方 API Key（推荐）或登录 Owlpin Gateway 测试账号即可使用。以前装的 NSIS 版（`Doc Studio-Setup-<版本>-x64.exe`）仍会从 download.owlpin.cn 自动更新。
+Windows（64 位 Windows 10 及以上）：从 [Microsoft Store](https://apps.microsoft.com/detail/9PFCQL0D4VTV?hl=zh-cn&gl=CN) 获取，由商店签名和自动更新（MSIX 包由 GitHub Actions 的 `Store package` 工作流构建，见 `.github/workflows/store.yml`）。装好后按 `Ctrl+,` 打开设置，添加官方 API Key（推荐）或登录 Owlpin Gateway 测试账号即可使用。商店用不了时，也可从官网直接下载未签名的 NSIS 安装包（`Doc Studio-Setup-<版本>-x64.exe`，固定链接 `https://download.owlpin.cn/doc-studio/download/Doc-Studio-Setup-x64.exe`），它从 download.owlpin.cn 自动更新；发版用本地 `npm run dist:win` + `npm run release:upload`。
 
 ## 架构
 
