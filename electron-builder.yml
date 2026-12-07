@@ -32,8 +32,8 @@ mac:
   target: [dmg, zip]
   # One build per chip (no universal); named explicitly, since dmg's default name drops the arch for x64.
   artifactName: "${productName}-${version}-mac-${arch}.${ext}"
-# The dmg is only for first installs (website download); auto-update uses the zip. No blockmap for it and not
-# listed in latest-mac.yml: scripts/publish-update.mjs uploads it on its own.
+# The dmg is for first installs (website download) and the "前往下载" link; auto-update uses the zip. No blockmap
+# for it; scripts/publish-update.mjs uploads it and lists it in latest-mac.yml after the zips (for clients ≤ 0.1.7).
 dmg:
   writeUpdateInfo: false
 win:

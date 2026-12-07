@@ -11,7 +11,8 @@
 //
 // The website's download buttons link to fixed names under download/ (DOWNLOAD_LINKS below), copied inside
 // COS from this release's installers; downloads still save under the versioned name.
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const release = path.resolve(import.meta.dirname, "..", "release");
@@ -43,8 +44,30 @@ for (const feed of feeds) {
 if (!feedUploads.length) throw new Error(`no update feed for ${version} in release/ (run a dist script first)`);
 // Mac dmgs aren't in latest-mac.yml (dmg.writeUpdateInfo: false): they're only for first installs, via the
 // website's download links below, so they're uploaded on their own, without a blockmap.
-for (const file of local.filter((f) => f.endsWith(".dmg") && f.includes(`-${version}-`))) {
+const dmgs = local.filter((f) => f.endsWith(".dmg") && f.includes(`-${version}-`));
+for (const file of dmgs) {
   if (!uploads.some((u) => u.file === file)) uploads.push({ file, name: file });
+}
+// …but clients up to 0.1.7 pick the "前往下载" link from latest-mac.yml's files: a `-<arch>.dmg` entry, else
+// the FIRST file (the x64 zip, whatever the chip). So the dmgs are listed after the zips, for them only: newer
+// clients map the zip's name to the dmg (electron/update-files.ts), and the Mac updater only ever uses zips.
+const macFeed = path.join(release, "latest-mac.yml");
+if (dmgs.length && feedUploads.some((f) => f.file === "latest-mac.yml")) {
+  let yml = readFileSync(macFeed, "utf8");
+  const entries = dmgs
+    .filter((f) => !yml.includes(`url: ${f}\n`))
+    .map((f) => {
+      const bytes = readFileSync(path.join(release, f));
+      const sha512 = createHash("sha512").update(bytes).digest("base64");
+      return `  - url: ${f}\n    sha512: ${sha512}\n    size: ${bytes.length}\n`;
+    })
+    .join("");
+  if (entries) {
+    yml = yml.replace(/^path:/m, `${entries}path:`);
+    if (!yml.includes(entries)) throw new Error("latest-mac.yml: no `path:` line to list the dmgs before");
+    writeFileSync(macFeed, yml);
+    console.log(`latest-mac.yml: listed ${dmgs.join(", ")} for clients up to 0.1.7`);
+  }
 }
 
 /** Fixed download links for the website: download/<name> is a copy of this release's installer. */
