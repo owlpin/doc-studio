@@ -88,12 +88,24 @@ export class LinkedFiles {
     });
   }
 
-  /** Check every bound document now (app start, window focus). */
-  async checkAll(): Promise<void> {
-    const linked = (await this.deps.store.list()).filter((d) => d.link);
-    await Promise.all(linked.map((d) => this.check(d.id).catch((e) => this.deps.onError?.((e as Error).message))));
-    this.rewatch(linked.map((d) => d.link!));
+  /**
+   * Check every bound document now (app start, window focus); a call while a check-all runs joins it.
+   * One document at a time: on macOS a first look into Downloads / Desktop / Documents waits for the user to
+   * answer the system's permission prompt, holding one of libuv's 4 threads that every async fs call of the
+   * main process shares. Checked all at once, a few originals there held them all and the app hung, a blank
+   * window, until the prompts were answered.
+   */
+  checkAll(): Promise<void> {
+    this.checking ??= (async () => {
+      const linked = (await this.deps.store.list()).filter((d) => d.link);
+      for (const d of linked) await this.check(d.id).catch((e) => this.deps.onError?.((e as Error).message));
+      this.rewatch(linked.map((d) => d.link!));
+    })().finally(() => {
+      this.checking = null;
+    });
+    return this.checking;
   }
+  private checking: Promise<void> | null = null;
 
   /** Look at a document's original: follow a rename, mark it missing, or pull in its new content. */
   check(docId: string): Promise<void> {

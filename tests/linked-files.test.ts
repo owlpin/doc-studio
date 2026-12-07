@@ -370,3 +370,40 @@ describe("documents bound to their original file", () => {
     expect(JSON.parse(await readFile(path.join(store.docsDir, doc.id, "meta.json"), "utf8")).link).toBeUndefined();
   });
 });
+
+describe("checking every bound document", () => {
+  // On macOS each first look into Downloads / Desktop / Documents can wait on a permission prompt, holding one
+  // of libuv's 4 threads: checked all at once, a few originals there hung the app's main process.
+  it("checks one document at a time, and a second call joins the running one", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) ids.push((await store.importFile(await original(), { link: true })).id);
+    let inFlight = 0;
+    let most = 0;
+    const seen: string[] = [];
+    const slowStore = Object.create(store) as typeof store;
+    // Listing reads every document's meta at once: only the checks themselves are counted.
+    slowStore.list = () => store.list();
+    slowStore.get = async (id: string) => {
+      inFlight++;
+      most = Math.max(most, inFlight);
+      if (ids.includes(id)) seen.push(id);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlight--;
+      return store.get(id);
+    };
+    const lf = new LinkedFiles({
+      store: slowStore,
+      draftVersion: async () => null,
+      overwriteIfNoDraft: async () => null,
+      validate: async () => {},
+      onSynced: () => {},
+      timing: { debounceMs: 30, settleMs: 15, retries: 1 },
+    });
+    const first = lf.checkAll();
+    expect(lf.checkAll()).toBe(first);
+    await first;
+    lf.close();
+    expect(most).toBe(1);
+    expect(new Set(seen)).toEqual(new Set(ids));
+  });
+});
